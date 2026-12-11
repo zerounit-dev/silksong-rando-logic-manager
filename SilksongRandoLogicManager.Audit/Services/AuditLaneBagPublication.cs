@@ -24,9 +24,8 @@ internal sealed class AuditLaneCountQuery(AuditApplicationCounts counts, AuditLa
 }
 internal sealed record AuditBagRectangle(AuditLaneRectangle Rectangle, AuditRelation Bags, AuditRelation SourceMembers);
 
-// M4.4/M5's actual publication loop: publish one cofactor rectangle, then remove
-// its ENTIRE bag preimage. Source witnesses are recovered by exact bag membership,
-// never restricted to the arbitrarily chosen representative lane arrangement.
+// M4.4/M5's own publication: publish one cofactor rectangle, then remove its
+// ENTIRE bag preimage. No witness is limited to the representative lanes.
 internal sealed class AuditLaneBagPublication
 {
     private readonly AuditStaticLanes layout;
@@ -39,7 +38,7 @@ internal sealed class AuditLaneBagPublication
         if (!ReferenceEquals(layout.Schema, laneArena.Schema) || !ReferenceEquals(layout.Program.Owner, laneArena.Owner))
             throw new InvalidOperationException("Lane publication owner/schema mismatch");
         this.layout = layout; this.counts = counts; this.laneArena = laneArena; this.token = token;
-        features = counts.Features.Select(feature => LaneCounts(feature)).ToImmutableArray();
+        features = counts.Features.Select(LaneCounts).ToImmutableArray();
     }
     private ImmutableArray<AuditRelation> LaneCounts(AuditApplicationCountFeature feature)
     {
@@ -65,17 +64,19 @@ internal sealed class AuditLaneBagPublication
         var query = new AuditLaneCountQuery(counts, input, token);
         return new AuditGuardedFamily(input.Program, arena, query, token).Build(arena.True);
     }
-    internal AuditRelation Members(AuditLaneRectangle rectangle, AuditRelation sourceScope) =>
-        counts.Compilation.Arena.And(sourceScope, counts.Preimage(Bags(rectangle), token));
+    internal AuditRelation Members(AuditBagRectangle rectangle, int lane, int value, AuditRelation sourceScope) =>
+        counts.Compilation.Arena.And(sourceScope,
+            counts.Preimage(Bags(rectangle.Rectangle with { Values = rectangle.Rectangle.Values.SetItem(lane, [value]) }), token));
     internal IEnumerable<AuditBagRectangle> Publish(AuditRelation lanes, AuditRelation sourceScope)
     {
         if (!ReferenceEquals(lanes.Arena, laneArena) || !ReferenceEquals(sourceScope.Arena, counts.Compilation.Arena))
             throw new InvalidOperationException("Bag publication scope owner mismatch");
         var remaining = lanes;
+        var joinClasses = layout.Lanes.Select(lane => lane.JoinClasses).ToImmutableArray();
         while (!remaining.IsEmpty)
         {
             token.ThrowIfCancellationRequested();
-            var rectangle = new AuditCofactorCover(remaining, layout.Lanes.Select(lane => lane.JoinClasses).ToImmutableArray(), token).Rectangles().First();
+            var rectangle = new AuditCofactorCover(remaining, joinClasses, token).Rectangles().First();
             var bags = Bags(rectangle); var members = counts.Compilation.Arena.And(sourceScope, counts.Preimage(bags, token));
             var before = remaining;
             remaining = laneArena.Difference(remaining, AuditApplicationCounts.Preimage(bags, laneArena, features, token));

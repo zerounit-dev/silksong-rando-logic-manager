@@ -109,7 +109,8 @@ function Resolve-IsolatedOutputRoot([string] $Path) {
     return $full
 }
 $releaseDirectory = if ($PSBoundParameters.ContainsKey('OutputRoot')) { Resolve-IsolatedOutputRoot $OutputRoot } else { Join-Path $repositoryRoot 'releases' }
-$publishProperties = @()
+# Both standalone packages and the container carry this self-contained runtime.
+$publishProperties = @('-p:RuntimeFrameworkVersion=10.0.16') # CVE-2026-136568
 if ($PSBoundParameters.ContainsKey('BuildEvidenceRoot')) {
     $evidenceDirectory = Resolve-IsolatedOutputRoot $BuildEvidenceRoot
     if ($evidenceDirectory.Equals($releaseDirectory, [StringComparison]::OrdinalIgnoreCase) -or

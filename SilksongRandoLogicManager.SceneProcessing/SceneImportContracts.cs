@@ -28,7 +28,6 @@ public sealed record SceneImportSelectableRecord(Guid Id, Guid RoomId, SceneDump
     public string Requirements { get; init; } = string.Empty;
     public string Notes { get; init; } = string.Empty;
     public SceneEnemyTargetEquivalence? EnemyEquivalence { get; init; }
-    public bool IsEnemy => CheckLocationTypeCatalogue.IsEnemy(LocationType);
 }
 // Modal matching facts only; never a persisted identity or bulk artifact contract.
 public sealed record SceneEnemyTargetEquivalence(bool? RequirementsParseSucceeded, bool IsTodo, bool? IsVerified,
@@ -36,8 +35,12 @@ public sealed record SceneEnemyTargetEquivalence(bool? RequirementsParseSucceede
     Guid? ResolvedSubroomId, double? LocalX, double? LocalY, double? LocalZ);
 public sealed record SceneWorkbenchRow(SceneImportInstruction Instruction, bool Apply, bool Unresolved, string Requirements, string Notes);
 public sealed record SceneWorkbenchArchive(Guid RecordId, SceneDumpClassification Classification);
+public sealed record SceneSpawnerCreateChoice(Guid CandidateId, string FriendlyName);
 public sealed record SceneWorkbenchCommand(Guid? TargetRoomId, IReadOnlyList<SceneWorkbenchRow> Rows,
-    IReadOnlyList<SceneWorkbenchArchive> Archives, bool ApplyBounds, SceneUnitSize? ReplacementDimensions);
+    IReadOnlyList<SceneWorkbenchArchive> Archives, bool ApplyBounds, SceneUnitSize? ReplacementDimensions)
+{
+    public IReadOnlyList<SceneSpawnerCreateChoice> SpawnerCreates { get; init; } = [];
+}
 public sealed class SceneWorkbenchValidationException(string message) : InvalidOperationException(message) { }
 public sealed record SceneImportInstruction(Guid ObjectId, SceneImportMode Mode, Guid? ExistingRecordId, string FriendlyName);
 public enum SceneImportMode { Create, Update }

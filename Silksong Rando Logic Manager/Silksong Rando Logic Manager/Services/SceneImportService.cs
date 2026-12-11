@@ -92,6 +92,8 @@ public sealed partial class SceneImportService
         IReadOnlyList<SceneImportInstruction> instructions, SceneUnitSize? replacementDimensions,
         bool existingRoomEnemiesOnly, CancellationToken cancellationToken, SceneWorkbenchCommand? workbench = null)
     {
+        if (workbench is { SpawnerCreates.Count: > 0 })
+            throw new SceneWorkbenchValidationException("Spawner creation requires typed Scene Import Apply.");
         using var publication = await publications.AcquireAsync(cancellationToken);
         var identity = await admission.AuthorAsync(cancellationToken);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
@@ -149,7 +151,7 @@ public sealed partial class SceneImportService
                     var valid = node.Classification == SceneDumpClassification.Exit
                         ? transitions.Any(item => item.Id == id && item.RoomId == targetRoom.Id)
                         : checks.Any(item => item.Id == id && item.RoomId == targetRoom.Id &&
-                            CheckLocationTypeCatalogue.IsEnemy(item.LocationType) == (node.Classification == SceneDumpClassification.Enemy));
+                            SceneImportMatching.IsWorkbenchCheckTarget(item.LocationType, node.Classification == SceneDumpClassification.Enemy));
                     if (!valid || instruction.Mode != SceneImportMode.Update)
                         throw new SceneWorkbenchValidationException("A selected target is no longer active in this room/category. Choose another target.");
                 }
@@ -171,7 +173,7 @@ public sealed partial class SceneImportService
                 else
                 {
                     var item = checks.SingleOrDefault(item => item.Id == archive.RecordId && item.RoomId == targetRoom.Id &&
-                        CheckLocationTypeCatalogue.IsEnemy(item.LocationType) == (archive.Classification == SceneDumpClassification.Enemy))
+                        SceneImportMatching.IsWorkbenchCheckTarget(item.LocationType, archive.Classification == SceneDumpClassification.Enemy))
                         ?? throw new SceneWorkbenchValidationException("An archive target is no longer active in this room/category.");
                     item.IsArchived = true;
                 }
@@ -204,8 +206,9 @@ public sealed partial class SceneImportService
                 }
                 else
                 {
-                    var check = checks.SingleOrDefault(item => item.Id == instruction.ExistingRecordId && item.RoomId == targetRoom.Id)
-                        ?? throw new InvalidOperationException("The selected check update target is not an active record in the target room.");
+                    var check = checks.SingleOrDefault(item => item.Id == instruction.ExistingRecordId && item.RoomId == targetRoom.Id &&
+                        SceneImportMatching.IsOrdinaryCheckTarget(item.LocationType))
+                        ?? throw new InvalidOperationException("The selected check update target is not an eligible active record in the target room.");
                     ApplyMetadata(check, node, SceneDumpIdentity.GameId(node));
                     if (workbench is not null && node.Classification == SceneDumpClassification.Enemy)
                     {

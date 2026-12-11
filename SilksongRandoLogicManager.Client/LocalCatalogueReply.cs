@@ -14,9 +14,6 @@ internal sealed class LocalCatalogueReply
     public bool Conflict { get; set; }
     public LocalCatalogueInventory[]? Inventory { get; set; }
     public LocalCatalogueRoom[]? Rooms { get; set; }
-    public LocalCatalogueTransition[]? Transitions { get; set; }
-    public LocalCatalogueConnection[]? Connections { get; set; }
-    public LocalCatalogueCheck[]? Checks { get; set; }
     public LocalCatalogueGroup[]? Groups { get; set; }
     public LocalVocabularySource<LocalCatalogueDefinition>? Vocabulary { get; set; }
 }
@@ -58,7 +55,7 @@ internal sealed class LocalCatalogueObservation
     public string CacheFlagText { get => CacheFlagUtc.Ticks.ToString(CultureInfo.InvariantCulture); set => CacheFlagUtc = new(long.Parse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture), DateTimeKind.Utc); }
     internal RoomDocumentObservation Freeze() => new(RoomId, CacheFlagUtc);
 }
-internal sealed class LocalCatalogueIdentity
+internal class LocalCatalogueIdentity
 {
     [JsonIgnore] public Guid EntityId { get; private set; }
     [JsonRequired, JsonPropertyName("entityId")]
@@ -97,59 +94,33 @@ internal sealed class LocalCatalogueRoom
     public required int SortOrder { get; set; }
     public required int CompletionStatus { get; set; }
     public required LocalCatalogueImage SceneImage { get; set; }
+    public required LocalCatalogueTransition[] Transitions { get; set; }
+    public required LocalCatalogueConnection[] Connections { get; set; }
+    public required LocalCatalogueCheck[] Checks { get; set; }
 }
-internal sealed class LocalCatalogueTransitionText
+internal abstract class LocalCatalogueChild : LocalCatalogueIdentity
+{
+    public required string? Requirements { get; set; }
+}
+internal sealed class LocalCatalogueTransition : LocalCatalogueChild
 {
     public required string Alias { get; set; }
     public required string? DestinationRoomReferenceText { get; set; }
     public required string? DestinationTransitionAliasText { get; set; }
-    internal TransitionLookupText Freeze() => new(Alias, DestinationRoomReferenceText, DestinationTransitionAliasText);
-}
-internal sealed class LocalCatalogueTransitionFacts
-{
-    public required LocalCatalogueIdentity Observation { get; set; }
-    public required LocalCatalogueTransitionText Values { get; set; }
     [JsonIgnore] public Guid? ResolvedDestinationRoomId { get; private set; }
     [JsonRequired, JsonPropertyName("resolvedDestinationRoomId")]
     public string? ResolvedDestinationRoomIdText { get => ResolvedDestinationRoomId?.ToString(); set => ResolvedDestinationRoomId = LocalCatalogueScalars.Id(value); }
     [JsonIgnore] public Guid? ResolvedDestinationTransitionId { get; private set; }
     [JsonRequired, JsonPropertyName("resolvedDestinationTransitionId")]
     public string? ResolvedDestinationTransitionIdText { get => ResolvedDestinationTransitionId?.ToString(); set => ResolvedDestinationTransitionId = LocalCatalogueScalars.Id(value); }
-    internal TransitionLookupFacts Freeze() => new(Observation.Freeze(), Values.Freeze(), ResolvedDestinationRoomId, ResolvedDestinationTransitionId);
+    internal TransitionLookupFacts FreezeFacts() => new(Freeze(), new(Alias, DestinationRoomReferenceText, DestinationTransitionAliasText),
+        ResolvedDestinationRoomId, ResolvedDestinationTransitionId);
 }
-internal sealed class LocalCatalogueTransition
-{
-    [JsonIgnore] public Guid RoomId { get; private set; }
-    [JsonRequired, JsonPropertyName("roomId")]
-    public string RoomIdText { get => RoomId.ToString(); set => RoomId = Guid.Parse(value); }
-    public required LocalCatalogueTransitionFacts Facts { get; set; }
-    public required string? Requirements { get; set; }
-}
-internal sealed class LocalCatalogueConnection
-{
-    [JsonIgnore] public Guid RoomId { get; private set; }
-    [JsonRequired, JsonPropertyName("roomId")]
-    public string RoomIdText { get => RoomId.ToString(); set => RoomId = Guid.Parse(value); }
-    public required LocalCatalogueIdentity Identity { get; set; }
-    public required string? Requirements { get; set; }
-}
-internal sealed class LocalCatalogueCheckText
+internal sealed class LocalCatalogueConnection : LocalCatalogueChild;
+internal sealed class LocalCatalogueCheck : LocalCatalogueChild
 {
     public required string FriendlyName { get; set; }
-}
-internal sealed class LocalCatalogueCheckFacts
-{
-    public required LocalCatalogueIdentity Observation { get; set; }
-    public required LocalCatalogueCheckText Values { get; set; }
-    internal CheckLookupFacts Freeze() => new(Observation.Freeze(), new(Values.FriendlyName));
-}
-internal sealed class LocalCatalogueCheck
-{
-    [JsonIgnore] public Guid RoomId { get; private set; }
-    [JsonRequired, JsonPropertyName("roomId")]
-    public string RoomIdText { get => RoomId.ToString(); set => RoomId = Guid.Parse(value); }
-    public required LocalCatalogueCheckFacts Facts { get; set; }
-    public required string? Requirements { get; set; }
+    internal CheckLookupFacts FreezeFacts() => new(Freeze(), new(FriendlyName));
 }
 internal sealed class LocalCatalogueGroup
 {
@@ -198,44 +169,32 @@ internal static class LocalCatalogueValidation
         0 => RoomStatus.Neutral, 1 => RoomStatus.Success, 2 => RoomStatus.Warning, 3 => RoomStatus.Danger,
         _ => throw new JsonException("Invalid stored completion.") };
     private static void Unique(HashSet<Guid> ids, Guid id) => Require(id != Guid.Empty && ids.Add(id));
-    private static void Identity([NotNull] LocalCatalogueIdentity? value) => Require(value is not null);
-    private static void Requirements(string? value, bool archived) => Require(archived ? value is null : value is not null);
+    private static void Child(HashSet<Guid> ids, [NotNull] LocalCatalogueChild? child)
+    {
+        Require(child is not null);
+        Unique(ids, child.EntityId);
+        Require(child.IsArchived ? child.Requirements is null : child.Requirements is not null);
+    }
     internal static void Success(LocalCatalogueReply value)
     {
-        Require(value.Inventory is not null && value.Rooms is not null && value.Transitions is not null &&
-            value.Connections is not null && value.Checks is not null && value.Groups is not null && value.Vocabulary is not null);
+        Require(value.Inventory is not null && value.Rooms is not null && value.Groups is not null && value.Vocabulary is not null);
         foreach (var row in value.Inventory!) Require(row is not null);
         var selected = new HashSet<Guid>();
+        var transitions = new HashSet<Guid>();
+        var connections = new HashSet<Guid>();
+        var checks = new HashSet<Guid>();
         foreach (var row in value.Rooms!)
         {
             Require(row is not null && row.Observation is not null && row.Identity is not null && row.Values is not null && row.SceneImage is not null);
             Unique(selected, row.Observation.RoomId);
             Require(row.Identity.EntityId == row.Observation.RoomId && row.Values.FriendlyName is not null && row.Values.ReferenceId is not null);
             _ = Status(row.CompletionStatus);
+            Require(row.Transitions is not null && row.Connections is not null && row.Checks is not null);
+            foreach (var child in row.Transitions) { Child(transitions, child); Require(child.Alias is not null); }
+            foreach (var child in row.Connections) Child(connections, child);
+            foreach (var child in row.Checks) { Child(checks, child); Require(child.FriendlyName is not null); }
         }
         var ids = new HashSet<Guid>();
-        foreach (var row in value.Transitions!)
-        {
-            Require(row is not null && row.Facts is not null && row.Facts.Values is not null);
-            Identity(row.Facts.Observation); Unique(ids, row.Facts.Observation.EntityId);
-            Require(selected.Contains(row.RoomId) && row.Facts.Values.Alias is not null);
-            Requirements(row.Requirements, row.Facts.Observation.IsArchived);
-        }
-        ids.Clear();
-        foreach (var row in value.Connections!)
-        {
-            Require(row is not null); Identity(row.Identity); Unique(ids, row.Identity.EntityId);
-            Require(selected.Contains(row.RoomId)); Requirements(row.Requirements, row.Identity.IsArchived);
-        }
-        ids.Clear();
-        foreach (var row in value.Checks!)
-        {
-            Require(row is not null && row.Facts is not null && row.Facts.Values is not null);
-            Identity(row.Facts.Observation); Unique(ids, row.Facts.Observation.EntityId);
-            Require(selected.Contains(row.RoomId) && row.Facts.Values.FriendlyName is not null);
-            Requirements(row.Requirements, row.Facts.Observation.IsArchived);
-        }
-        ids.Clear();
         foreach (var row in value.Groups!)
         {
             Require(row is not null && row.FriendlyName is not null); Unique(ids, row.Id);

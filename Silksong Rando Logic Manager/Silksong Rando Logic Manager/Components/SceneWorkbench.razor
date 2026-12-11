@@ -1,5 +1,6 @@
 @using Microsoft.AspNetCore.Components.Routing
 @using Silksong_Rando_Logic_Manager.Components
+@using static Silksong_Rando_Logic_Manager.Services.SceneWorkbenchTargets
 @implements IAsyncDisposable
 @inject SceneReviewProjectionService ReviewProjection
 @inject IJSRuntime JS
@@ -67,6 +68,7 @@
                 @foreach (var category in new[] { SceneDumpClassification.Exit, SceneDumpClassification.Check, SceneDumpClassification.Enemy })
                 {
                     var enemy = category == SceneDumpClassification.Enemy;
+                    var choices = Targets.For(category);
                     <section class="scene-reconcile-section">
                         <h3>@CategoryTitle(category)</h3>
                         <h4>Incoming</h4>
@@ -76,14 +78,15 @@
                             @foreach (var node in Incoming(category))
                             {
                                 var draft = Draft(node);
-                                var current = CurrentRecord(node);
+                                var current = choices.Find(draft.ExistingRecordId);
+                                var duplicate = draft.ExistingRecordId is { } id && assignmentCounts.GetValueOrDefault(id) > 1;
                                 var idChanged = current is not null && current.InGameId != SceneDumpIdentity.GameId(node);
                                 var positionChanged = current is not null && PositionChanged(node, current);
                                 var paired = idChanged || positionChanged || enemy;
                                 var evidence = enemy ? SceneWorkbenchReviewPolicy.CompareEnemyEvidence(node, draft.Requirements, draft.Notes) : null;
-                                <tr @key="node.Id" class="@(paired ? "scene-incoming-current" : null) @(DuplicateTarget(node) ? "scene-duplicate-target" : null)">
+                                <tr @key="node.Id" class="@(paired ? "scene-incoming-current" : null) @(duplicate ? "scene-duplicate-target" : null)">
                                     <td title="@node.HierarchyPath">@node.Name</td>
-                                    <td><div class="scene-target-choice"><select class="@(draft.ExistingRecordId is null ? "scene-target-unmatched" : null)" value="@TargetValue(draft)" disabled="@DraftBlocked" @onchange="(args => SetExistingRecord(node, args.Value?.ToString()))"><option value="unresolved" disabled>Unresolved</option><option value="">Create new</option>@foreach (var record in SelectableRecords(node)) { <option value="@record.Id" title="@record.InGameId">@record.FriendlyName (@MiddleId(record.InGameId, enemy))</option> }</select><i class="fa-solid fa-circle-info" role="img" title="@MatchExplanation(draft)" aria-label="@MatchExplanation(draft)"></i></div>@if (DuplicateTarget(node)) { <span class="scene-decision-error" role="alert">Choose a different target for each row</span> }</td>
+                                    <td><div class="scene-target-choice"><select class="@(draft.ExistingRecordId is null ? "scene-target-unmatched" : null)" value="@TargetValue(draft)" disabled="@DraftBlocked" @onchange="(args => SetExistingRecord(node, Guid.TryParse(args.Value?.ToString(), out var selected) ? selected : null))"><option value="unresolved" disabled>Unresolved</option><option value="">Create new</option>@foreach (var option in choices.Options) { <option value="@option.Value" title="@option.Record.InGameId">@option.Record.FriendlyName (@option.ShortId)</option> }</select><i class="fa-solid fa-circle-info" role="img" title="@MatchExplanation(draft)" aria-label="@MatchExplanation(draft)"></i></div>@if (duplicate) { <span class="scene-decision-error" role="alert">Choose a different target for each row</span> }</td>
                                     <td>@if (draft.Unresolved) { <span>Choose a disposition</span> } else if (current is null) { <input value="@draft.FriendlyName" disabled="@DraftBlocked" @onchange="(args => { if (AcceptDraft(renderedModalReview)) SetFriendlyName(node, args.Value?.ToString()); })" aria-label="Friendly name for @node.Name" autocomplete="off" /> } else { @current.FriendlyName }</td>
                                      <td><span class="scene-game-id @(idChanged ? "scene-current-change scene-current-value" : current is null && !draft.Unresolved ? "scene-incoming-change" : null)" title="@(current is null ? SceneDumpIdentity.GameId(node) : current.InGameId)">@MiddleId(current is null ? SceneDumpIdentity.GameId(node) : current.InGameId, enemy)</span>@if (enemy && idChanged && current!.InGameId?.Length > 48 && SceneDumpIdentity.GameId(node)?.Length > 48 && MiddleId(current.InGameId, true) == MiddleId(SceneDumpIdentity.GameId(node), true)) { <strong class="scene-hidden-change" title="Raw game IDs differ"> changed</strong> }</td>
                                      <td><span class="@(positionChanged ? "scene-current-change scene-current-value" : current is null && !draft.Unresolved ? "scene-incoming-change" : null)">@(current is null ? Position(node.WorldPosition) : Position(current))</span></td>
@@ -138,10 +141,42 @@
                         <h4>Existing active items</h4>
                         <table class="scene-reconcile-table scene-existing-table">
                             <thead><tr>@if (category != SceneDumpClassification.Exit) { <th>Type</th> }<th>Friendly name</th><th>Game ID</th><th>Position</th>@if (category == SceneDumpClassification.Check) { <th>Annotation position</th> }<th>Archive</th></tr></thead>
-                            <tbody>@foreach (var record in Existing(category))
-                            {
-                                <tr class="@(Assigned(record.Id) ? "scene-assigned-record" : null)">@if (category != SceneDumpClassification.Exit) { <td>@TypeName(record.LocationType)</td> }<td>@record.FriendlyName</td><td><span class="scene-game-id" title="@record.InGameId">@MiddleId(record.InGameId, enemy)</span></td><td>@Position(record)</td>@if (category == SceneDumpClassification.Check) { <td>@AnnotationPosition(record)</td> }<td class="scene-archive-cell"><input type="checkbox" checked="@archives.Contains(record.Id)" disabled="@(DraftBlocked || Assigned(record.Id))" @onchange="(args => SetArchive(record.Id, args.Value is true))" aria-label="Archive @record.FriendlyName" /></td></tr>
+                             <tbody>@foreach (var option in choices.Options)
+                             {
+                                 var record = option.Record;
+                                 var assigned = Assigned(record.Id);
+                                 <tr class="@(assigned ? "scene-assigned-record" : null)">@if (category != SceneDumpClassification.Exit) { <td>@TypeName(record.LocationType)</td> }<td>@record.FriendlyName</td><td><span class="scene-game-id" title="@record.InGameId">@option.ShortId</span></td><td>@Position(record)</td>@if (category == SceneDumpClassification.Check) { <td>@AnnotationPosition(record)</td> }<td class="scene-archive-cell"><input type="checkbox" checked="@archives.Contains(record.Id)" disabled="@(DraftBlocked || assigned)" @onchange="(args => SetArchive(record.Id, args.Value is true))" aria-label="Archive @record.FriendlyName" /></td></tr>
                             }</tbody>
+                        </table>
+                    </section>
+                }
+                @if (spawnerDrafts.Count != 0)
+                {
+                    <section class="scene-reconcile-section">
+                        <h3>Spawners</h3>
+                        <h4>Incoming</h4>
+                        <table class="scene-reconcile-table scene-incoming-table">
+                            <thead><tr><th>Object</th><th>Target / disposition</th><th>Friendly name</th><th>Game ID</th><th>Position</th><th>Apply</th></tr></thead>
+                            <tbody>
+                                @foreach (var draft in spawnerDrafts.Values)
+                                {
+                                    var point = draft.Candidate;
+                                    var canCreate = draft.Disposition == SceneSpawnerDisposition.Create;
+                                    <tr @key="point.Id">
+                                        <td title="@point.SourcePath">@point.SourceName</td>
+                                        <td>@SpawnerDisposition(draft.Disposition)</td>
+                                        <td>@if (canCreate)
+                                            {
+                                                <input value="@draft.FriendlyName" disabled="@DraftBlocked" @onchange="(args => SetSpawnerName(renderedModalReview, point.Id, args.Value?.ToString()))" aria-label="Friendly name for Spawner at @point.SourceName" autocomplete="off" />
+                                            }
+                                            else { @draft.FriendlyName }
+                                        </td>
+                                        <td><span class="scene-game-id @(canCreate ? "scene-incoming-change" : null)" title="@point.Identity">@MiddleId(point.Identity, true)</span></td>
+                                        <td><span class="@(canCreate ? "scene-incoming-change" : null)">@CompactPosition(point.X, point.Y, null)</span></td>
+                                        <td class="scene-apply-cell"><input type="checkbox" checked="@draft.Apply" disabled="@(DraftBlocked || !canCreate)" @onchange="(args => SetSpawnerApply(renderedModalReview, point.Id, args.Value is true))" aria-label="Apply Spawner at @point.SourceName" /></td>
+                                    </tr>
+                                }
+                            </tbody>
                         </table>
                     </section>
                 }
@@ -179,6 +214,8 @@
     private SceneDumpReview? review;
     private SceneImportPreview? preview;
     private SceneImportPreview? preparedPreview;
+    private SceneWorkbenchTargets? targets;
+    private SceneWorkbenchTargets Targets => targets!;
     private SceneReviewExplore? explore;
     private int classificationRevision;
     private bool reconciling, applyBounds = true;
@@ -198,18 +235,21 @@
     private double? replacementWidth;
     private double? replacementHeight;
     private readonly Dictionary<Guid, SceneReviewImportDraft> drafts = [];
+    private IReadOnlyDictionary<Guid, int> assignmentCounts = new Dictionary<Guid, int>();
+    private bool hasDuplicateTargets;
+    private readonly Dictionary<Guid, SceneReviewSpawnerDraft> spawnerDrafts = [];
     private IReadOnlyList<SceneReviewPoint> allPreviewPoints = [];
     private IReadOnlyDictionary<Guid, SceneReviewPoint> previewPointsById = new Dictionary<Guid, SceneReviewPoint>();
 
-    private bool CanImport => !ApplyUnavailable && !DraftBlocked && preview is not null && (preview.MatchingRooms.Count != 0 || !string.IsNullOrWhiteSpace(review?.SceneName)) && (preview.MatchingRooms.Count < 2 || targetRoomId is not null) && !ActiveDrafts.Any(draft => draft.ExistingRecordId is { } id && ActiveDrafts.Count(other => other.ExistingRecordId == id) > 1);
+    private bool CanImport => !ApplyUnavailable && !DraftBlocked && preview is not null && (preview.MatchingRooms.Count != 0 || !string.IsNullOrWhiteSpace(review?.SceneName)) && (preview.MatchingRooms.Count < 2 || targetRoomId is not null) &&
+        !hasDuplicateTargets &&
+        (preview.MatchingRooms.Count == 0 || spawnerDrafts.Count == 0 ||
+            ActiveDrafts.Any(d => d.Apply && !d.Unresolved) || archives.Any(id => !Assigned(id)) ||
+            spawnerDrafts.Values.Any(d => d.Apply && d.Disposition == SceneSpawnerDisposition.Create) ||
+            applyBounds && review?.SceneUnitSize is not null && (EffectiveTargetRoom is null or { SceneMaxX: null, SceneMaxY: null } || ShowReplacementDimensions));
     private IEnumerable<SceneReviewImportDraft> ActiveDrafts => review is null ? [] : Flatten(review.RootObjects).Where(node => SceneDumpIdentity.IsImportable(node.Classification)).Select(Draft);
     private SceneReviewExploreView ExploreView => new(review!, classificationRevision, originalCandidates, originalClassifications,
-        preview!.ObjectMatches, new Dictionary<SceneDumpClassification, IReadOnlyList<SceneImportSelectableRecord>>
-        {
-            [SceneDumpClassification.Exit] = Existing(SceneDumpClassification.Exit),
-            [SceneDumpClassification.Check] = Existing(SceneDumpClassification.Check),
-            [SceneDumpClassification.Enemy] = Existing(SceneDumpClassification.Enemy)
-        }, drafts, previewPointsById, PreviewFrame, EffectiveTargetRoom?.ImageUrl);
+        preview!.ObjectMatches, Targets, drafts, assignmentCounts, previewPointsById, PreviewFrame, EffectiveTargetRoom?.ImageUrl);
     private SceneImportRoom? EffectiveTargetRoom => targetRoomId is { } id ? preview?.MatchingRooms.SingleOrDefault(room => room.Id == id) : preview?.MatchingRooms.Count == 1 ? preview.MatchingRooms[0] : null;
     private SceneUnitSize? CurrentDimensions => EffectiveTargetRoom is { SceneMaxX: { } width, SceneMaxY: { } height } ? new SceneUnitSize(width, height) : null;
     private bool ShowReplacementDimensions => review?.SceneUnitSize is { } parsed && CurrentDimensions is { } current && (current.Width != parsed.Width || current.Height != parsed.Height);
@@ -279,9 +319,17 @@
             if (review == Review && preparedPreview == Preview) return;
             if (review == Review)
             {
+                var priorRoomId = EffectiveTargetRoomId;
+                var priorPreview = preparedPreview;
                 preparedPreview = Preview;
                 preview = Preview;
                 targetRoomId = preview.MatchingRooms.Count == 1 ? preview.MatchingRooms[0].Id : null;
+                // Fresh evidence supplies new record lists even for the same room.
+                // ObjectMatches-only replacements do not invalidate the choices.
+                if (priorRoomId != EffectiveTargetRoomId ||
+                    !ReferenceEquals(priorPreview?.Transitions, preview.Transitions) ||
+                    !ReferenceEquals(priorPreview?.Checks, preview.Checks))
+                    targets = new(preview, EffectiveTargetRoomId);
                 InitializeDrafts(review!);
                 ResetReplacementDimensions();
                 return;
@@ -302,6 +350,7 @@
             }
             preview = parsedPreview;
             targetRoomId = parsedPreview.MatchingRooms.Count == 1 ? parsedPreview.MatchingRooms[0].Id : null;
+            targets = new(parsedPreview, EffectiveTargetRoomId);
             InitializeDrafts(parsed);
             ResetReplacementDimensions();
             allPreviewPoints = ReviewProjection.CreatePoints(parsed.RootObjects);
@@ -335,10 +384,13 @@
     private void SelectTargetRoom(Guid roomId)
     {
         if (DraftBlocked || disposed || preview?.MatchingRooms.Any(room => room.Id == roomId) != true) return;
+        var priorRoomId = EffectiveTargetRoomId;
         targetRoomId = roomId;
+        if (roomId != priorRoomId) targets = new(preview, roomId);
         archives.Clear();
         preparedClassifications.Clear();
         ReconcileDrafts(roomChanged: true);
+        ReconcileSpawnerDrafts();
         AllocateNames();
         ResetReplacementDimensions();
     }
@@ -369,23 +421,26 @@
     private void InitializeDrafts(SceneDumpReview parsed)
     {
         drafts.Clear();
+        spawnerDrafts.Clear();
         archives.Clear();
         preparedClassifications.Clear();
         ReconcileDrafts();
+        ReconcileSpawnerDrafts();
         AllocateNames();
     }
 
     private void ReconcileDrafts(bool roomChanged = false)
     {
         var nodes = Flatten(review!.RootObjects).ToArray();
-        var deliberate = roomChanged ? new Dictionary<Guid, SceneReviewImportDraft>() : nodes.Where(node =>
+        var importable = nodes.Where(node => SceneDumpIdentity.IsImportable(node.Classification)).ToArray();
+        var deliberate = roomChanged ? new Dictionary<Guid, SceneReviewImportDraft>() : importable.Where(node =>
             preparedClassifications.GetValueOrDefault(node.Id) == node.Classification &&
             drafts.TryGetValue(node.Id, out var retained) && retained.HasDeliberateRecordSelection &&
             (retained.Mode == SceneImportMode.Create && retained.ExistingRecordId is null ||
-             retained.Mode == SceneImportMode.Update && SelectableRecords(node).Any(record => record.Id == retained.ExistingRecordId)))
-            .ToDictionary(node => node.Id, node => drafts[node.Id]);
-        var automatic = ReviewProjection.WorkbenchDrafts(nodes, preview!, EffectiveTargetRoomId, deliberate);
-        foreach (var node in nodes.Where(node => SceneDumpIdentity.IsImportable(node.Classification)))
+              retained.Mode == SceneImportMode.Update && Targets.For(node.Classification).Find(retained.ExistingRecordId) is not null))
+             .ToDictionary(node => node.Id, node => drafts[node.Id]);
+        var automatic = ReviewProjection.WorkbenchDrafts(importable, preview!, Targets, deliberate);
+        foreach (var node in importable)
         {
             drafts.TryGetValue(node.Id, out var retained);
             var compatible = preparedClassifications.GetValueOrDefault(node.Id) == node.Classification;
@@ -402,23 +457,49 @@
             foreach (var node in nodes.Where(node => node.Classification == SceneDumpClassification.Other))
                 if (drafts.TryGetValue(node.Id, out var retained)) drafts[node.Id] = retained with
                 { Mode = SceneImportMode.Create, ExistingRecordId = null, HasDeliberateRecordSelection = false, Requirements = string.Empty, Notes = string.Empty };
+
+        // Count only current ordinary rows, including unchecked Apply and deliberate choices.
+        // Name/docs/Apply edits cannot change these claims.
+        var counts = new Dictionary<Guid, int>();
+        var duplicates = false;
+        foreach (var node in importable)
+        {
+            if (Draft(node).ExistingRecordId is not { } id) continue;
+            var count = counts.GetValueOrDefault(id) + 1;
+            counts[id] = count;
+            if (count == 2) duplicates = true;
+        }
+        assignmentCounts = counts;
+        hasDuplicateTargets = duplicates;
     }
-    private void AllocateNames() => ReviewProjection.AllocateNames(Flatten(review!.RootObjects).Where(node => SceneDumpIdentity.IsImportable(node.Classification)), preview!, EffectiveTargetRoomId, drafts);
+    private void ReconcileSpawnerDrafts()
+    {
+        var prior = spawnerDrafts.ToDictionary();
+        spawnerDrafts.Clear();
+        foreach (var draft in SceneReviewProjectionService.SpawnerDrafts(review!.Spawners, preview!, EffectiveTargetRoomId))
+        {
+            var candidateId = draft.Candidate.Id;
+            spawnerDrafts[candidateId] = draft.Disposition == SceneSpawnerDisposition.Create &&
+                prior.TryGetValue(candidateId, out var old) && old.Disposition == SceneSpawnerDisposition.Create
+                    ? draft with { AuthoredName = old.AuthoredName, Apply = old.Apply } : draft;
+        }
+    }
+    private void AllocateNames() => ReviewProjection.AllocateNames(Flatten(review!.RootObjects).Where(node => SceneDumpIdentity.IsImportable(node.Classification)),
+        preview!, EffectiveTargetRoomId, drafts, spawnerDrafts);
 
     private SceneReviewImportDraft Draft(SceneDumpObject node) => drafts[node.Id];
-    private IReadOnlyList<SceneImportSelectableRecord> SelectableRecords(SceneDumpObject node) => ReviewProjection.WorkbenchRecords(preview!, node.Classification, EffectiveTargetRoomId);
     private bool AcceptReview(SceneDumpReview? renderedReview) => !disposed && !isApplying && review is not null && review == renderedReview;
     private bool AcceptDraft(SceneDumpReview? renderedReview) => AcceptReview(renderedReview) && !DraftBlocked;
     private void SetReconcile(SceneDumpReview renderedReview, bool value) { if (AcceptReview(renderedReview)) reconciling = value; }
-    private void SetExistingRecord(SceneDumpObject node, string? value)
+    private void SetExistingRecord(SceneDumpObject node, Guid? id)
     {
-        if (DraftBlocked || disposed || FindNode(node.Id) != node) return;
+        if (DraftBlocked || disposed || FindNode(node.Id) != node || !SceneDumpIdentity.IsImportable(node.Classification)) return;
         var draft = Draft(node);
-        drafts[node.Id] = Guid.TryParse(value, out var id) && SelectableRecords(node).Any(record => record.Id == id)
-            ? draft with { Mode = SceneImportMode.Update, ExistingRecordId = id, FriendlyName = SelectableRecords(node).Single(record => record.Id == id).FriendlyName, HasDeliberateRecordSelection = true }
-            : draft with { Mode = SceneImportMode.Create, ExistingRecordId = null, HasDeliberateRecordSelection = true };
-        var target = CurrentRecord(node);
-        drafts[node.Id] = drafts[node.Id] with { Unresolved = false, MatchReason = "Deliberate choice",
+        var target = Targets.For(node.Classification).Find(id);
+        var selected = target is not null
+            ? draft with { Mode = SceneImportMode.Update, ExistingRecordId = target.Id, FriendlyName = target.FriendlyName }
+            : draft with { Mode = SceneImportMode.Create, ExistingRecordId = null };
+        drafts[node.Id] = selected with { HasDeliberateRecordSelection = true, Unresolved = false, MatchReason = "Deliberate choice",
             Requirements = target?.Requirements ?? SceneEnemySpawnNotesResolver.EnemyRequirements(node),
             Notes = target?.Notes ?? SceneEnemySpawnNotesResolver.EnemyNotes(node) };
         ReconcileDrafts();
@@ -426,7 +507,7 @@
     }
     private void SetExploreDisposition(SceneReviewDispositionChange change)
     {
-        if (AcceptDraft(change.Review)) SetExistingRecord(change.Node, change.RecordId?.ToString());
+        if (AcceptDraft(change.Review)) SetExistingRecord(change.Node, change.RecordId);
     }
     private void SetFriendlyName(SceneDumpObject node, string? value)
     {
@@ -434,6 +515,25 @@
         drafts[node.Id] = Draft(node) with { FriendlyName = value ?? string.Empty, AuthoredName = value ?? string.Empty };
         AllocateNames();
     }
+    private void SetSpawnerName(SceneDumpReview renderedReview, Guid id, string? value)
+    {
+        if (!AcceptDraft(renderedReview) || !spawnerDrafts.TryGetValue(id, out var draft) ||
+            draft.Disposition != SceneSpawnerDisposition.Create || draft.FriendlyName == (value ?? "")) return;
+        spawnerDrafts[id] = draft with { AuthoredName = value ?? "" };
+        AllocateNames();
+    }
+    private void SetSpawnerApply(SceneDumpReview renderedReview, Guid id, bool value)
+    {
+        if (AcceptDraft(renderedReview) && spawnerDrafts.TryGetValue(id, out var draft) &&
+            draft.Disposition == SceneSpawnerDisposition.Create)
+            spawnerDrafts[id] = draft with { Apply = value };
+    }
+    private static string SpawnerDisposition(SceneSpawnerDisposition disposition) => disposition switch
+    {
+        SceneSpawnerDisposition.Create => "Create new",
+        SceneSpawnerDisposition.Present => "Already present",
+        _ => "Ambiguous source identity"
+    };
 
     private async Task ImportAsync(SceneDumpReview renderedReview)
     {
@@ -445,8 +545,11 @@
                 throw new SceneWorkbenchValidationException("Enter both replacement maxima, or uncheck Apply bounds.");
             var rows = ActiveDrafts.Select(draft => new SceneWorkbenchRow(new(draft.ObjectId, draft.Mode, draft.ExistingRecordId, draft.FriendlyName), draft.Apply, draft.Unresolved, draft.Requirements, draft.Notes)).ToArray();
             var archiveCommands = new[] { SceneDumpClassification.Exit, SceneDumpClassification.Check, SceneDumpClassification.Enemy }
-                .SelectMany(category => Existing(category).Where(record => archives.Contains(record.Id)).Select(record => new SceneWorkbenchArchive(record.Id, category))).ToArray();
-            await Apply.InvokeAsync(new(targetRoomId, rows, archiveCommands, applyBounds, applyBounds ? ReplacementDimensions : null));
+                .SelectMany(category => Targets.For(category).Records.Where(record => archives.Contains(record.Id)).Select(record => new SceneWorkbenchArchive(record.Id, category))).ToArray();
+            var locations = spawnerDrafts.Values.Where(draft => draft.Apply && draft.Disposition == SceneSpawnerDisposition.Create)
+                .Select(draft => new SceneSpawnerCreateChoice(draft.Candidate.Id, draft.FriendlyName)).ToArray();
+            await Apply.InvokeAsync(new(targetRoomId, rows, archiveCommands, applyBounds, applyBounds ? ReplacementDimensions : null)
+                { SpawnerCreates = locations });
         }
         catch (SceneWorkbenchValidationException exception)
         {
@@ -471,6 +574,10 @@
         explore = null;
         review = null;
         preview = null;
+        preparedPreview = null;
+        targets = null;
+        assignmentCounts = new Dictionary<Guid, int>();
+        hasDuplicateTargets = false;
         classificationRevision = 0;
         reconciling = false;
         archives.Clear();
@@ -482,6 +589,7 @@
         replacementWidth = null;
         replacementHeight = null;
         drafts.Clear();
+        spawnerDrafts.Clear();
         allPreviewPoints = [];
         previewPointsById = new Dictionary<Guid, SceneReviewPoint>();
         if (owner is not null) await DisposeResizeOwnerAsync(owner);
@@ -508,15 +616,11 @@
         catch (Exception) { /* Cleanup cannot reverse a committed import. */ }
     }
     private IEnumerable<SceneDumpObject> Incoming(SceneDumpClassification category) => Flatten(review!.RootObjects).Where(node => node.Classification == category);
-    private IReadOnlyList<SceneImportSelectableRecord> Existing(SceneDumpClassification category) => ReviewProjection.WorkbenchRecords(preview!, category, EffectiveTargetRoomId);
-    private SceneImportSelectableRecord? CurrentRecord(SceneDumpObject node) => SelectableRecords(node).SingleOrDefault(record => record.Id == Draft(node).ExistingRecordId);
-    private bool Assigned(Guid id) => ActiveDrafts.Any(draft => draft.ExistingRecordId == id);
-    private bool DuplicateTarget(SceneDumpObject node) => Draft(node).ExistingRecordId is { } id && ActiveDrafts.Count(draft => draft.ExistingRecordId == id) > 1;
+    private bool Assigned(Guid id) => assignmentCounts.ContainsKey(id);
     private static bool PositionChanged(SceneDumpObject node, SceneImportSelectableRecord current) => current.X != node.WorldPosition?.X || current.Y != node.WorldPosition?.Y || current.Z != node.WorldPosition?.Z;
     private static string TargetValue(SceneReviewImportDraft draft) => draft.Unresolved ? "unresolved" : draft.ExistingRecordId?.ToString() ?? string.Empty;
     private static string CategoryTitle(SceneDumpClassification category) => category switch { SceneDumpClassification.Exit => "Transitions", SceneDumpClassification.Check => "Check locations", _ => "Enemies" };
     private static string TypeName(string? type) => CheckLocationTypeCatalogue.Definitions.SingleOrDefault(item => item.OutputValue == type)?.Name ?? (type is null ? "Unknown" : $"Unrecognized: {type}");
-    private static string MiddleId(string? value, bool enemy) => value is null ? "-" : !enemy || value.Length <= 48 ? value : value[..23] + "…" + value[^23..];
     private static string MatchExplanation(SceneReviewImportDraft draft) => draft.MatchReason.Length > 0 ? draft.MatchReason : "No single eligible match was found, so Create new is selected.";
     private static string EvidenceClass(SceneWorkbenchEvidencePiece piece) => piece.AlreadyRecorded ? "scene-evidence-recorded" : "scene-incoming-change";
     private void SetDocumentation(SceneDumpObject node, bool requirements, string? value)

@@ -70,7 +70,9 @@ public sealed partial class ConfirmedCatalogue
             { Reads = prior.Reads, Identities = identities, Diagnostics = diagnostics, ChangedRooms = prior.ChangedRooms.Union(changed) };
     }
 
-    private void Install(Candidate value, Action? incorporate = null)
+    // A StateId witnesses the local SQL read, not a later synchronous feature install.
+    private object? localInstallProof;
+    private void Install(Candidate value, Action? incorporate = null, object? localProof = null)
     {
         runtime.RequireActive();
         var previous = CaptureCandidate();
@@ -79,11 +81,13 @@ public sealed partial class ConfirmedCatalogue
             || !ReferenceEquals(previous.Statuses, value.Statuses) || !ReferenceEquals(previous.Images, value.Images)
             || previous.Order != value.Order || !ReferenceEquals(previous.Vocabulary, value.Vocabulary)
                 && (previous.Vocabulary is null || value.Vocabulary is null || !SameVocabularyFacts(previous.Vocabulary, value.Vocabulary));
+        var previousProof = localInstallProof;
         Assign(value);
+        localInstallProof = localProof;
         // No observer runs until both shared storage and prepared workspace/I are
         // installed. A failed ownership guard must not acknowledge shared tokens.
         try { incorporate?.Invoke(); }
-        catch { Assign(previous); throw; }
+        catch { Assign(previous); localInstallProof = previousProof; throw; }
         // Only admitted final facts can renew raw image evidence. An older retained
         // receipt rejected by provenance must not regress a later observation.
         var observations = new List<LogicCacheImageObservation>();

@@ -1973,7 +1973,34 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
              });
          };
         const growInlineRequirement = editor => { if(!requirementEditor(editor))return;editor.style.height="0px";editor.style.height=`${editor.scrollHeight}px`; };
-         const renderInlineRequirement = editor => { if(!requirementEditor(editor))return;mountedPaint.delete(editor);const layer=editor.closest(".requirements-editor-layer");renderRequirements(layer,editor.value,editor.dataset.v2RequirementsRoom);growInlineRequirement(editor);const target=layer?.querySelector("[data-v2-requirements-highlight]");if(target&&mountedPaint.has(target))mountedPaint.set(editor,{target,layer}); };
+         const paintInlineRequirement = editor => {
+             mountedPaint.delete(editor);
+             const layer=editor.closest(".requirements-editor-layer");
+             renderRequirements(layer,editor.value,editor.dataset.v2RequirementsRoom);
+             const target=layer?.querySelector("[data-v2-requirements-highlight]");
+             if(target&&mountedPaint.has(target))mountedPaint.set(editor,{target,layer});
+         };
+         const renderInlineRequirement = editor => {
+             if(!requirementEditor(editor))return;
+             paintInlineRequirement(editor);
+             growInlineRequirement(editor);
+         };
+         let firstContextAttempt = initialRequirementsContext == null;
+         const canGroupInitialSizing = editors => {
+             if(!roomProjectionEnabled || disposed || roomCompositionRetired || roomInteraction || activeRequirement
+                 || roomComposing.size || !root.isConnected || root.contains(document.activeElement)
+                 || window.scrollX || window.scrollY || root.dataset.v2DialogOpen === "true")return false;
+             // A scrolled table or textarea can be affected even when the document is at zero.
+             const visited=new Set();
+             for(const editor of editors){
+                 if(!editor.readOnly || editor.style.height || mountedPaint.has(editor) || editor.value!==editor.defaultValue)return false;
+                 for(let node=editor;node&&!visited.has(node);node=node.parentElement){
+                     if(node.scrollTop || node.scrollLeft)return false;
+                     visited.add(node);
+                 }
+             }
+             return true;
+         };
          const alignExpandedRequirement = state => { const editor=state?.proxy,layer=state?.layer,highlight=layer?.querySelector("[data-v2-requirements-highlight]");if(!expandedRequirementEditor(editor)||!layer||!highlight)return;const scroll=roomProjectionEnabled?{top:editor.scrollTop,left:editor.scrollLeft}:null;editor.style.height="0px";const style=getComputedStyle(editor),lineHeight=Number.parseFloat(style.lineHeight)||14,padding=(Number.parseFloat(style.paddingTop)||0)+(Number.parseFloat(style.paddingBottom)||0),minimum=Math.ceil(lineHeight*3+padding),maximum=Math.max(minimum,window.innerHeight-32),desired=Math.max(minimum,editor.scrollHeight);layer.style.height=`${Math.min(desired,maximum)}px`;editor.style.height="100%";editor.style.overflowY=desired>maximum?"auto":"hidden";if(scroll){editor.scrollTop=scroll.top;editor.scrollLeft=scroll.left;}highlight.style.transform=`translate(${-editor.scrollLeft}px, ${-editor.scrollTop}px)`; };
         const refreshRequirementAccess = state => {
             if(!state)return null;
@@ -2444,8 +2471,9 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
          // focusout updates attention inside its existing capture handler before
          // stopImmediatePropagation, without altering the independent save callback.
            const api={
-                enableRoomProjection:()=>{if(disposed)throw new Error("The room native owner is unavailable.");roomProjectionEnabled=true;return snapshotRoomNative();},
-                registerRoomHeader:reference=>{if(disposed)throw new Error("The room native owner is unavailable.");roomProjectionEnabled=true;roomHeaderOwner=reference;return snapshotRoomNative();},
+                // Observe existing identities before register can close a Requirements proxy on retry.
+                enableRoomProjection:()=>{if(disposed)throw new Error("The room native owner is unavailable.");roomProjectionEnabled=true;snapshotRoomNative();},
+                registerRoomHeader:reference=>{if(disposed)throw new Error("The room native owner is unavailable.");roomProjectionEnabled=true;roomHeaderOwner=reference;},
                  readRoomCoordinates:dialog=>{if(disposed||!roomProjectionEnabled||!(dialog instanceof HTMLElement)||dialog.getAttribute("role")!=="dialog"||!root.contains(dialog)||!dialog.isConnected)throw new Error("The room coordinate dialog is unavailable.");return [...dialog.querySelectorAll("input[data-room-coordinate]")].map(input=>({field:input.dataset.roomCoordinate,value:input.value,valid:input.validity.valid}));},
                   clearRoomMetadataAnnotation:dialog=>{if(disposed||!roomProjectionEnabled||!(dialog instanceof HTMLElement)||dialog.getAttribute("role")!=="dialog"||!root.contains(dialog)||!dialog.isConnected)throw new Error("The room coordinate dialog is unavailable.");const fields=["annotation X","annotation Y"].map(name=>dialog.querySelector(`input[data-room-coordinate='${name}']`));if(fields.some(field=>!(field instanceof HTMLInputElement)))throw new Error("The annotation draft fields are unavailable.");for(const field of fields)field.value="";},
                registerRoom:(reference,kind,descriptor)=>{
@@ -2469,7 +2497,6 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
                         return reference.invokeMethodAsync("DispatchRoomBoundary",kind,method,args,fields,roomInteraction,focusTarget);
                     }};
                    api.register(receiver,kind,descriptor);
-                   snapshotRoomNative();
                },
                  snapshotRoomNative,
                  retireRoomComposition,
@@ -2495,7 +2522,23 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
             beforeFocus:()=>{if(!disposed)reconcileBoundaryFacts();},
             register:(reference,kind,descriptor)=>{if(!disposed&&typeof kind==="string"&&descriptor&&["method","blur","drop","row","table","grip","field","client","directionPrefix","before","tail","tailRow"].every(key=>typeof descriptor[key]==="string"&&descriptor[key])){pointerRequirementCaret=null;if(activeRequirement&&kindOf(activeRequirement.inline)===kind)closeRequirements(false);clear(kind);if(drag?.kind===kind)drag=null;configs[kind]=Object.freeze({...descriptor});owners[kind]=reference;reconcileAttention();}},
             unregister:kind=>{pointerRequirementCaret=null;if(activeRequirement&&kindOf(activeRequirement.inline)===kind)closeRequirements(false);clear(kind);if(drag?.kind===kind)drag=null;delete owners[kind];delete configs[kind];reconcileAttention();},
-                setRequirementsContext:context=>{const next=context??{rooms:[],checks:[],predicates:[],items:[],countables:[],souls:[],crests:[],methods:[]},lookups=compileRequirementsLookups(next);requirementsContext=next;requirementsLookups=lookups;reconcileBoundaryFacts();reconcileRequirement();root.querySelectorAll("textarea[data-v2-requirements-editor]").forEach(renderInlineRequirement);root.querySelectorAll(".requirements-preview").forEach(renderArchivedRequirements);reconcileFriendlyNames();reconcileAttention();},
+                setRequirementsContext:(context,allowInitialSizing)=>{
+                    const first=firstContextAttempt;
+                    firstContextAttempt=false; // A failure anywhere below must not re-arm the fast path.
+                    const next=context??{rooms:[],checks:[],predicates:[],items:[],countables:[],souls:[],crests:[],methods:[]},lookups=compileRequirementsLookups(next);
+                    requirementsContext=next;requirementsLookups=lookups;
+                    const initial=first && allowInitialSizing===true && !activeRequirement;
+                    reconcileBoundaryFacts();reconcileRequirement();
+                    const editors=root.querySelectorAll("textarea[data-v2-requirements-editor]");
+                    if(initial && canGroupInitialSizing(editors)){
+                        editors.forEach(paintInlineRequirement);
+                        editors.forEach(editor=>editor.style.height="0px");
+                        const heights=Array.from(editors,editor=>editor.scrollHeight);
+                        editors.forEach((editor,i)=>editor.style.height=`${heights[i]}px`);
+                    }else editors.forEach(renderInlineRequirement);
+                    root.querySelectorAll(".requirements-preview").forEach(renderArchivedRequirements);
+                    reconcileFriendlyNames();reconcileAttention();
+                },
                 reconcileMountedRequirements,
             commitActiveRequirement:async()=>{let field;if(activeRequirement){const state=activeRequirement;closeRequirements(true);field=root.querySelector(`#${CSS.escape(state.id)}`);}else{const focused=document.activeElement;if(!requirementEditor(focused)||!root.contains(focused))return true;field=focused;}if(requirementEditor(field)&&(field.disabled||field.readOnly))return true;const kind=kindOf(field),c=kind&&config(kind),owner=kind&&owners[kind];if(!requirementEditor(field)||!c||!owner?.invokeMethodAsync||!field.dataset[c.client])return false;suppressedRequirementBlur=field;field.blur();if(suppressedRequirementBlur===field)suppressedRequirementBlur=null;try{return await owner.invokeMethodAsync(c.blur,field.dataset[c.client],field.dataset[c.field],null,field.value)!==false;}catch{return false;}},
             focus:id=>{if(!disposed)window.focusEditorField(id);},

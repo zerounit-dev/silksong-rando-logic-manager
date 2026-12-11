@@ -88,8 +88,8 @@ internal sealed class RoomEditingMutationProjection(IDbContextFactory<LogicDbCon
                 transitions is null ? null : Order(transitionRows.Select(x => (x.Observation.EntityId, x.Observation.IsArchived))),
                 connections is null ? null : Order(connectionRows.Select(x => (x.Observation.EntityId, x.Observation.IsArchived))),
                 checks is null ? null : new(
-                    Order(checkRows.Where(x => !CheckLocationTypeCatalogue.IsEnemy(x.Values.LocationType)).Select(x => (x.Observation.EntityId, x.Observation.IsArchived))),
-                    Order(checkRows.Where(x => CheckLocationTypeCatalogue.IsEnemy(x.Values.LocationType)).Select(x => (x.Observation.EntityId, x.Observation.IsArchived)))),
+                    Order(checkRows.Where(x => !CheckLocationTypeCatalogue.IsInEnemiesGroup(x.Values.LocationType)).Select(x => (x.Observation.EntityId, x.Observation.IsArchived))),
+                    Order(checkRows.Where(x => CheckLocationTypeCatalogue.IsInEnemiesGroup(x.Values.LocationType)).Select(x => (x.Observation.EntityId, x.Observation.IsArchived)))),
                  concerns, scene, explanationRows,
                  explanations is null ? null : Order(explanationRows.Select(x => (x.Observation.EntityId, x.Observation.IsArchived)))));
         }

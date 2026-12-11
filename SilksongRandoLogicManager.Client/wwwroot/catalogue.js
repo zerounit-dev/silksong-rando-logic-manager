@@ -46,8 +46,19 @@ export function submitLogout(antiforgery, workspace) {
 }
 // One-shot paint boundary for genuine initial preparation stages. No listener,
 // polling timer, fabricated percentage or application refresh obligation.
-export function paintInitialProgress() {
-    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+export function paintInitialProgress(parent) {
+    if (!parent) return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+    const entry = performance.now();
+    const hiddenAtEntry = document.hidden;
+    // Only initial direct Room Map supplies a parent; yield its first frame.
+    return new Promise(resolve => requestAnimationFrame(timestamp => {
+        const first = performance.now();
+        resolve(timestamp);
+        try {
+            console.info(`[v3-operation] parent=${parent} stage=room.map.progress.frames entry-to-raf1-ms=${(first - entry).toFixed(1)} hidden-at-entry=${hiddenAtEntry} hidden-at-raf1=${document.hidden}`);
+        } catch { /* Console diagnostics never own the paint promise. */ }
+    }));
 }
 export function loadPreferences() {
     try {

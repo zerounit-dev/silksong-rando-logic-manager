@@ -19,9 +19,8 @@ public sealed partial class ConfirmedCatalogue
             || !RoomEntryProtocol.ValidBaseline(request.Baseline, roomId)) throw new JsonException("Invalid local admission baseline.");
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
         bool Current() => !disposed && !runtime.Retired && owns();
-        await admission.WaitAsync(linked.Token);
-        try { if (!Current()) return null; }
-        finally { admission.Release(); }
+        linked.Token.ThrowIfCancellationRequested();
+        if (!Current()) return null;
 
         try
         {
@@ -38,9 +37,8 @@ public sealed partial class ConfirmedCatalogue
                 || result.Progress.AcknowledgedThrough < 0 || result.Progress.AcknowledgedThrough > result.Progress.TerminalThrough
                 || result.Progress.TerminalThrough > result.Progress.RegisteredThrough)
                 throw new JsonException("Wrong room baseline acknowledgement.");
-            await admission.WaitAsync(linked.Token);
-            try { return Current() ? result : null; }
-            finally { admission.Release(); }
+            linked.Token.ThrowIfCancellationRequested();
+            return Current() ? result : null;
         }
         catch when (!Current()) { return null; }
     }

@@ -249,17 +249,27 @@
         ObjectDisposedException.ThrowIf(disposed, this);
         nativeOwner = owner;
         nativeReference ??= DotNetObjectReference.Create(this);
-        foreach (var kind in new[] { "subroom", "explanation", "transition", "connection", "check" })
+        var registered = false;
+        try
         {
-            var prefix = "v2" + char.ToUpperInvariant(kind[0]) + kind[1..];
-            owner.InvokeVoid("registerRoom", nativeReference, kind, new
+            foreach (var kind in new[] { "subroom", "explanation", "transition", "connection", "check" })
             {
-                method = "navigate", blur = "blur", drop = "drop", control = "control", action = "action",
-                row = prefix + "Row", table = prefix + "Table", grip = prefix + "Grip", field = prefix + "Field", client = prefix + "ClientRow",
-                directionPrefix = prefix, before = kind == "subroom" ? "v2-drop-before" : $"v2-{kind}-drop-before",
-                tail = kind == "subroom" ? "v2-drop-tail" : $"v2-{kind}-drop-tail", tailRow = prefix + "Tail",
-                section = kind == "check" ? "v2CheckSection" : null, actions = new[] { "archive", "restore", "open-delete" }
-            });
+                var prefix = "v2" + char.ToUpperInvariant(kind[0]) + kind[1..];
+                owner.InvokeVoid("registerRoom", nativeReference, kind, new
+                {
+                    method = "navigate", blur = "blur", drop = "drop", control = "control", action = "action",
+                    row = prefix + "Row", table = prefix + "Table", grip = prefix + "Grip", field = prefix + "Field", client = prefix + "ClientRow",
+                    directionPrefix = prefix, before = kind == "subroom" ? "v2-drop-before" : $"v2-{kind}-drop-before",
+                    tail = kind == "subroom" ? "v2-drop-tail" : $"v2-{kind}-drop-tail", tailRow = prefix + "Tail",
+                    section = kind == "check" ? "v2CheckSection" : null, actions = new[] { "archive", "restore", "open-delete" }
+                });
+                registered = true;
+            }
+        }
+        finally
+        {
+            // Observe all installed descriptors, even if a later registration failed.
+            if (registered) owner.InvokeVoid("snapshotRoomNative");
         }
     }
     [JSInvokable]

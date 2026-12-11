@@ -42,8 +42,17 @@ internal sealed class AuditStaticLanes
         var lanes = Build(program.Root).Run().OrderBy(lane => lane.Order).ToArray();
         Lanes = lanes.Select(Freeze).ToImmutableArray(); Schema = new(Lanes.Select(lane => lane.Packets.Length).ToImmutableArray());
     }
-    private static string PacketKey(ImmutableArray<AuditPacketToken> tokens) => string.Join(";", tokens.OrderBy(token => token.Variant.Application.Index)
+    internal static string PacketKey(ImmutableArray<AuditPacketToken> tokens) => string.Join(";", tokens.OrderBy(token => token.Variant.Application.Index)
         .ThenBy(token => token.Variant.Refinement).Select(token => $"{token.Variant.Application.Index}:{token.Variant.Refinement}:{token.Count}"));
+    internal int EmissionNode(AuditLaneUse use)
+    {
+        var occurrence = Program.Room.Source.Occurrences[use.Occurrence.Index];
+        var application = Program.Room.Bindings.Applications[occurrence.Application.Index];
+        var variant = application.Presentation.Variants.Single(variant => variant.Refinement == use.Refinement);
+        if (variant.Selections.Length != 1) return Program.ApplicationNodes[use.Occurrence];
+        var selection = variant.Selections[0];
+        return Program.Nodes[Program.BoundNode(use.Occurrence, selection.ChoicePath)].Children[selection.Child];
+    }
     private int Add(Lane lane, AuditLanePacket packet)
     {
         packet = packet with { Tokens = packet.Tokens.GroupBy(token => token.Variant).Select(group => new AuditPacketToken(group.Key, group.Sum(token => token.Count))).ToImmutableArray() };
@@ -221,15 +230,7 @@ internal sealed class AuditLaneFamilyQuery : AuditFamilyQuery
         for (var lane = 0; lane < layout.Lanes.Length; lane++)
             foreach (var (use, value) in layout.Lanes[lane].Contributions)
             {
-                var occurrence = layout.Program.Room.Source.Occurrences[use.Occurrence.Index];
-                var application = layout.Program.Room.Bindings.Applications[occurrence.Application.Index];
-                var variant = application.Presentation.Variants.Single(variant => variant.Refinement == use.Refinement);
-                var node = layout.Program.ApplicationNodes[use.Occurrence];
-                if (variant.Selections.Length == 1)
-                {
-                    var selection = variant.Selections[0];
-                    node = layout.Program.Nodes[layout.Program.BoundNode(use.Occurrence, selection.ChoicePath)].Children[selection.Child];
-                }
+                var node = layout.EmissionNode(use);
                 if (!at.TryGetValue(node, out var contributions)) { contributions = []; at.Add(node, contributions); }
                 contributions.Add((lane, value));
             }

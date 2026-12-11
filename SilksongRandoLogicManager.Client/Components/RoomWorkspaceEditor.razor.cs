@@ -122,9 +122,9 @@ public partial class RoomWorkspaceEditor
                     if (!Current) { try { await reference.InvokeVoidAsync("dispose"); } finally { await reference.DisposeAsync(); } return; }
                     nativeOwner = reference as IJSInProcessObjectReference ?? throw new InvalidOperationException("The browser room editor requires in-process native installation.");
                 }
-                nativeOwner.Invoke<RoomNativeField[]>("enableRoomProjection");
+                nativeOwner.InvokeVoid("enableRoomProjection");
                 nativeReference ??= DotNetObjectReference.Create(this);
-                nativeOwner.Invoke<RoomNativeField[]>("registerRoomHeader", nativeReference);
+                nativeOwner.InvokeVoid("registerRoomHeader", nativeReference);
                 (tables ?? throw new InvalidOperationException("The complete room tables are not mounted.")).RegisterNative(nativeOwner);
                 await RegisterFollowAsync();
                 if (!Current) return;

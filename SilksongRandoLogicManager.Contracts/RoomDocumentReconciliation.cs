@@ -54,8 +54,8 @@ public static class RoomDocumentReconciliation
         if (delta.ConnectionOrder is { } co) connections = Order(connections, co, x => x.Observation);
         if (delta.CheckOrder is { } pair)
         {
-            var locations = checks.Where(x => !CheckLocationTypeCatalogue.IsEnemy(x.Values.LocationType)).ToImmutableArray();
-            var enemies = checks.Where(x => CheckLocationTypeCatalogue.IsEnemy(x.Values.LocationType)).ToImmutableArray();
+            var locations = checks.Where(x => !CheckLocationTypeCatalogue.IsInEnemiesGroup(x.Values.LocationType)).ToImmutableArray();
+            var enemies = checks.Where(x => CheckLocationTypeCatalogue.IsInEnemiesGroup(x.Values.LocationType)).ToImmutableArray();
             checks = Order(locations, pair.Checks, x => x.Observation)
                 .AddRange(Order(enemies, pair.Enemies, x => x.Observation));
         }
@@ -143,8 +143,8 @@ public static class RoomDocumentReconciliation
         if (delta.ConnectionOrder is { } co) _ = Order(delta.Connections, co, x => x.Observation);
         if (delta.CheckOrder is { } pair)
         {
-            _ = Order(delta.Checks.Where(x => !CheckLocationTypeCatalogue.IsEnemy(x.Values.LocationType)).ToImmutableArray(), pair.Checks, x => x.Observation);
-            _ = Order(delta.Checks.Where(x => CheckLocationTypeCatalogue.IsEnemy(x.Values.LocationType)).ToImmutableArray(), pair.Enemies, x => x.Observation);
+            _ = Order(delta.Checks.Where(x => !CheckLocationTypeCatalogue.IsInEnemiesGroup(x.Values.LocationType)).ToImmutableArray(), pair.Checks, x => x.Observation);
+            _ = Order(delta.Checks.Where(x => CheckLocationTypeCatalogue.IsInEnemiesGroup(x.Values.LocationType)).ToImmutableArray(), pair.Enemies, x => x.Observation);
         }
     }
 

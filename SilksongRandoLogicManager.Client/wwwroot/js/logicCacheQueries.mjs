@@ -8,7 +8,7 @@ const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-
 
 export function extractNamedQuery(db, sqlite, request, current, observation = null, clock = () => performance.now()) {
     const c = sqlite.capi;
-    function select(table, names, map, where = '', bind = [], ordered = true) {
+    function select(table, names, map, where = '', bind = [], ordered = true, accept = null) {
         const started = observation ? clock() : 0;
         if (observation) observation.statements++;
         const order = !ordered ? '' : ['Rooms', 'RoomGroups'].includes(table) ? 'ORDER BY SortOrder,FriendlyName,Id'
@@ -56,7 +56,9 @@ export function extractNamedQuery(db, sqlite, request, current, observation = nu
             };
             while (statement.step()) {
                 if (observation) { observation.rows++; observation.cells += names.length; }
-                result.push(map(r));
+                const item = map(r);
+                if (accept) accept(item, r);
+                else result.push(item);
                 if (observation) {
                     observation.namedRows = (observation.namedRows ?? 0) + 1;
                 }
@@ -86,7 +88,6 @@ export function extractNamedQuery(db, sqlite, request, current, observation = nu
     }
     const inventory = ordered => select('Rooms', ['Id','CacheFlagUtc','CompletionStatus'], r => ({ id: r.text('Id'),
         cacheFlagUtc: r.integer('CacheFlagUtc').toString(), completionStatus: r.int('CompletionStatus') }), '', [], ordered);
-    const identity = r => ({ entityId: r.text('Id'), isArchived: r.bool('IsArchived') });
     const row = r => ({ entityId: r.text('Id'), updatedUtc: r.text('UpdatedUtc'), isArchived: r.bool('IsArchived') });
     const metadataNames = ['InGameId','InGamePositionX','InGamePositionY','InGamePositionZ','LocalPositionX','LocalPositionY','LocalPositionZ','AnnotationSceneUnitX','AnnotationSceneUnitY'];
     const metadata = r => ({ inGameId: r.text('InGameId', true), inGamePositionX: r.real('InGamePositionX', true),
@@ -108,44 +109,52 @@ export function extractNamedQuery(db, sqlite, request, current, observation = nu
             }
             const all = inventory(true);
             const changed = all.filter(x => known.get(x.id.toUpperCase()) !== x.cacheFlagUtc).map(x => x.id);
-            function selected(table, names, map) {
-                const result = [], key = table === 'Rooms' ? 'Id' : 'RoomId';
+            function selected(table, names, map, accept) {
+                const key = table === 'Rooms' ? 'Id' : 'RoomId';
                 for (let at = 0; at < changed.length; at += 100) {
                     const batch = changed.slice(at, at + 100);
-                    const part = select(table, names, map, `WHERE ${key} IN (${batch.map(() => '?').join(',')})`, batch);
-                    for (const item of part) result.push(item);
+                    select(table, names, map, `WHERE ${key} IN (${batch.map(() => '?').join(',')})`, batch, true, accept);
                 }
-                return result;
             }
             const requirements = (r, archived) => archived ? null : r.text('Requirements');
-            return { state: current, inventory: all, groups: groups(), vocabulary: definitions(),
-                rooms: selected('Rooms', ['Id','CacheFlagUtc','IsArchived','FriendlyName','ReferenceId','InGameId','RoomGroupId','SortOrder','CompletionStatus',
+            const rooms = [], owners = new Map();
+            const result = { state: current, inventory: all, groups: groups(), vocabulary: definitions(), rooms };
+            selected('Rooms', ['Id','CacheFlagUtc','IsArchived','FriendlyName','ReferenceId','InGameId','RoomGroupId','SortOrder','CompletionStatus',
                     'UseSceneImage','UseUploadedSceneImage','IsSceneImageStale','SceneImagePixelsPerUnitX','SceneImagePixelsPerUnitY'], r => {
                     const id = r.text('Id');
-                    return { observation: { roomId: id, cacheFlagUtc: r.integer('CacheFlagUtc').toString() },
+                    return { transitions: [], connections: [], checks: [],
+                        observation: { roomId: id, cacheFlagUtc: r.integer('CacheFlagUtc').toString() },
                         identity: { entityId: id, isArchived: r.bool('IsArchived') },
                         values: { friendlyName: r.text('FriendlyName'), referenceId: r.text('ReferenceId'), inGameId: r.text('InGameId', true) },
                         roomGroupId: r.text('RoomGroupId', true), sortOrder: r.int('SortOrder'), completionStatus: r.int('CompletionStatus'),
                         sceneImage: { useSceneImage: r.bool('UseSceneImage'), useUploadedSceneImage: r.bool('UseUploadedSceneImage'), stale: r.bool('IsSceneImageStale'),
                             pixelsPerUnitX: r.real('SceneImagePixelsPerUnitX', true), pixelsPerUnitY: r.real('SceneImagePixelsPerUnitY', true) } };
-                }),
-                transitions: selected('RoomTransitions', ['Id','RoomId','IsArchived','Alias','DestinationRoomReferenceText','DestinationTransitionAliasText',
+                }, room => {
+                    owners.set(room.observation.roomId.toUpperCase(), room);
+                    rooms.push(room);
+                });
+            const attach = family => (item, r) => {
+                const owner = owners.get(r.text('RoomId').toUpperCase());
+                if (!owner) throw new Error('Global-purpose row lacks its selected owner.');
+                owner[family].push(item);
+            };
+            selected('RoomTransitions', ['Id','RoomId','IsArchived','Alias','DestinationRoomReferenceText','DestinationTransitionAliasText',
                     'ResolvedDestinationRoomId','ResolvedDestinationTransitionId','Requirements'], r => {
-                    const observation = identity(r);
-                    return { roomId: r.text('RoomId'), facts: { observation, values: { alias: r.text('Alias'),
-                        destinationRoomReferenceText: r.text('DestinationRoomReferenceText', true), destinationTransitionAliasText: r.text('DestinationTransitionAliasText', true) },
-                        resolvedDestinationRoomId: r.text('ResolvedDestinationRoomId', true), resolvedDestinationTransitionId: r.text('ResolvedDestinationTransitionId', true) },
-                        requirements: requirements(r, observation.isArchived) };
-                }),
-                connections: selected('SubroomConnections', ['Id','RoomId','IsArchived','Requirements'], r => {
-                    const observation = identity(r);
-                    return { roomId: r.text('RoomId'), identity: observation, requirements: requirements(r, observation.isArchived) };
-                }),
-                checks: selected('CheckLocations', ['Id','RoomId','IsArchived','FriendlyName','Requirements'], r => {
-                    const observation = identity(r);
-                    return { roomId: r.text('RoomId'), facts: { observation, values: { friendlyName: r.text('FriendlyName') } },
-                        requirements: requirements(r, observation.isArchived) };
-                }) };
+                    const isArchived = r.bool('IsArchived');
+                    return { entityId: r.text('Id'), isArchived, alias: r.text('Alias'),
+                        destinationRoomReferenceText: r.text('DestinationRoomReferenceText', true), destinationTransitionAliasText: r.text('DestinationTransitionAliasText', true),
+                        resolvedDestinationRoomId: r.text('ResolvedDestinationRoomId', true), resolvedDestinationTransitionId: r.text('ResolvedDestinationTransitionId', true),
+                        requirements: requirements(r, isArchived) };
+                }, attach('transitions'));
+            selected('SubroomConnections', ['Id','RoomId','IsArchived','Requirements'], r => {
+                    const isArchived = r.bool('IsArchived');
+                    return { entityId: r.text('Id'), isArchived, requirements: requirements(r, isArchived) };
+                }, attach('connections'));
+            selected('CheckLocations', ['Id','RoomId','IsArchived','FriendlyName','Requirements'], r => {
+                    const isArchived = r.bool('IsArchived');
+                    return { entityId: r.text('Id'), isArchived, friendlyName: r.text('FriendlyName'), requirements: requirements(r, isArchived) };
+                }, attach('checks'));
+            return result;
         }
         case 'maps': {
             const boundsNames = ['MapUnitMinX','MapUnitMinY','MapUnitMaxX','MapUnitMaxY'];

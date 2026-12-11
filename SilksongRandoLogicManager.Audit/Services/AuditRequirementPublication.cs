@@ -23,8 +23,9 @@ public sealed class PreparedAuditRequirementView
 internal sealed record AuditPreparedRequirementGroup(ImmutableArray<AuditCondition> Header, bool HasLocal, ImmutableArray<AuditPreparedEntry> Entries);
 internal sealed record AuditPreparedEntry(ImmutableArray<AuditPreparedCell> Cells, AuditPreparedWitness Witness, AuditPreparedWitness BodyWitness, bool Free);
 internal sealed record AuditPreparedCell(ImmutableArray<AuditNameRef> Names, string Header, AuditPresentationForm Form,
-    AuditDirectionSummary Summary, ImmutableArray<AuditPreparedOption> Options, AuditPreparedWitness Witness);
-internal sealed record AuditPreparedOption(ImmutableArray<AuditPacketToken> Tokens, ImmutableArray<string> Identities, ImmutableArray<AuditPreparedPart> Parts, AuditPreparedWitness Witness);
+    AuditDirectionSummary Summary, ImmutableArray<AuditPreparedOption> Options, AuditPreparedWitness Witness, bool IncludeCompactTitleHeading);
+internal sealed record AuditPreparedOption(ImmutableArray<AuditPacketToken> Tokens, ImmutableArray<string> Identities, ImmutableArray<AuditPreparedPart> Parts,
+    AuditPreparedWitness Witness, string OptionName);
 internal sealed record AuditPreparedPart(ImmutableArray<AuditNameRef> Names, string Caption, string FullName,
     bool Header, AuditCondition? Direct, AuditPreparedWitness Witness);
 
@@ -37,9 +38,10 @@ internal sealed class AuditRequirementPublication
     private readonly ImmutableDictionary<AuditConditionKey, AuditConditionMetadata> metadata;
     private readonly CancellationToken token;
     private readonly AuditRelation publication;
-    internal AuditRequirementPublication(AuditRequirementProgram program, CancellationToken token)
+    private readonly bool routePresence;
+    internal AuditRequirementPublication(AuditRequirementProgram program, CancellationToken token, bool routePresence = false)
     {
-        this.program = program; this.token = token; compilation = new(program, token);
+        this.program = program; this.token = token; this.routePresence = routePresence; compilation = new(program, token);
         metadata = AuditConditionMetadata.Collect(program, token); counts = new(compilation, token); layout = new(program, token);
         publication = AuditOriginalDownProof.PublicationScope(compilation, token);
     }
@@ -49,16 +51,25 @@ internal sealed class AuditRequirementPublication
         foreach (var (header, scope, allMembers) in Headers())
         {
             token.ThrowIfCancellationRequested();
-            var query = new AuditLaneFamilyQuery(layout, token); var builder = new AuditGuardedFamily(program, compilation.Arena, query, token);
-            var lanes = builder.Build(scope); var bags = new AuditLaneBagPublication(layout, counts, builder.Output, token);
+            var route = routePresence ? new AuditRoutePresence(layout, counts, token) : null;
+            AuditLaneBagPublication? own = null;
+            IEnumerable<AuditBagRectangle> rectangles;
+            if (route is not null) rectangles = route.Publish(scope);
+            else
+            {
+                var query = new AuditLaneFamilyQuery(layout, token); var builder = new AuditGuardedFamily(program, compilation.Arena, query, token);
+                var lanes = builder.Build(scope);
+                own = new(layout, counts, builder.Output, token); rectangles = own.Publish(lanes, scope);
+            }
             var entries = ImmutableArray.CreateBuilder<AuditPreparedEntry>();
-            foreach (var rectangle in bags.Publish(lanes, scope))
+            foreach (var rectangle in rectangles)
             {
                 var cells = ImmutableArray.CreateBuilder<AuditPreparedCell>();
                 for (var lane = 0; lane < layout.Lanes.Length; lane++)
                 {
                     var values = rectangle.Rectangle.Values[lane]; if (values.Length == 1 && values[0] == 0) continue;
-                    cells.AddRange(Cells(bags, rectangle, lane, scope));
+                    cells.AddRange(Cells(rectangle, lane, (value) => route is not null
+                        ? route.Members(rectangle, lane, value, scope) : own!.Members(rectangle, lane, value, scope)));
                 }
                 var complete = AuditPreparedWitness.Complete(compilation, rectangle.SourceMembers, metadata, token);
                 var body = AuditPreparedWitness.Full(compilation, rectangle.SourceMembers, metadata, token, bodyOnly: true);
@@ -119,7 +130,7 @@ internal sealed class AuditRequirementPublication
         }
         return result.ToImmutableArray();
     }
-    private IEnumerable<AuditPreparedCell> Cells(AuditLaneBagPublication bags, AuditBagRectangle rectangle, int lane, AuditRelation scope)
+    private IEnumerable<AuditPreparedCell> Cells(AuditBagRectangle rectangle, int lane, Func<int, AuditRelation> members)
     {
         var values = rectangle.Rectangle.Values[lane];
         var packets = values.Select(value => layout.Lanes[lane].Packets[value]!).ToArray();
@@ -129,10 +140,8 @@ internal sealed class AuditRequirementPublication
         var selected = values.Select((value, option) =>
         {
             token.ThrowIfCancellationRequested();
-            var optionRectangle = rectangle.Rectangle with { Values = rectangle.Rectangle.Values.SetItem(lane, [value]) };
-            var members = bags.Members(optionRectangle, scope);
             var requested = packets[option].Tokens.ToDictionary(token => token.Variant, token => token.Count);
-            return AuditSelectedWitnessScope.Create(counts, members, requested, token);
+            return AuditSelectedWitnessScope.Create(counts, members(value), requested, routePresence, token);
         }).ToArray();
         for (var component = 0; component < packets[0].Components.Length; component++)
             yield return Cell(packets, selected, component);
@@ -141,19 +150,34 @@ internal sealed class AuditRequirementPublication
     {
         var options = ImmutableArray.CreateBuilder<AuditPreparedOption>(); var names = ImmutableArray.CreateBuilder<AuditNameRef>();
         var first = packets[0].Components[componentIndex];
+        // A real compound's application identity belongs to its primary cell.
+        var supplemental = routePresence && componentIndex > 0;
+        var includeCompactTitleHeading = !supplemental;
         for (var option = 0; option < packets.Length; option++)
         {
             token.ThrowIfCancellationRequested(); var packet = packets[option]; var component = packet.Components[componentIndex];
+            var heading = Heading(component);
             names.AddRange(component.Heading);
             var cellPaths = packet.Components.Length > 1 ? Paths(packet, component.Parts) : null;
             var witness = AuditPreparedWitness.Scoped(selected[option], metadata, token, cellPaths);
+            var owners = packet.Tokens.Select(token =>
+            {
+                var bound = program.Room.Bindings.Applications[token.Variant.Application.Index];
+                var variant = bound.Presentation.Variants.Single(variant => variant.Refinement == token.Variant.Refinement);
+                var identity = bound.Identity + (variant.SelectedDirection == AuditDirection.Omitted ? "" : " — " + variant.SelectedDirection) +
+                    (token.Count == 1 ? "" : " × " + token.Count);
+                return (Token: token, Variant: variant, BaseIdentity: bound.Identity, Identity: identity);
+            }).ToArray();
+            var identities = supplemental ? ImmutableArray<string>.Empty : owners.Select(owner => owner.Identity).ToImmutableArray();
+            var covered = new bool[owners.Length];
             var parts = ImmutableArray.CreateBuilder<AuditPreparedPart>();
+            var partNames = new List<string>();
             foreach (var part in component.Parts)
             {
                 var paths = Paths(packet, [part]);
                 var own = AuditPreparedWitness.Scoped(selected[option], metadata, token, paths);
                 var caption = part.Direction != AuditDirection.Omitted ? part.Direction.ToString() : string.Join(" / ", part.Names.Select(Name).Distinct(StringComparer.Ordinal));
-                var heading = Heading(component); var headerPart = part.Direction == AuditDirection.Omitted && part.Names.All(name => component.Heading.Contains(name));
+                var headerPart = part.Direction == AuditDirection.Omitted && part.Names.All(name => component.Heading.Contains(name));
                 var fullName = headerPart ? heading : heading + " " + caption;
                 var source = packet.Tokens.Select(token => program.Room.Source.Applications[token.Variant.Application.Index]).First();
                 if (source.Definition.Semantic.Kind == AuditBindingKind.Manual) fullName = part.Own.Label;
@@ -161,19 +185,48 @@ internal sealed class AuditRequirementPublication
                 AuditCondition? direct = part.Represents is { } condition && !(condition.Key.Kind == AuditConditionKind.Level && condition.Value == 0) &&
                     !AuditFixedHeaders.Includes(condition.Key, metadata[condition.Key]) ? metadata[condition.Key].Display(condition) : null;
                 parts.Add(new(part.Names, caption, fullName, headerPart, direct, own));
+                if (routePresence && packets.Length == 1 && headerPart && StringComparer.Ordinal.Equals(fullName, heading))
+                    includeCompactTitleHeading = false;
+
+                var sameOwner = -1;
+                if (routePresence && !supplemental)
+                    for (var index = 0; index < owners.Length; index++)
+                    {
+                        // Synthetic folds preserve the binder's actual part objects.
+                        // Prove the part belongs to this typed token/refinement before
+                        // comparing names; display text is never an ownership key.
+                        var components = owners[index].Variant.Components;
+                        if (componentIndex >= components.Length || !components[componentIndex].Parts.Any(bound => ReferenceEquals(bound, part))) continue;
+                        if (sameOwner >= 0) { sameOwner = -1; break; }
+                        sameOwner = index;
+                    }
+                if (sameOwner >= 0 && !covered[sameOwner])
+                {
+                    var owner = owners[sameOwner];
+                    // A generated direction may spell the same binding with an
+                    // em dash. Distinct bound qualifiers and real part names stay.
+                    var selectedDirection = owner.Variant.SelectedDirection;
+                    if (owner.Token.Count == 1 && (StringComparer.Ordinal.Equals(owner.Identity, fullName) ||
+                        selectedDirection != AuditDirection.Omitted && selectedDirection == part.Direction &&
+                        StringComparer.Ordinal.Equals(owner.BaseIdentity, heading) &&
+                        StringComparer.Ordinal.Equals(fullName, heading + " " + selectedDirection)))
+                    {
+                        covered[sameOwner] = true;
+                        continue;
+                    }
+                }
+                partNames.Add(fullName);
             }
-            var identities = packet.Tokens.Select(token =>
-            {
-                var bound = program.Room.Bindings.Applications[token.Variant.Application.Index];
-                var variant = bound.Presentation.Variants.Single(variant => variant.Refinement == token.Variant.Refinement);
-                return bound.Identity + (variant.SelectedDirection == AuditDirection.Omitted ? "" : " — " + variant.SelectedDirection) + (token.Count == 1 ? "" : " × " + token.Count);
-            }).ToImmutableArray();
-            options.Add(new(packet.Tokens, identities, parts.ToImmutable(), witness));
+            var partName = string.Join(" AND ", partNames);
+            var optionName = identities.IsEmpty ? partName : string.Join(" AND ", identities) +
+                (routePresence && partNames.Count == 0 ? "" : "; " + partName);
+            options.Add(new(supplemental ? [] : packet.Tokens, identities, parts.ToImmutable(), witness, optionName));
         }
         var summary = options.Count == 1 ? packets[0].Summary : first.Form == AuditPresentationForm.LeftRight && packets.All(packet => packet.Summary == AuditDirectionSummary.Single) &&
             packets.SelectMany(packet => packet.Components[componentIndex].Parts).Select(part => part.Direction).ToHashSet().SetEquals([AuditDirection.Left, AuditDirection.Right]) ? AuditDirectionSummary.Either :
             first.Form == AuditPresentationForm.Directions && packets.SelectMany(packet => packet.Components[componentIndex].Parts).Select(part => part.Direction).ToHashSet().SetEquals([AuditDirection.Left, AuditDirection.Right, AuditDirection.Up]) ? AuditDirectionSummary.Any : AuditDirectionSummary.Alternatives;
-        return new(names.Distinct().ToImmutableArray(), Heading(first), first.Form, summary, options.ToImmutable(), AuditPreparedWitness.Union(options.Select(option => option.Witness), token));
+        return new(names.Distinct().ToImmutableArray(), Heading(first), first.Form, summary, options.ToImmutable(),
+            AuditPreparedWitness.Union(options.Select(option => option.Witness), token), includeCompactTitleHeading);
     }
     private Dictionary<AuditOccurrenceHandle, ImmutableArray<int>> Paths(AuditLanePacket packet, ImmutableArray<AuditPartPlan> parts)
     {
@@ -207,5 +260,5 @@ public sealed partial class RoomAuditEvaluator
     public PreparedAuditRequirementView PrepareOwnRequirements(AuditRow row, AuditRequirementsContext requirements, CancellationToken token) =>
         new AuditRequirementPublication(AuditRequirementProgram.Own(Room, row, requirements, token), token).Prepare();
     internal PreparedAuditRequirementView PrepareRouteRequirements(AuditPhysicalRoute route, AuditRequirementsContext requirements, CancellationToken token) =>
-        new AuditRequirementPublication(AuditRequirementProgram.SelectedRoute(Room, route, requirements, token), token).Prepare();
+        new AuditRequirementPublication(AuditRequirementProgram.SelectedRoute(Room, route, requirements, token), token, routePresence: true).Prepare();
 }

@@ -70,7 +70,7 @@ public sealed partial class RoomWorkspace
         foreach (var value in document.Checks)
         {
             var prior = priorChecks.GetValueOrDefault(value.Observation.EntityId);
-            var enemies = CheckLocationTypeCatalogue.IsEnemy(value.Values.LocationType);
+            var enemies = CheckLocationTypeCatalogue.IsInEnemiesGroup(value.Values.LocationType);
             if (blocked is not null && checkOperationSections.TryGetValue(blocked.OperationId, out var sourceSection)
                 && pending.Any(x => x.OperationId == blocked.OperationId && OperationRows(x.Operation).Contains(value.Observation.EntityId)))
                 enemies = sourceSection == RoomOrderSection.Enemies;

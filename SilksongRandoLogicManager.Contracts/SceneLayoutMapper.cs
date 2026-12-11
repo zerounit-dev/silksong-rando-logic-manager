@@ -29,7 +29,7 @@ public static class SceneLayoutMapper
         }
         foreach (var check in checks)
         {
-            var marker = AddAnnotation(markers, check.Id, "check", check.FriendlyName, check.FriendlyName, check.OverrideX, check.OverrideY, CheckLocationTypeCatalogue.IsEnemy(check.LocationType));
+            var marker = AddAnnotation(markers, check.Id, "check", check.FriendlyName, check.FriendlyName, check.OverrideX, check.OverrideY, CheckLocationTypeCatalogue.IsInEnemiesGroup(check.LocationType));
             AddThread(threads, marker, check.SubroomId, framesById);
         }
         if (subrooms.Count > 0)

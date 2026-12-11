@@ -181,7 +181,7 @@ public sealed partial class LogicCatalogService
                 break;
             case Wire.ReorderRoomCheck checkOrder:
                 var checks = await OrderedActiveChecksAsync(db, tracker.Identity.RoomId, CancellationToken.None);
-                var section = checks.Where(x => CheckLocationTypeCatalogue.IsEnemy(x.LocationType) == checkOrder.Enemies).ToList();
+                var section = checks.Where(x => CheckLocationTypeCatalogue.IsInEnemiesGroup(x.LocationType) == checkOrder.Enemies).ToList();
                 if (section.All(x => x.Id != id))
                 {
                     RoomEditingMutationScope.Corrective(tracker, id,
@@ -195,7 +195,7 @@ public sealed partial class LogicCatalogService
                     return null;
                 }
                 MoveTrackedRows(section, id, target, x => x.Id, (_, _) => { });
-                var opposite = checks.Where(x => CheckLocationTypeCatalogue.IsEnemy(x.LocationType) != checkOrder.Enemies);
+                var opposite = checks.Where(x => CheckLocationTypeCatalogue.IsInEnemiesGroup(x.LocationType) != checkOrder.Enemies);
                 NormalizeCheckOrder(checkOrder.Enemies ? opposite.Concat(section).ToList() : section.Concat(opposite).ToList());
                 family = RoomProjectionFamilies.Checks;
                 break;

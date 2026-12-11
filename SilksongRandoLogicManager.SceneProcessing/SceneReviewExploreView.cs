@@ -10,8 +10,9 @@ public sealed record SceneReviewExploreView(
     IReadOnlySet<Guid> OriginalCandidates,
     IReadOnlyDictionary<Guid, SceneDumpClassification> OriginalClassifications,
     IReadOnlyList<SceneImportObjectMatch> Matches,
-    IReadOnlyDictionary<SceneDumpClassification, IReadOnlyList<SceneImportSelectableRecord>> Records,
+    SceneWorkbenchTargets Targets,
     IReadOnlyDictionary<Guid, SceneReviewImportDraft> Drafts,
+    IReadOnlyDictionary<Guid, int> AssignmentCounts,
     IReadOnlyDictionary<Guid, SceneReviewPoint> Points,
     SceneReviewBounds? Frame,
     string? ImageUrl);

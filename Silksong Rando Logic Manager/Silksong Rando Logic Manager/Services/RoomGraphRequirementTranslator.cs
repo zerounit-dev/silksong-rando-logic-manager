@@ -245,7 +245,8 @@ internal static class RoomGraphRequirementTranslator
             var raw = source[start..position].Trim();
             atomStart = start;
             atomLength = raw.Length;
-            var atom = TranslateAtom(raw);
+            var translatedAtom = TranslateAtom(raw);
+            var atom = translatedAtom;
             if (atom is null)
             {
                 // Keep the canonical first failure. For prepared evidence only,
@@ -271,7 +272,13 @@ internal static class RoomGraphRequirementTranslator
                 }
                 else if (atom is not InvalidAtom) atom = new NotedNode(atom, note!);
             }
-            return ParseExplanation(atom, atom is not InvalidAtom, grouped);
+            var operand = ParseExplanation(atom, atom is not InvalidAtom, grouped);
+            // Only the atom's own note, SEE and endpoint qualify its bindings.
+            // A later sibling or enclosing group's suffix cannot undo this proof.
+            if (evidence?.SoulBindings is { } souls && translatedAtom is not null &&
+                operand is not (null or InvalidAtom) && HasOperandEndpoint(grouped))
+                ObserveSouls(translatedAtom, souls);
+            return operand;
         }
 
         private Node? ParseExplanation(Node operand, bool completeOperand, bool grouped)
@@ -309,16 +316,16 @@ internal static class RoomGraphRequirementTranslator
             // Keep the suffix scoped to this source operand through recognition;
             // executable projections explicitly traverse only Operand.
             var suffixEnd = referenceStart + source.AsSpan(referenceStart, position - referenceStart).TrimEnd().Length;
-            // An AND/OR boundary proves this range independently of later operands.
-            // A tail needs the delimiter belonging to this expression: a group
-            // needs its unpaired close, while the root needs EOF. In particular,
-            // a balanced literal may have consumed the last ')' of an unclosed group.
-            var endpointConfirmed = position == source.Length ? !grouped
-                : source[position] != ')' || grouped;
-            if (endpointConfirmed)
+            if (HasOperandEndpoint(grouped))
                 evidence?.RecognizedExplanationSuffixes.Add(new(beforeWhitespace..suffixEnd, keywordStart..suffixEnd, matchedReference!));
             return new ExplainedNode(operand, matchedReference!);
         }
+
+        // AND/OR proves a local endpoint independently of later operands. At a
+        // tail, a group needs its own close and the root needs EOF; e.g. a SEE
+        // literal's balanced parentheses do not close the surrounding group.
+        private bool HasOperandEndpoint(bool grouped) => position == source.Length ? !grouped
+            : source[position] == ')' ? grouped : WordAt("AND") || WordAt("OR");
 
         private void UntrustedBoundary(string reason)
         {
@@ -336,6 +343,22 @@ internal static class RoomGraphRequirementTranslator
                 case OrNode alternative:
                     ObserveDependencies(alternative.Left, evidence);
                     ObserveDependencies(alternative.Right, evidence);
+                    break;
+            }
+        }
+
+        private static void ObserveSouls(Node atom, HashSet<Guid> souls)
+        {
+            switch (atom)
+            {
+                case AtomNode { Evidence: { } binding }:
+                    foreach (var operand in binding.Operands)
+                        if (operand.Role == "soul" && operand.Id is { } id)
+                            souls.Add(id);
+                    break;
+                case OrNode alternative:
+                    ObserveSouls(alternative.Left, souls);
+                    ObserveSouls(alternative.Right, souls);
                     break;
             }
         }

@@ -88,12 +88,25 @@ public partial class App
         return StartupFailure.Unknown;
     }
 
-    private async Task ReportInitialProgressAsync(InitialCatalogueProgress value)
+    private Task ReportInitialProgressAsync(InitialCatalogueProgress value) =>
+        ReportInitialProgressAsync(value, observeRoomMap: false);
+
+    private async Task ReportInitialProgressAsync(InitialCatalogueProgress value, bool observeRoomMap)
     {
         if (disposed || Runtime.Retired || ready || initialFailed) return;
         initialProgress = value;
-        await InvokeAsync(StateHasChanged);
-        if (module is not null) await module.InvokeVoidAsync("paintInitialProgress");
+        using (var dispatch = observeRoomMap ? OperationTiming.Start("room.map.progress.render-dispatch") : null)
+        {
+            await InvokeAsync(StateHasChanged);
+            dispatch?.End(TimingOutcome.Returned);
+        }
+        if (module is not null)
+        {
+            using var paint = observeRoomMap ? OperationTiming.Start("room.map.progress.paint-interop") : null;
+            if (paint is null) await module.InvokeVoidAsync("paintInitialProgress");
+            else await module.InvokeVoidAsync("paintInitialProgress", paint.Id);
+            paint?.End(TimingOutcome.Returned);
+        }
         lifetime.Token.ThrowIfCancellationRequested();
         Runtime.RequireActive();
     }

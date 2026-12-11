@@ -19,7 +19,7 @@ internal sealed class PublishingMapPreflight(PreparedGraphEvidence evidence)
     private const string Impassable = "impassable";
     private static bool IsPossible(IReadOnlyList<string> clause) => !clause.Contains(Impassable, StringComparer.Ordinal);
     private const string Rejected = "The canonical room graph was rejected; a complete graph is required.";
-    private const string NoStarts = "No valid unconditional Spawn is assigned to a playable node.";
+    private const string NoStarts = "No valid unconditional Start is assigned to a playable node.";
     private const string NoTranslation = "The shared requirement catalogue is invalid; canonical translation could not run.";
     private const int UnusedExplanationRow = 3;
     internal static MapCheck[] NewChecks() =>
@@ -64,15 +64,16 @@ internal sealed class PublishingMapPreflight(PreparedGraphEvidence evidence)
         }).ToArray();
     }
     internal MapCheck[] RuleChecks(IReadOnlyList<PublishingDocuments.RuleIssue> issues) =>
-        new[]
+        new (PublishingDocuments.RuleViolation Violation, MapCheck Row)[]
         {
-            new MapCheck("Rule violations", "Missing Combat Requirements", "A boss or gauntlet check doesn’t include Combat Requirements."),
-            new MapCheck("Rule violations", "Incorrect Pogo Difficulty", "A pogo-off requirement doesn’t use Intended difficulty for an enemy designed for pogoing.")
-        }.Select((row, index) =>
+            (PublishingDocuments.RuleViolation.Combat, new("Rule violations", "Missing Combat Requirements", "A boss or gauntlet check doesn’t include Combat Requirements.")),
+            (PublishingDocuments.RuleViolation.Soul, new("Rule violations", "Missing Soul Requirements", "A Soul requirement is missing, or its name is missing from the Friendly Name.")),
+            (PublishingDocuments.RuleViolation.Pogo, new("Rule violations", "Incorrect Pogo Difficulty", "A pogo-off requirement doesn’t use Intended difficulty for an enemy designed for pogoing."))
+        }.Select(check =>
         {
-            var findings = issues.Where(x => x.Combat == (index == 0)).Select(x =>
+            var findings = issues.Where(x => x.Violation == check.Violation).Select(x =>
                 Finding(evidence, RecordTitle(x.Kind, x.RecordId, x.RoomId), x.Reason, [x.RoomId])).ToArray();
-            return row with { Status = findings.Length == 0 ? MapCheckStatus.Pass : MapCheckStatus.Fail,
+            return check.Row with { Status = findings.Length == 0 ? MapCheckStatus.Pass : MapCheckStatus.Fail,
                 Report = findings.Length == 0 ? null : GroupFindings(findings) };
         }).ToArray();
 
@@ -158,21 +159,21 @@ internal sealed class PublishingMapPreflight(PreparedGraphEvidence evidence)
 
         Begin(3);
         var seeds = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var spawn in locations.Where(l => l.Row.LocationType == "spawn"))
+        foreach (var start in locations.Where(l => l.Row.LocationType == CheckLocationTypeCatalogue.Start))
         {
             IEnumerable<Guid>? related = null;
-            var reason = spawn.Room.IsPlayable != true ? "Its room is not in an authoritative playable area."
-                : !spawn.Room.CoverageNodes.Contains(spawn.Row.NodeId) ? "Its assigned node is not a resolved playable node."
-                : spawn.Row.LogicStatus != "active" ? $"Its rule is unresolved: {string.Join("; ", spawn.Row.Requirement.UnresolvedReasons)}."
-                : !spawn.Row.Requirement.Dnf.Any(c => c.Count == 0) ? "Its rule has no unconditional alternative."
+            var reason = start.Room.IsPlayable != true ? "Its room is not in an authoritative playable area."
+                : !start.Room.CoverageNodes.Contains(start.Row.NodeId) ? "Its assigned node is not a resolved playable node."
+                : start.Row.LogicStatus != "active" ? $"Its rule is unresolved: {string.Join("; ", start.Row.Requirement.UnresolvedReasons)}."
+                : !start.Row.Requirement.Dnf.Any(c => c.Count == 0) ? "Its rule has no unconditional alternative."
                 : null;
-            if (reason is null && (spawn.Row.Id.Length == 0 || identities[spawn.Row.Id].Count() != 1))
+            if (reason is null && (start.Row.Id.Length == 0 || identities[start.Row.Id].Count() != 1))
             {
                 reason = "Its location identity is invalid or ambiguous.";
-                related = identities[spawn.Row.Id].Select(l => l.Room.RoomRecordId);
+                related = identities[start.Row.Id].Select(l => l.Room.RoomRecordId);
             }
-            if (reason is null) seeds.Add(spawn.Row.NodeId);
-            else Add(spawn.Title, $"Invalid Spawn. {reason}", spawn.Room.RoomRecordId, related);
+            if (reason is null) seeds.Add(start.Row.NodeId);
+            else Add(start.Title, $"Invalid Start. {reason}", start.Room.RoomRecordId, related);
         }
         var unavailable = evidence.Document is null ? Rejected : seeds.Count == 0 ? NoStarts : null;
         var graph = evidence.Document is null ? null : new GraphIndex(evidence, locations, identities, cancellationToken);
@@ -444,7 +445,7 @@ internal sealed class PublishingMapPreflight(PreparedGraphEvidence evidence)
                 if (group.Count == 0 || (size == 1 && !coverageIncoming[node].Contains(node, StringComparer.Ordinal))) continue;
 
                 var title = new FindingTitle(new(string.Join("; ", group.Select(n => Nodes[n].Title.Label.Exact))), "island", GraphId: group[0]);
-                findings.Add(Finding(evidence, title, "This linked group cannot be entered from any Spawn, even with locks ignored.",
+                findings.Add(Finding(evidence, title, "This linked group cannot be entered from any Start, even with locks ignored.",
                     group.Select(n => Nodes[n].RoomId)));
             }
 

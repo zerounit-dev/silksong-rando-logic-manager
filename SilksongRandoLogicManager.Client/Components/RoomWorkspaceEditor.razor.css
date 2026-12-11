@@ -2,6 +2,24 @@
     column-gap: .18rem;
 }
 
+/* Wrap the entire field when its preferred share does not fit after Ref/Game. */
+.room-meta-authored > label:has(> #room-contributors-editor) {
+    flex: 1 1 min(100%, 16rem);
+    min-inline-size: 0;
+}
+
+#room-contributors-editor {
+    flex: 1 1 0;
+    inline-size: 0;
+    min-inline-size: 0;
+    /* Keep the existing 1px outline + 2px offset inside the room's clip edge. */
+    margin-inline-end: 3px;
+    /* The border-box cap allows three line boxes plus the existing border. */
+    max-block-size: calc(3lh + 1px);
+    overflow: auto;
+    overflow-wrap: anywhere;
+}
+
 .confirmation-modal.room-conflict-comparison {
     box-sizing: border-box;
     display: flex;

@@ -175,8 +175,13 @@ public partial class RoomHistoryDialog
         int width = 3, bool hiddenWithoutDetails = false) => new(label, v => read(v), _ => null, width, "history-icon",
         HiddenWithoutDetails: hiddenWithoutDetails,
         Status: v => v is true ? new(yes, Text: "Y") : new(no, Text: "N"), HeadingGlyph: headingGlyph);
-    private static string TypeName(object? value) => value is not string { Length: > 0 } type ? "unknown"
-        : CheckLocationTypeCatalogue.Definitions.FirstOrDefault(item => item.OutputValue == type)?.Name ?? $"Unrecognized: {type}";
+    private static string TypeName(object? value) => value switch
+    {
+        "spawn" => "Spawn",
+        string { Length: > 0 } type =>
+            CheckLocationTypeCatalogue.Definitions.FirstOrDefault(item => item.OutputValue == type)?.Name ?? $"Unrecognized: {type}",
+        _ => "unknown"
+    };
 
     private static readonly Column NameColumn = Text("Name", v => v.Name, 12);
     private static readonly Column Alias = Text("Alias", v => v.Alias, 5);

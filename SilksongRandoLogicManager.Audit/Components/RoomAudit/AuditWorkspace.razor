@@ -353,7 +353,8 @@
         if (Host.Blocked || disposed || owner != generation || loading || restoring || dialogOwner != generation ||
             !ReferenceEquals(evaluator, current) || snapshot is null || row.Kind is not ("exit" or "check") ||
             !snapshot.Rows.Any(candidate => ReferenceEquals(candidate, row))) return;
-        var kind = row.Kind == "exit" ? "Exit" : CheckLocationTypeCatalogue.IsEnemy(row.LocationType) ? "Enemy" : "Check";
+        var kind = row.Kind == "exit" ? "Exit" : row.LocationType == CheckLocationTypeCatalogue.Spawner ? "Spawner"
+            : CheckLocationTypeCatalogue.IsInEnemiesGroup(row.LocationType) ? "Enemy" : "Check";
         requirements = new(owner, ++requirementsSerial, current, row, $"{kind}: {label}", launcher);
     }
     [JSInvokable] public async Task RequirementsClosedAsync(long owner, long request)
@@ -708,10 +709,10 @@
         foreach (var subroom in snapshot.Subrooms) yield return (new("subroom", subroom.Id), evaluator.NodeName(subroom.Id));
         foreach (var row in snapshot.Rows.Where(x => x.Kind == "exit")) yield return (new(row.Kind, row.Id), evaluator.RowName(row));
         foreach (var enemy in new[] { false, true })
-            foreach (var row in snapshot.Rows.Where(x => x.Kind == "check" && CheckLocationTypeCatalogue.IsEnemy(x.LocationType) == enemy))
+            foreach (var row in snapshot.Rows.Where(x => x.Kind == "check" && CheckLocationTypeCatalogue.IsInEnemiesGroup(x.LocationType) == enemy))
                 yield return (new(row.Kind, row.Id), evaluator.RowName(row));
     }
-    private string PointGroup(AuditTarget target) => target.Kind switch { "room" or "subroom" => "Subrooms", "exit" => "Exits", _ => CheckLocationTypeCatalogue.IsEnemy(snapshot!.Rows.First(x => x.Kind == "check" && x.Id == target.Id).LocationType) ? "Enemies" : "Checks" };
+    private string PointGroup(AuditTarget target) => target.Kind switch { "room" or "subroom" => "Subrooms", "exit" => "Exits", _ => CheckLocationTypeCatalogue.IsInEnemiesGroup(snapshot!.Rows.First(x => x.Kind == "check" && x.Id == target.Id).LocationType) ? "Enemies" : "Checks" };
     private Task OwnedInputAsync(long owner, Func<Task> action) => !Host.Blocked && !disposed && owner == generation && !loading && !restoring ? action() : Task.CompletedTask;
     private Task ActChangedAsync(int act) { scenario.Act = act; return ChangedAsync(); }
     private Task SoulModeChangedAsync(bool on) { scenario.SoulRandomizer = on; return ChangedAsync(); }

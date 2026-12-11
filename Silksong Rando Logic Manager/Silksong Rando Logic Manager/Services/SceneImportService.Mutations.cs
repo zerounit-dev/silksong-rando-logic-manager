@@ -36,7 +36,7 @@ public sealed partial class SceneImportService
         var transitions = await db.RoomTransitions.Where(t => !t.IsArchived && t.RoomId == room.Id).ToDictionaryAsync(t => t.Id);
         var checks = await db.CheckLocations.Where(t => !t.IsArchived && t.RoomId == room.Id).ToDictionaryAsync(t => t.Id);
         RoomTransition Transition(Guid id) => transitions.TryGetValue(id, out var t) ? t : throw Ineligible("A transition target is no longer active in this room.");
-        CheckLocation Check(Guid id, bool enemy) => checks.TryGetValue(id, out var c) && CheckLocationTypeCatalogue.IsEnemy(c.LocationType) == enemy
+        CheckLocation Check(Guid id, bool enemy) => checks.TryGetValue(id, out var c) && SceneImportMatching.IsWorkbenchCheckTarget(c.LocationType, enemy)
             ? c : throw Ineligible("A check target is no longer active in this room/category.");
         // Validate all current ownership/category constraints before mutation.
         foreach (var u in request.TransitionUpdates) _ = Transition(u.Id);
@@ -44,6 +44,10 @@ public sealed partial class SceneImportService
         foreach (var u in request.EnemyUpdates) _ = Check(u.Id, true);
         foreach (var a in request.Archives)
             if (a.Family == SceneMutationFamily.Transition) _ = Transition(a.Id); else _ = Check(a.Id, a.Family == SceneMutationFamily.Enemy);
+        var existingSpawners = checks.Values.Where(c => c.LocationType == CheckLocationTypeCatalogue.Spawner)
+            .Select(c => c.InGameId).ToHashSet(StringComparer.Ordinal);
+        if (request.CheckCreates.Any(c => c.LocationType == CheckLocationTypeCatalogue.Spawner && existingSpawners.Contains(c.Metadata.InGameId)))
+            throw Ineligible("A Spawner with this source identity is already present in the selected room. Restart current-record review.");
         if (request.Bounds is { } b)
         {
             if (b.Original != new SceneBoundsObservation(room.SceneMinX, room.SceneMinY, room.SceneMaxX, room.SceneMaxY)) throw new SceneEvidenceStaleException();
@@ -126,11 +130,18 @@ public sealed partial class SceneImportService
                 c.Destination.NewTargetRoom && (r.Target.ExistingId is not null || c.Destination.RoomReference is not null)) throw new SceneTransportException();
             Metadata(c.Metadata); Annotation(c.Annotation, c.Metadata);
         }
+        var spawnerIdentities = new HashSet<string>(StringComparer.Ordinal);
         foreach (var c in r.CheckCreates)
         {
-            if (c is null || c.FriendlyName is null || c.Requirements is null || c.Notes is null || c.LocationType is not (null or "enemy") ||
+            if (c is null || c.FriendlyName is null || c.Requirements is null || c.Notes is null ||
+                c.LocationType is not (null or "enemy" or CheckLocationTypeCatalogue.Spawner) ||
                 c.LocationType is null && (c.Notes != "" || c.Requirements is not ("" or "Act 3"))) throw new SceneTransportException();
             Metadata(c.Metadata); Annotation(c.Annotation, c.Metadata);
+            if (c.LocationType == CheckLocationTypeCatalogue.Spawner &&
+                (c.Requirements != "" || c.Notes != "" || c.Metadata.X is null || c.Metadata.Y is null ||
+                 c.Metadata.Z is not null || c.Metadata.LocalX is not null || c.Metadata.LocalY is not null || c.Metadata.LocalZ is not null ||
+                 string.IsNullOrWhiteSpace(c.Metadata.InGameId) || !spawnerIdentities.Add(c.Metadata.InGameId)))
+                throw new SceneTransportException();
         }
         foreach (var u in r.TransitionUpdates) { if (u is null) throw new SceneTransportException(); Metadata(u.Metadata); }
         foreach (var u in r.CheckUpdates) { if (u is null) throw new SceneTransportException(); Metadata(u.Metadata); }

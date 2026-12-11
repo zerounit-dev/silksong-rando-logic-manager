@@ -37,7 +37,10 @@ public sealed partial class SceneImportService
                 { X = t.InGamePositionX, Y = t.InGamePositionY, Z = t.InGamePositionZ },
                 t.SortOrder, t.CreatedUtc, t.UpdatedUtc
             }).ToListAsync(token);
-        var enemyTypes = CheckLocationTypeCatalogue.Definitions.Where(t => t.Group == "enemies").Select(t => t.OutputValue).ToArray();
+        // Keep all records for identity evidence, name reservations and freshness.
+        // Only existing Enemy workbench targets need authored Requirements/Notes.
+        var enemyTypes = CheckLocationTypeCatalogue.Definitions.Where(t => SceneImportMatching.IsWorkbenchCheckTarget(t.OutputValue, enemy: true))
+            .Select(t => t.OutputValue).ToArray();
         var checks = await db.CheckLocations.AsNoTracking().Where(t => !t.IsArchived && ids.Contains(t.RoomId))
             .OrderBy(t => t.SortOrder).ThenBy(t => t.Id).Select(t => new
             {

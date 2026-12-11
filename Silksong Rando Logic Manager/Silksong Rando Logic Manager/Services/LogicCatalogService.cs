@@ -204,7 +204,7 @@ public sealed partial class LogicCatalogService(IDbContextFactory<LogicDbContext
         var index = 0;
         foreach (var enemies in new[] { false, true })
         {
-            var section = rows.Where(x => CheckLocationTypeCatalogue.IsEnemy(x.LocationType) == enemies);
+            var section = rows.Where(x => CheckLocationTypeCatalogue.IsInEnemiesGroup(x.LocationType) == enemies);
             foreach (var row in section.Where(x => x.Id != appendId).Concat(section.Where(x => x.Id == appendId)))
                 row.SortOrder = index++;
         }

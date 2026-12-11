@@ -23,7 +23,8 @@ public sealed class MapProjectionObservation
     public int XBoundaries { get; internal set; }
     public int YBoundaries { get; internal set; }
     public int Slabs { get; internal set; }
-    public long ActiveIntervalEvents { get; internal set; }
+    public long CoverageSetUpdates { get; internal set; }
+    public long ProfileNodeVisits { get; internal set; }
     public long WinningRuns { get; internal set; }
     public int Owners { get; internal set; }
     public long SparseSegments { get; internal set; }
@@ -46,7 +47,7 @@ public static class MapRenderProjection
         if (observation is not null)
         {
             observation.Chunks = source.Count; observation.XBoundaries = xCoordinates.Length; observation.YBoundaries = yCoordinates.Length;
-            observation.Slabs = 0; observation.ActiveIntervalEvents = 0;
+            observation.Slabs = 0; observation.CoverageSetUpdates = 0; observation.ProfileNodeVisits = 0;
             observation.WinningRuns = 0; observation.SparseSegments = 0; observation.Owners = 0;
         }
         var xIndexes = xCoordinates.Select((value, index) => (value, index)).ToDictionary(x => x.value, x => x.index);
@@ -75,7 +76,7 @@ public static class MapRenderProjection
         }
 
         xEvents.Sort((a, b) => a.X.CompareTo(b.X));
-        var active = new HashSet<int>();
+        var coverage = new RankedCoverage(yCoordinates.Length, rectangles, observation);
         var eventIndex = 0;
         List<WinnerRun> previous = [];
         for (var x = 0; x < xCoordinates.Length; x++)
@@ -83,9 +84,9 @@ public static class MapRenderProjection
             while (eventIndex < xEvents.Count && xEvents[eventIndex].X == x)
             {
                 var change = xEvents[eventIndex++];
-                if (change.Start) active.Add(change.Rank); else active.Remove(change.Rank);
+                coverage.Update(change);
             }
-            var current = x + 1 < xCoordinates.Length ? ResolveProfile(active, rectangles, observation) : [];
+            var current = x + 1 < xCoordinates.Length ? coverage.Profile() : [];
             CompareProfiles(x, previous, current);
             if (x + 1 < xCoordinates.Length)
             {
@@ -111,40 +112,69 @@ public static class MapRenderProjection
         return result;
     }
 
-    private static List<WinnerRun> ResolveProfile(HashSet<int> active, RankedRectangle[] rectangles, MapProjectionObservation? observation)
+    // A rank lives only at the maximal tree intervals wholly inside its Y range.
+    // Each covered leaf therefore sees it exactly once along its ancestor chain.
+    private sealed class RankedCoverage(int endpointCount, RankedRectangle[] rectangles, MapProjectionObservation? observation)
     {
-        var events = new List<YEvent>(active.Count * 2);
-        foreach (var rank in active)
+        private const int Empty = int.MaxValue;
+        private sealed class Node
         {
-            var rectangle = rectangles[rank];
-            events.Add(new(rectangle.MinY, rank, true));
-            events.Add(new(rectangle.MaxY, rank, false));
+            public SortedSet<int>? Ranks;
+            public int LocalMin = Empty;
+            public int SubtreeMin = Empty;
+            public Node? Left, Right;
         }
-        events.Sort((a, b) => a.Y.CompareTo(b.Y));
-        var contenders = new SortedSet<int>();
-        var runs = new List<WinnerRun>();
-        var index = 0;
-        while (index < events.Count)
+        private readonly Node root = new();
+
+        public void Update(XEvent change) => Update(root, 0, endpointCount - 1, rectangles[change.Rank], change);
+
+        private void Update(Node node, int lo, int hi, RankedRectangle rectangle, XEvent change)
         {
-            var y = events[index].Y;
-            do
+            if (rectangle.MinY <= lo && hi <= rectangle.MaxY)
             {
-                var change = events[index++];
-                if (change.Start) contenders.Add(change.Rank); else contenders.Remove(change.Rank);
-                if (observation is not null) observation.ActiveIntervalEvents++;
-            } while (index < events.Count && events[index].Y == y);
-            if (index == events.Count || contenders.Count == 0) continue;
-            var end = events[index].Y;
-            var owner = rectangles[contenders.Min].Owner;
-            if (runs.Count > 0 && ReferenceEquals(runs[^1].Owner, owner) && runs[^1].MaxY == y)
-                runs[^1] = runs[^1] with { MaxY = end };
+                if (change.Start) (node.Ranks ??= []).Add(change.Rank);
+                else node.Ranks!.Remove(change.Rank);
+                node.LocalMin = node.Ranks.Count == 0 ? Empty : node.Ranks.Min;
+                if (observation is not null) observation.CoverageSetUpdates++;
+            }
             else
             {
-                runs.Add(new(y, end, owner));
-                if (observation is not null) observation.WinningRuns++;
+                var mid = lo + (hi - lo) / 2;
+                if (rectangle.MinY < mid) Update(node.Left ??= new(), lo, mid, rectangle, change);
+                if (rectangle.MaxY > mid) Update(node.Right ??= new(), mid, hi, rectangle, change);
             }
+            node.SubtreeMin = Math.Min(node.LocalMin, Math.Min(node.Left?.SubtreeMin ?? Empty, node.Right?.SubtreeMin ?? Empty));
         }
-        return runs;
+
+        public List<WinnerRun> Profile()
+        {
+            List<WinnerRun> runs = [];
+            Visit(root, 0, endpointCount - 1, Empty, runs);
+            return runs;
+        }
+
+        private void Visit(Node? node, int lo, int hi, int inherited, List<WinnerRun> runs)
+        {
+            if (observation is not null) observation.ProfileNodeVisits++;
+            var winner = Math.Min(inherited, node?.LocalMin ?? Empty);
+            // No descendant beats the full-span rank (including Empty vs Empty).
+            if (winner <= (node?.SubtreeMin ?? Empty))
+            {
+                if (winner == Empty) return;
+                var owner = rectangles[winner].Owner;
+                if (runs.Count > 0 && runs[^1].MaxY == lo && ReferenceEquals(runs[^1].Owner, owner))
+                    runs[^1] = runs[^1] with { MaxY = hi };
+                else
+                {
+                    runs.Add(new(lo, hi, owner));
+                    if (observation is not null) observation.WinningRuns++;
+                }
+                return;
+            }
+            var mid = lo + (hi - lo) / 2;
+            Visit(node!.Left, lo, mid, winner, runs);
+            Visit(node.Right, mid, hi, winner, runs);
+        }
     }
 
     // Each profile is ordered, disjoint and maximal. Advance only at its real
@@ -320,7 +350,6 @@ public static class MapRenderProjection
 
     private sealed record RankedRectangle(OwnerBoundary Owner, int MinY, int MaxY);
     private readonly record struct XEvent(int X, int Rank, bool Start);
-    private readonly record struct YEvent(int Y, int Rank, bool Start);
     private sealed record WinnerRun(int MinY, int MaxY, OwnerBoundary Owner);
     private readonly record struct Point(int X, int Y);
     private readonly record struct Edge(Point Start, Point End);

@@ -14,15 +14,17 @@ internal enum PreparedDependencyProblem { MissingOperand, InvalidScope, MissingR
 internal sealed record PreparedDependencyFailure(PreparedDependencyProblem Problem, string Operand, string Cause, Guid? RelatedRoom = null);
 internal sealed record PreparedUnreadableReason(string Cause, string? CheckOperand = null, Guid? RelatedRoom = null);
 internal sealed record PreparedExplanationSuffix(Range MaskSpan, Range DisplaySpan, string Reference);
-internal sealed class PreparedRuleEvidence
+internal sealed class PreparedRuleEvidence(bool collectSoulBindings = false)
 {
     internal List<PreparedDependencyFailure> MissingChecks { get; } = [];
     internal List<PreparedUnreadableReason> UnreadableReasons { get; } = [];
     internal HashSet<string> ResolvedIds { get; } = new(StringComparer.Ordinal);
     internal List<PreparedExplanationSuffix> RecognizedExplanationSuffixes { get; } = [];
+    internal HashSet<Guid>? SoulBindings { get; } = collectSoulBindings ? [] : null;
     internal string? UninspectedSyntax { get; set; }
 }
 internal sealed record PreparedGraphRule(string Room, string Kind, string Record, Guid RecordId, PreparedRuleEvidence Evidence, Guid RoomRecordId);
+internal sealed record PreparedSoulName(Guid Id, string Name);
 internal sealed record PreparedGraphExplanation(Guid RecordId, Guid RoomRecordId, string Name, string Reference);
 internal sealed record PreparedGraphRoom(RoomGraphRoom Room, bool? IsPlayable, IReadOnlySet<string> CoverageNodes,
     IReadOnlyList<Guid> LocationRecordIds, Guid RoomRecordId);
@@ -36,6 +38,8 @@ internal sealed class PreparedGraphEvidence
     internal List<PreparedIntegrityFailure> Integrity { get; } = [];
     internal List<PreparedGraphReference> References { get; } = [];
     internal List<PreparedGraphRule> Rules { get; } = [];
+    internal Dictionary<Guid, IReadOnlySet<Guid>> CheckSoulBindings { get; } = [];
+    internal IReadOnlyList<PreparedSoulName> Souls { get; set; } = [];
     internal Dictionary<(string Kind, Guid Id), IReadOnlyList<Range>> ExplanationSpans { get; } = [];
     internal Dictionary<(string Kind, Guid Id), IReadOnlyList<PreparedExplanationSuffix>> ExplanationSuffixes { get; } = [];
     internal IReadOnlyList<PreparedGraphExplanation> Explanations { get; set; } = [];

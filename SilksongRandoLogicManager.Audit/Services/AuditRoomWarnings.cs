@@ -109,7 +109,8 @@ internal sealed class AuditRoomWarningAnalysis
                     Label: room.Implicit ? room.StartByKey["room"].Label : node.Name, Kind: room.Implicit ? "room" : "subroom"))
             .Concat(room.Rows.Where(row => row.Source.Kind is "exit" or "check").Select(row =>
                 (Key: $"{row.Source.Kind}:{row.Source.Id}", Source: row.Source.Name, Label: row.Name,
-                    Kind: row.Source.Kind == "exit" ? "exit" : CheckLocationTypeCatalogue.IsEnemy(row.Source.LocationType) ? "enemy" : "check")))
+                    Kind: row.Source.Kind == "exit" ? "exit" : row.Source.LocationType == CheckLocationTypeCatalogue.Spawner ? "spawner"
+                        : CheckLocationTypeCatalogue.IsInEnemiesGroup(row.Source.LocationType) ? "enemy" : "check")))
             .ToArray();
         var colliding = points.SelectMany(p => new[] { p.Source, p.Label }.Distinct(StringComparer.OrdinalIgnoreCase))
             .GroupBy(name => name, StringComparer.OrdinalIgnoreCase).Where(group => group.Count() > 1)

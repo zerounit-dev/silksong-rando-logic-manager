@@ -12,7 +12,7 @@ public partial class RoomWorkspaceEditor
     private void EnsureEntryRequests()
     {
         if (Entry.AdmissionRequest is null || !Current || Shell.GeneralErrorOpen) return;
-        // Both calls yield at short catalogue admission; neither awaits the other.
+        // Tracker admission uses the captured baseline; neither request awaits the other.
         if (!entryAdmissionAttempted) _ = AdmitEntryAsync();
         if (!entryCheckAttempted) _ = CheckEntryAsync();
     }

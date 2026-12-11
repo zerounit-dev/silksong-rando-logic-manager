@@ -28,7 +28,7 @@ internal static class SceneMutationPreparation
             {
                 var records = node.Classification == SceneDumpClassification.Exit ? evidence.Preview.Transitions : evidence.Preview.Checks;
                 if (instruction.Mode != SceneImportMode.Update || !records.Any(t => t.Id == target && t.RoomId == room?.Id &&
-                    (node.Classification == SceneDumpClassification.Exit || t.IsEnemy == (node.Classification == SceneDumpClassification.Enemy))))
+                    (node.Classification == SceneDumpClassification.Exit || SceneImportMatching.IsWorkbenchCheckTarget(t.LocationType, node.Classification == SceneDumpClassification.Enemy))))
                     throw Invalid("A selected target is no longer active in this room/category. Choose another target.");
             }
             else if (instruction.Mode != SceneImportMode.Create) throw Invalid("Choose an existing target or Create new.");
@@ -40,7 +40,7 @@ internal static class SceneMutationPreparation
             if (!SceneDumpIdentity.IsImportable(archive.Classification)) throw Invalid("Archive targets must be transitions, checks or enemies.");
             var records = archive.Classification == SceneDumpClassification.Exit ? evidence.Preview.Transitions : evidence.Preview.Checks;
             if (!records.Any(t => t.Id == archive.RecordId && t.RoomId == room?.Id &&
-                (archive.Classification == SceneDumpClassification.Exit || t.IsEnemy == (archive.Classification == SceneDumpClassification.Enemy))))
+                (archive.Classification == SceneDumpClassification.Exit || SceneImportMatching.IsWorkbenchCheckTarget(t.LocationType, archive.Classification == SceneDumpClassification.Enemy))))
                 throw Invalid("An archive target is no longer active in this room/category.");
         }
         var archives = command.Archives.Where(a => !assigned.Contains(a.RecordId)).Select(a => new SceneArchiveMutation(a.RecordId,
@@ -55,6 +55,20 @@ internal static class SceneMutationPreparation
         var transitions = evidence.Destinations.Transitions.Where(t => !archives.Any(a => a.Family == SceneMutationFamily.Transition && a.Id == t.Id)).ToList();
         var creates = new List<SceneTransitionCreate>(); var updates = new List<SceneTransitionUpdate>();
         var checks = new List<SceneCheckCreate>(); var checkUpdates = new List<SceneCheckUpdate>(); var enemyUpdates = new List<SceneEnemyUpdate>();
+        var spawners = SceneReviewProjectionService.SpawnerDrafts(review.Spawners, evidence.Preview, room?.Id)
+            .ToDictionary(draft => draft.Candidate.Id);
+        var selectedSpawners = new HashSet<Guid>();
+        foreach (var choice in command.SpawnerCreates)
+        {
+            if (choice.FriendlyName is null || !selectedSpawners.Add(choice.CandidateId) ||
+                !spawners.TryGetValue(choice.CandidateId, out var draft) || draft.Disposition != SceneSpawnerDisposition.Create)
+                throw Invalid("A Spawner no longer has an unclaimed source position in this room.");
+            var point = draft.Candidate;
+            if (string.IsNullOrWhiteSpace(point.Identity) || !double.IsFinite(point.X) || !double.IsFinite(point.Y))
+                throw Invalid("A Spawner must have a source identity and finite world position.");
+            checks.Add(new(choice.FriendlyName, new(point.Identity, point.X, point.Y, null, null, null, null),
+                new(point.X, point.Y, true), "", "", CheckLocationTypeCatalogue.Spawner));
+        }
         for (var i = 0; i < nodes.Length; i++)
         {
             var row = command.Rows[i]; if (!row.Apply || row.Unresolved) continue;

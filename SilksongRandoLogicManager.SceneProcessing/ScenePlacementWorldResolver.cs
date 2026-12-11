@@ -103,9 +103,17 @@ public static class ScenePlacementWorldResolver
 
     public static string EnemyRequirements(SceneDumpObject node) => node.PlacementWorld switch
     {
-        ScenePlacementWorldAvailability.BlackThreadOnly => "Black Thread World Spawn",
-        ScenePlacementWorldAvailability.NormalOnly => "Normal World Spawn",
+        ScenePlacementWorldAvailability.BlackThreadOnly => "Thread World",
+        ScenePlacementWorldAvailability.NormalOnly => "Normal World",
         _ => string.Empty
+    };
+
+    // Only the exact auto labels are recognized here; this is not authored requirement parsing.
+    internal static ScenePlacementWorldAvailability AutoRequirementWorld(string text) => text switch
+    {
+        "Thread World" or "Black Thread World Spawn" => ScenePlacementWorldAvailability.BlackThreadOnly,
+        "Normal World" or "Normal World Spawn" => ScenePlacementWorldAvailability.NormalOnly,
+        _ => ScenePlacementWorldAvailability.Unknown
     };
 
     private static IEnumerable<SceneDumpObject> Flatten(IEnumerable<SceneDumpObject> nodes)

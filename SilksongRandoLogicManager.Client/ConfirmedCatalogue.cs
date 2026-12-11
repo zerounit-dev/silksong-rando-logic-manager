@@ -45,7 +45,7 @@ public sealed partial class ConfirmedCatalogue(HttpClient http, MapDataOwner map
     private readonly CancellationTokenSource lifetime = new();
     private long epoch, generation;
     private bool disposed, mutation, queued, forceQueued;
-    private Task? flight;
+    private Task<bool>? flight;
     public event Action? Changed;
     public ImmutableDictionary<Guid, ConfirmedRoomFacts> Rooms { get; private set; } = ImmutableDictionary<Guid, ConfirmedRoomFacts>.Empty;
     public RoomEditing.RoomDiagnosticIndex.Facts Diagnostics { get; private set; } = RoomEditing.RoomDiagnosticIndex.Empty;
@@ -65,17 +65,17 @@ public sealed partial class ConfirmedCatalogue(HttpClient http, MapDataOwner map
     public Task RefreshAsync(bool force = false, Func<InitialCatalogueProgress, Task>? initialProgress = null)
         => RefreshAsync(PreparationContext.Ordinary, force, initialProgress);
 
-    internal Task RefreshAsync(PreparationContext context, bool force = false, Func<InitialCatalogueProgress, Task>? initialProgress = null)
+    internal Task<bool> RefreshAsync(PreparationContext context, bool force = false, Func<InitialCatalogueProgress, Task>? initialProgress = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         runtime.RequireActive();
-        if (mutation) { queued = true; forceQueued |= force; return Task.CompletedTask; }
+        if (mutation) { queued = true; forceQueued |= force; return Task.FromResult(false); }
         if (flight is { IsCompleted: false }) { queued = true; forceQueued |= force; return flight; }
         force |= forceQueued; queued = forceQueued = false;
         return flight = RefreshBatchAsync(force, initialProgress, context);
     }
 
-    private async Task RefreshBatchAsync(bool force, Func<InitialCatalogueProgress, Task>? initialProgress, PreparationContext context)
+    private async Task<bool> RefreshBatchAsync(bool force, Func<InitialCatalogueProgress, Task>? initialProgress, PreparationContext context)
     {
         // At most one coalesced follow-up. Continuous external activity cannot loop.
         if (force)
@@ -83,7 +83,7 @@ public sealed partial class ConfirmedCatalogue(HttpClient http, MapDataOwner map
             await browser.SynchronizeAsync(lifetime.Token);
             await browser.RefreshImagesAsync(lifetime.Token);
         }
-        await ReadLocalAsync(initialProgress, context);
+        var adopted = await ReadLocalAsync(initialProgress, context);
         if (!disposed && !mutation && queued)
         {
             var nextForce = forceQueued; queued = forceQueued = false;
@@ -92,11 +92,15 @@ public sealed partial class ConfirmedCatalogue(HttpClient http, MapDataOwner map
                 await browser.SynchronizeAsync(lifetime.Token);
                 await browser.RefreshImagesAsync(lifetime.Token);
             }
-            await ReadLocalAsync(context: context);
+            adopted = await ReadLocalAsync(context: context);
         }
+        // A real notification may join the last pass after its adoption but
+        // before this flight completes. Consume only a still-unsettled input,
+        // not another generic queued refresh or another forced network read.
+        while (adopted ? !HasCurrentLocal || localSettlementPending : CanAdoptLocal)
+            adopted = await ReadLocalAsync(context: context);
+        return adopted;
     }
-
-    private void DeferRefresh(bool force) { queued = true; forceQueued |= force; }
 
     public async Task MutateAsync(Func<MutationAdmission, Task> operation, CancellationToken token)
     {

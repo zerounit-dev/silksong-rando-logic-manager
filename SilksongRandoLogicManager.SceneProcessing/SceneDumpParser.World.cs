@@ -293,28 +293,41 @@ public sealed partial class SceneDumpParser
             world.WaitForStart, world.FsmTests.ToArray(), world.FsmUncertain, notesValid);
     }
 
-    private sealed record SceneLiteralString(string? Value, bool Valid);
+    private sealed record SceneLiteralString(string? Value, bool Valid, string? VariableName, bool IsVariable)
+    {
+        public bool FleaEmptyLiteral { get; init; }
+    }
 
     private SceneLiteralString ParseLiteralString(WorldDataEvidence parent)
     {
         var world = new WorldDataEvidence();
-        string? value = null;
+        string? value = null, name = null;
         bool? useVariable = null;
+        var flea = placement is null ? null : new FleaFields("$type", "value", "useVariable");
+        string? wrapper = null;
         var seen = WorldMembers(world, property =>
         {
+            flea?.Observe(property);
             switch (property)
             {
-                case "$type": WorldType(world, "HutongGames.PlayMaker.FsmString"); break;
+                case "$type":
+                    wrapper = WorldText(world);
+                    if (wrapper != "HutongGames.PlayMaker.FsmString") world.Invalid = true;
+                    break;
                 case "value": value = WorldText(world, allowEmpty: true); break;
                 case "useVariable": useVariable = WorldBoolean(world); break;
-                case "name": case "tooltip": _ = WorldText(world, allowEmpty: true); break;
+                case "name": name = WorldText(world, allowEmpty: true); break;
+                case "tooltip": _ = WorldText(world, allowEmpty: true); break;
                 case "showInInspector": case "networkSync": _ = WorldBoolean(world); break;
                 default: world.Invalid = true; WorldSkip(world); break;
             }
         });
         parent.FsmUncertain |= world.Invalid;
         parent.HasExportError |= world.HasExportError;
-        return new(value, !world.Invalid && seen.Contains("value") && seen.Contains("useVariable") && useVariable is false);
+        return new(value, !world.Invalid && seen.Contains("value") && seen.Contains("useVariable") && useVariable is false,
+            !world.Invalid && useVariable is true ? name : null, !world.Invalid && useVariable is true)
+            { FleaEmptyLiteral = flea is { Invalid: false } && wrapper == "HutongGames.PlayMaker.FsmString" &&
+                value == "" && useVariable is false };
     }
 
     private static void DecodeWorldTests(WorldDataEvidence world, List<string?> actions, List<bool?> enabled, List<int?> starts,

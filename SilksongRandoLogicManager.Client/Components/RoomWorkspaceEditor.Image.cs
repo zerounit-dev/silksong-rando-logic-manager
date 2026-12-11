@@ -53,7 +53,7 @@ public partial class RoomWorkspaceEditor
             imageMarkers = document.Transitions.Where(x => !x.Observation.IsArchived && FinitePair(x.Metadata.InGamePositionX, x.Metadata.InGamePositionY))
                 .Select(x => new RoomImageDialog.Marker("exit", x.Values.Alias, x.Metadata.InGamePositionX!.Value, x.Metadata.InGamePositionY!.Value))
                 .Concat(document.Checks.Where(x => !x.Observation.IsArchived && FinitePair(x.Metadata.InGamePositionX, x.Metadata.InGamePositionY))
-                    .Select(x => new RoomImageDialog.Marker("check", x.Values.FriendlyName, x.Metadata.InGamePositionX!.Value, x.Metadata.InGamePositionY!.Value, CheckLocationTypeCatalogue.IsEnemy(x.Values.LocationType)))).OrderBy(x => x.Kind).ThenBy(x => x.Label, StringComparer.OrdinalIgnoreCase).ToArray();
+                     .Select(x => new RoomImageDialog.Marker("check", x.Values.FriendlyName, x.Metadata.InGamePositionX!.Value, x.Metadata.InGamePositionY!.Value, CheckLocationTypeCatalogue.IsInEnemiesGroup(x.Values.LocationType)))).OrderBy(x => x.Kind).ThenBy(x => x.Label, StringComparer.OrdinalIgnoreCase).ToArray();
             // Same retained viewport rule: bounds plus the modal's game-position
             // markers. No annotation coordinates, frames or connection markers.
             imageViewport = ImageInitialViewport(value.Settings, document.Scene);

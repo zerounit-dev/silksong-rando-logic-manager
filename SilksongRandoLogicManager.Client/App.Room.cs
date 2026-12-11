@@ -30,7 +30,7 @@ public partial class App
     {
         if (RoomRoute(Navigation.ToBaseRelativePath(Navigation.Uri)) is not { } room) return;
         initialRoom = await LoadRoomVisitAsync(this, room, () => !disposed && RoomRoute(Navigation.ToBaseRelativePath(Navigation.Uri)) == room, lifetime.Token,
-            ReportInitialProgressAsync, PreparationContext.Startup);
+            value => ReportInitialProgressAsync(value, observeRoomMap: value.Phase == InitialLoadingPhase.Map), PreparationContext.Startup);
     }
     public Task<RoomVisitLoad?> LoadRoomVisitAsync(object owner, Guid room, Func<bool> owns, CancellationToken token,
         Func<InitialCatalogueProgress, Task>? initialProgress = null)

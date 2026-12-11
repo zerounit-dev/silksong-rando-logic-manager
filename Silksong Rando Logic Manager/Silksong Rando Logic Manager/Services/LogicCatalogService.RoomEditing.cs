@@ -93,10 +93,10 @@ public sealed partial class LogicCatalogService
         var fields = mapper.Differences(baseline, draft).ToHashSet(StringComparer.Ordinal);
         var originalText = db.Entry(row).Properties.ToDictionary(x => x.Metadata.Name, x => x.OriginalValue as string, StringComparer.Ordinal);
         var ordered = fields.Contains(nameof(CheckLocation.LocationType)) ? await OrderedActiveChecksAsync(db, row.RoomId, CancellationToken.None) : null;
-        var priorEnemy = CheckLocationTypeCatalogue.IsEnemy(row.LocationType);
+        var priorEnemy = CheckLocationTypeCatalogue.IsInEnemiesGroup(row.LocationType);
         mapper.Apply(row, draft, fields);
         if (ordered is not null) NormalizeCheckOrder(ordered,
-            priorEnemy != CheckLocationTypeCatalogue.IsEnemy(row.LocationType) ? row.Id : null);
+            priorEnemy != CheckLocationTypeCatalogue.IsInEnemiesGroup(row.LocationType) ? row.Id : null);
         await ValidateResolvedOwnershipAsync(db, row, CancellationToken.None);
         await db.SaveChangesAsync(CancellationToken.None);
         if (RequiresResolution(row, fields))

@@ -14,7 +14,7 @@ public sealed partial class ConfirmedCatalogue
     private sealed record MapReadCandidate(MapDataOwner.Entry Entry, string StateId);
     private async Task PrepareRetainedMapAsync()
     {
-        if (disposed || mutation || !browser.CanAdoptLocal || mapData.Capture() is null) return;
+        if (!HasCurrentLocal || mapData.Capture() is null) return;
         var changed = await AdmitMapReadAsync(async (current, token) =>
         {
             using var preparation = OperationTiming.Start("local-map-background-retained-input");
@@ -24,7 +24,7 @@ public sealed partial class ConfirmedCatalogue
             mapData.Accept(candidate.Entry); mapInputStateId = candidate.StateId;
             preparation.End(TimingOutcome.Incorporated);
             return candidate;
-        }, () => !disposed, lifetime.Token, observe: true);
+        }, () => HasCurrentLocal, lifetime.Token, observe: true);
         if (changed is not null && !disposed) Changed?.Invoke();
     }
     public Task<LandingAreaMapView?> LoadLandingAsync(Func<bool> owns, CancellationToken token) =>
@@ -43,7 +43,7 @@ public sealed partial class ConfirmedCatalogue
         if (!owns()) return null;
         await browser.RefreshImagesAsync(linked.Token);
         if (!owns()) return null;
-        await ReadLocalAsync();
+        if (!await ReadLocalAsync()) return null;
         if (disposed || !owns()) return null;
         // Common facts are installed first. The unchanged local StateId guard and
         // named-query CAS still reject a map source that moved during preparation.
@@ -68,7 +68,7 @@ public sealed partial class ConfirmedCatalogue
         if (!owns()) return null;
         await browser.RefreshImagesAsync(linked.Token);
         if (!owns()) return null;
-        await ReadLocalAsync();
+        if (!await ReadLocalAsync()) return null;
         return owns() ? await LoadRoomMapAsync(room, owns, linked.Token) : null;
     }
 

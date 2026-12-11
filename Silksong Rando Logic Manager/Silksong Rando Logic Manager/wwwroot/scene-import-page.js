@@ -12,9 +12,7 @@ export function create(root, inputId) {
     const drop = event => {
         event.preventDefault();
         if (picker.disabled || !event.dataTransfer?.files?.length) return;
-        const transfer = new DataTransfer();
-        transfer.items.add(event.dataTransfer.files[0]);
-        picker.files = transfer.files;
+        picker.files = event.dataTransfer.files;
         picker.dispatchEvent(new Event('change', { bubbles: true }));
     };
     root.addEventListener('dragover', drag);

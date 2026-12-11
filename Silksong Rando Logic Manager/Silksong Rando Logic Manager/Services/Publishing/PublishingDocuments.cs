@@ -66,7 +66,8 @@ internal sealed class PublishingDocuments
         return result;
     }
     internal static string Title(Room r) => Regex.Replace(r.FriendlyName + (string.IsNullOrEmpty(r.InGameId) ? "" : $" ({r.InGameId})"), @"\s+", " ").Trim();
-    internal sealed record RuleIssue(bool Combat, Guid RoomId, string Kind, Guid RecordId, string Reason);
+    internal enum RuleViolation { Combat, Soul, Pogo }
+    internal sealed record RuleIssue(RuleViolation Violation, Guid RoomId, string Kind, Guid RecordId, string Reason);
     internal List<RuleIssue> Validate(PreparedGraphEvidence graph)
     {
         var issues = new List<RuleIssue>();
@@ -80,7 +81,7 @@ internal sealed class PublishingDocuments
         {
             foreach (var check in ChecksByRoom[room.Id].Where(x => new[] { "boss", "gauntlet" }.Contains(x.LocationType?.Trim().ToLowerInvariant())))
                 if (!Regex.IsMatch(RuleText("location", check.Id, check.Requirements), @"(?<!\w)Combat\s+Requirements(?!\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
-                    issues.Add(new(true, room.Id, "location", check.Id, $"{check.FriendlyName} [{check.LocationType}] must include Combat Requirements."));
+                    issues.Add(new(RuleViolation.Combat, room.Id, "location", check.Id, $"{check.FriendlyName} [{check.LocationType}] must include Combat Requirements."));
             var rows = TransitionsByRoom[room.Id].Select(x => (x.FriendlyName, x.Requirements, Kind: "transition", x.Id))
                 .Concat(ConnectionsByRoom[room.Id].Select(x => (x.FriendlyName, x.Requirements, Kind: "connection", x.Id)))
                 .Concat(ChecksByRoom[room.Id].Select(x => (x.FriendlyName, x.Requirements, Kind: "location", x.Id)));
@@ -89,9 +90,10 @@ internal sealed class PublishingDocuments
                 {
                     var names = match.Groups["enemies"].Value.Trim('[', ']').Split(',').Select(Normalize).Where(aliases.ContainsKey).Select(x => aliases[x]).Distinct().Order(StringComparer.Ordinal).ToArray();
                     if (names.Length > 0 && !match.Groups["difficulty"].Value.Equals("intended", StringComparison.OrdinalIgnoreCase))
-                        issues.Add(new(false, room.Id, row.Kind, row.Id, $"{string.Join(", ", names)} pogo-off must use Intended."));
+                        issues.Add(new(RuleViolation.Pogo, room.Id, row.Kind, row.Id, $"{string.Join(", ", names)} pogo-off must use Intended."));
                 }
         }
+        issues.AddRange(PublishingSoulRequirements.FindIssues(graph));
         return issues;
 
         string RuleText(string kind, Guid id, string raw)

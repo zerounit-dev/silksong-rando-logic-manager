@@ -44,7 +44,7 @@ internal sealed class LocalLoadWork
     }
     internal static void Geometry(OperationTiming stage, Silksong_Rando_Logic_Manager.Services.MapProjectionObservation counts)
     {
-        try { Console.WriteLine(FormattableString.Invariant($"[v3-local-load] span={stage.Id} chunks={counts.Chunks} x-boundaries={counts.XBoundaries} y-boundaries={counts.YBoundaries} slabs={counts.Slabs} active-interval-events={counts.ActiveIntervalEvents} winning-runs={counts.WinningRuns} owners={counts.Owners} sparse-segments={counts.SparseSegments}")); }
+        try { Console.WriteLine(FormattableString.Invariant($"[v3-local-load] span={stage.Id} chunks={counts.Chunks} x-boundaries={counts.XBoundaries} y-boundaries={counts.YBoundaries} slabs={counts.Slabs} coverage-set-updates={counts.CoverageSetUpdates} profile-node-visits={counts.ProfileNodeVisits} winning-runs={counts.WinningRuns} owners={counts.Owners} sparse-segments={counts.SparseSegments}")); }
         catch { }
     }
     internal void Report(OperationTiming stage, bool reused = false, long items = 0)

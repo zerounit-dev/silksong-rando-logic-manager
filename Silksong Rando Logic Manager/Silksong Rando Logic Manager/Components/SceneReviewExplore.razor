@@ -14,7 +14,15 @@
         }
         @foreach (var point in spatialPreview.Points)
         {
-            <circle @key="point.Id" class="scene-preview-point scene-preview-@ClassificationText(point.Classification)" cx="@N(point.X)" cy="@N(point.Y)" r="@N(PreviewPointRadius)" />
+            @if (point.IsSpawner)
+            {
+                <circle @key="point.Id" class="scene-preview-spawner" cx="@N(point.X)" cy="@N(point.Y)"
+                        r="@N(PreviewPointRadius * 1.55)" stroke-width="@N(PreviewPointRadius * .35)"><title>Spawner</title></circle>
+            }
+            else
+            {
+                <circle @key="point.Id" class="scene-preview-point scene-preview-@ClassificationText(point.Classification)" cx="@N(point.X)" cy="@N(point.Y)" r="@N(PreviewPointRadius)" />
+            }
         }
         <circle class="scene-preview-hover" data-scene-preview-hover data-scene-hover-radius="@N(PreviewHoverRadius)" style="display: none" />
     </svg>
@@ -28,7 +36,7 @@
 <div class="scene-review-tools" hidden="@Hidden">
     <input class="scene-search" placeholder="search object names" @bind:get="search" @bind:set="SetSearch" @bind:event="oninput" autocomplete="off" aria-label="Search scene object names" />
     <div class="scene-review-filters" aria-label="Filter scene classifications">
-        @foreach (var option in Enum.GetValues<SceneReviewFilter>())
+        @foreach (var option in Enum.GetValues<SceneReviewFilter>().Where(option => option != SceneReviewFilter.Spawners || spawnerSources.Count != 0))
         {
             <button type="button" class="@(filter == option ? "active" : null)" aria-pressed="@(filter == option)" @onclick="(() => SetFilter(option))">@option.ToString().ToLowerInvariant()</button>
         }
@@ -50,7 +58,7 @@
                     <td><span class="scene-tree-name" style="padding-left: @(node.Depth * 1.15)rem"><button class="scene-expand" type="button" disabled="@(node.Children.Count == 0)" title="@(expanded.Contains(node.Id) ? "Collapse" : "Expand")" @onclick="(() => ToggleExpansion(node.Id))"><i class="fa-solid @(node.Children.Count == 0 ? "fa-minus" : expanded.Contains(node.Id) ? "fa-chevron-down" : "fa-chevron-right")" aria-hidden="true"></i></button>@node.Name @if (node.ShowAct3Indication) { <span class="scene-act3">Act 3</span> }</span></td>
                     <td>@Position(node.WorldPosition)</td>
                     <td>@Persistence(node)</td>
-                    <td class="scene-candidate-cell">@OriginalLabel(node) @if (View.OriginalCandidates.Contains(node.Id)) { <i class="fa-solid fa-circle-info" title="@OriginalEvidence(node)" aria-label="Candidate evidence: @OriginalEvidence(node)"></i> }</td>
+                    <td class="scene-candidate-cell">@OriginalLabel(node) @if (View.OriginalCandidates.Contains(node.Id)) { <i class="fa-solid fa-circle-info" title="@OriginalEvidence(node)" aria-label="Candidate evidence: @OriginalEvidence(node)"></i> }@if (spawnerSources.Contains(node.Id)) { <span class="scene-candidate-spawner" title="Verified alternative enemy placement">Spawner</span> }</td>
                     <td class="scene-classification">
                         @if (MatchedClassification(node) is { } matched) { <i class="fa-solid fa-circle-check" title="Matches an existing @ClassificationText(matched) record" aria-hidden="true"></i> }
                         @if (HasCrossTypeMatches(node)) { <i class="fa-solid fa-circle-info" title="Matches existing transition and check records" aria-hidden="true"></i> }
@@ -58,8 +66,9 @@
                     </td>
                     @if (SceneDumpIdentity.IsImportable(node.Classification))
                     {
-                        var draft = View.Drafts[node.Id];
-                        <td><div class="scene-target-choice"><select class="@(draft.ExistingRecordId is null ? "scene-target-unmatched" : null)" value="@TargetValue(draft)" disabled="@(!CanEditDraft)" @onchange="(args => ChangeDisposition(node, args.Value?.ToString()))"><option value="unresolved" disabled>Unresolved</option><option value="">Create new</option>@foreach (var record in View.Records[node.Classification]) { <option value="@record.Id" title="@record.InGameId">@record.FriendlyName (@MiddleId(record.InGameId, node.Classification == SceneDumpClassification.Enemy))</option> }</select><i class="fa-solid fa-circle-info" role="img" title="@MatchExplanation(draft)" aria-label="@MatchExplanation(draft)"></i></div>@if (DuplicateTarget(node)) { <span class="scene-decision-error" role="alert">Choose a different target for each row</span> }</td>
+                         var draft = View.Drafts[node.Id];
+                         var duplicate = draft.ExistingRecordId is { } id && View.AssignmentCounts.GetValueOrDefault(id) > 1;
+                         <td><div class="scene-target-choice"><select class="@(draft.ExistingRecordId is null ? "scene-target-unmatched" : null)" value="@TargetValue(draft)" disabled="@(!CanEditDraft)" @onchange="(args => ChangeDisposition(node, args.Value?.ToString()))"><option value="unresolved" disabled>Unresolved</option><option value="">Create new</option>@foreach (var option in View.Targets.For(node.Classification).Options) { <option value="@option.Value" title="@option.Record.InGameId">@option.Record.FriendlyName (@option.ShortId)</option> }</select><i class="fa-solid fa-circle-info" role="img" title="@MatchExplanation(draft)" aria-label="@MatchExplanation(draft)"></i></div>@if (duplicate) { <span class="scene-decision-error" role="alert">Choose a different target for each row</span> }</td>
                     }
                     else
                     {
@@ -84,6 +93,7 @@
     private int preparedRevision;
     private PreparedNode[] roots = [];
     private readonly HashSet<Guid> expanded = [];
+    private HashSet<Guid> spawnerSources = [];
     private string search = string.Empty;
     private SceneReviewFilter filter;
     private bool showFiller, candidatesOnly, retired;
@@ -117,6 +127,7 @@
         preparedRevision = View.ClassificationRevision;
         if (newReview)
         {
+            spawnerSources = View.Review.Spawners.Select(point => point.SourceObjectId).ToHashSet();
             search = string.Empty;
             fitVisibleDots = false;
             filter = SceneReviewFilter.All;
@@ -130,7 +141,7 @@
 
     // Prepare a separate presentation tree. Source sibling/capture order is
     // untouched; stable LINQ ties keep that order in the prepared tree as well.
-    private static PreparedNode[] PrepareSiblings(IEnumerable<SceneDumpObject> nodes) => nodes
+    private PreparedNode[] PrepareSiblings(IEnumerable<SceneDumpObject> nodes) => nodes
         .Select(node =>
         {
             var children = PrepareSiblings(node.Children);
@@ -139,7 +150,7 @@
                 SceneDumpClassification.Exit => 0,
                 SceneDumpClassification.Check => 1,
                 SceneDumpClassification.Enemy => 2,
-                _ when node.CandidateReasons.Count > 0 => 3,
+                _ when node.CandidateReasons.Count > 0 || spawnerSources.Contains(node.Id) => 3,
                 _ => 4
             };
             foreach (var child in children) priority = Math.Min(priority, child.Priority);
@@ -183,7 +194,12 @@
         foreach (var root in roots) EmitRows(root, filtered, rows);
         visibleRows = rows;
         var visibleIds = rows.Select(node => node.Id).ToHashSet();
-        shownPoints = visibleIds.Where(View.Points.ContainsKey).Select(id => View.Points[id]).ToArray();
+        var sourceDots = visibleIds.Where(View.Points.ContainsKey).Select(id => View.Points[id]);
+        var spawnerDots = filter is SceneReviewFilter.All or SceneReviewFilter.Classified or SceneReviewFilter.Spawners
+            ? View.Review.Spawners.Where(p => visibleIds.Contains(p.SourceObjectId))
+                .Select(p => new SceneReviewPoint(p.Id, p.X, -p.Y, SceneDumpClassification.Other) { IsSpawner = true })
+            : Enumerable.Empty<SceneReviewPoint>();
+        shownPoints = sourceDots.Concat(spawnerDots).ToArray();
         RebuildSpatialPreview();
     }
     private bool ComputeMatches(PreparedNode node, string term)
@@ -194,7 +210,7 @@
         foreach (var child in node.Children) descendantMatches |= ComputeMatches(child, term);
         var source = node.Source;
         var directMatches = (showFiller || !source.IsFiller) &&
-            (!candidatesOnly || View.OriginalCandidates.Contains(source.Id)) && MatchesFilter(source) &&
+            (!candidatesOnly || View.OriginalCandidates.Contains(source.Id) || spawnerSources.Contains(source.Id)) && MatchesFilter(source) &&
             (term.Length == 0 || source.Name.Contains(term, StringComparison.OrdinalIgnoreCase));
         node.Matches = directMatches || ((showFiller || source.HasKeptDescendant) && descendantMatches);
         return node.Matches;
@@ -208,11 +224,12 @@
     }
     private bool MatchesFilter(SceneDumpObject node) => filter switch
     {
-        SceneReviewFilter.Unclassified => node.Classification == SceneDumpClassification.Other,
-        SceneReviewFilter.Classified => SceneDumpIdentity.IsImportable(node.Classification),
+        SceneReviewFilter.Unclassified => node.Classification == SceneDumpClassification.Other && !spawnerSources.Contains(node.Id),
+        SceneReviewFilter.Classified => SceneDumpIdentity.IsImportable(node.Classification) || spawnerSources.Contains(node.Id),
         SceneReviewFilter.Exits => node.Classification == SceneDumpClassification.Exit,
         SceneReviewFilter.Checks => node.Classification == SceneDumpClassification.Check,
         SceneReviewFilter.Enemies => node.Classification == SceneDumpClassification.Enemy,
+        SceneReviewFilter.Spawners => spawnerSources.Contains(node.Id),
         _ => true
     };
 
@@ -229,17 +246,13 @@
         return types.Length == 1 ? types[0] : null;
     }
     private bool HasCrossTypeMatches(SceneDumpObject node) => (Match(node)?.Matches.Select(x => x.Classification).Distinct().Count() ?? 0) > 1;
-    private bool DuplicateTarget(SceneDumpObject node) => View.Drafts[node.Id].ExistingRecordId is { } id &&
-        Flatten(View.Review.RootObjects).Where(item => SceneDumpIdentity.IsImportable(item.Classification)).Count(item => View.Drafts[item.Id].ExistingRecordId == id) > 1;
-    private static IEnumerable<SceneDumpObject> Flatten(IEnumerable<SceneDumpObject> nodes) => nodes.SelectMany(node => new[] { node }.Concat(Flatten(node.Children)));
-    private static bool IsPromoted(SceneDumpObject node) => node.Classification != SceneDumpClassification.Other || node.CandidateReasons.Count > 0;
-    private static string RowClass(SceneDumpObject node) => node.IsFiller || !IsPromoted(node) ? "scene-muted-row" : string.Empty;
-    private string OriginalLabel(SceneDumpObject node) => View.OriginalClassifications[node.Id] != SceneDumpClassification.Other ? ClassificationText(View.OriginalClassifications[node.Id]) : View.OriginalCandidates.Contains(node.Id) ? "candidate" : "-";
+    private bool IsPromoted(SceneDumpObject node) => node.Classification != SceneDumpClassification.Other || node.CandidateReasons.Count > 0 || spawnerSources.Contains(node.Id);
+    private string RowClass(SceneDumpObject node) => node.IsFiller || !IsPromoted(node) ? "scene-muted-row" : string.Empty;
+    private string OriginalLabel(SceneDumpObject node) => View.OriginalClassifications[node.Id] != SceneDumpClassification.Other ? ClassificationText(View.OriginalClassifications[node.Id]) : View.OriginalCandidates.Contains(node.Id) ? "candidate" : spawnerSources.Contains(node.Id) ? "" : "-";
     private string OriginalEvidence(SceneDumpObject node) => string.Join("; ", new[] { OriginalLabel(node) }.Concat(node.CandidateReasons));
     private static string ClassificationText(SceneDumpClassification classification) => classification switch { SceneDumpClassification.Exit => "exit", SceneDumpClassification.Check => "check", SceneDumpClassification.Enemy => "enemy", _ => "other" };
     private static string TargetValue(SceneReviewImportDraft draft) => draft.Unresolved ? "unresolved" : draft.ExistingRecordId?.ToString() ?? string.Empty;
     private static string MatchExplanation(SceneReviewImportDraft draft) => draft.MatchReason.Length > 0 ? draft.MatchReason : "No single eligible match was found, so Create new is selected.";
-    private static string MiddleId(string? value, bool enemy) => value is null ? "-" : !enemy || value.Length <= 48 ? value : value[..23] + "…" + value[^23..];
     private static string Position(ScenePosition? position) => position is null ? "-" : $"{Value(position.X)}, {Value(position.Y)}" + (position.Z is { } raw && raw != 0 ? $", { (Math.Abs(raw) < .005 ? raw.ToString("G", System.Globalization.CultureInfo.InvariantCulture) : Value(raw))}" : string.Empty);
     private static string Value(double? value) => value?.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) ?? "-";
     private static string N(double value) => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -256,6 +269,7 @@
         roots = [];
         visibleRows = [];
         shownPoints = [];
+        spawnerSources.Clear();
         expanded.Clear();
         search = string.Empty;
     }
@@ -266,5 +280,5 @@
         public int Priority { get; } = priority;
         public bool Matches { get; set; }
     }
-    private enum SceneReviewFilter { All, Unclassified, Classified, Exits, Checks, Enemies }
+    private enum SceneReviewFilter { All, Unclassified, Classified, Exits, Checks, Enemies, Spawners }
 }

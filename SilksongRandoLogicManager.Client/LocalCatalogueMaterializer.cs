@@ -21,28 +21,6 @@ internal static class LocalCatalogueMaterializer
             token.ThrowIfCancellationRequested();
             if (++work % 128 == 0) { await yield(); token.ThrowIfCancellationRequested(); }
         }
-        var changed = new List<LocalCatalogueRoom>();
-        foreach (var row in read.Rooms!)
-        {
-            observation?.Row(LogicCacheTable.Rooms);
-            changed.Add(row); await Checkpoint();
-        }
-        var changedIds = changed.Select(x => x.Observation.RoomId).ToHashSet();
-        async Task<ILookup<Guid, T>> Children<T>(T[] source, Func<T, Guid> ownerId, LogicCacheTable table)
-        {
-            var rows = new List<(Guid Owner, T Row)>();
-            foreach (var row in source)
-            {
-                observation?.Row(table);
-                var owner = ownerId(row);
-                if (!changedIds.Contains(owner)) throw new JsonException("Global-purpose row lacks its selected owner.");
-                rows.Add((owner, row)); await Checkpoint();
-            }
-            return rows.ToLookup(x => x.Owner, x => x.Row);
-        }
-        var exits = await Children(read.Transitions!, x => x.RoomId, LogicCacheTable.RoomTransitions);
-        var paths = await Children(read.Connections!, x => x.RoomId, LogicCacheTable.SubroomConnections);
-        var checks = await Children(read.Checks!, x => x.RoomId, LogicCacheTable.CheckLocations);
         var rooms = previous.Rooms;
         var changedRooms = ImmutableHashSet.CreateBuilder<Guid>();
         var inventory = read.Inventory!.ToDictionary(x => x.Id);
@@ -51,28 +29,32 @@ internal static class LocalCatalogueMaterializer
             if (!inventory.ContainsKey(id)) { rooms = rooms.Remove(id); changedRooms.Add(id); }
             await Checkpoint();
         }
-        foreach (var r in changed)
+        foreach (var r in read.Rooms!)
         {
+            observation?.Row(LogicCacheTable.Rooms);
             var id = r.Observation.RoomId;
             if (!inventory.ContainsKey(id)) throw new JsonException("Uninventoried global-purpose Room.");
             var transitions = ImmutableArray.CreateBuilder<TransitionLookupFacts>();
             var names = ImmutableArray.CreateBuilder<CheckLookupFacts>();
             var requirements = ImmutableArray.CreateBuilder<string>();
-            foreach (var x in exits[id])
+            foreach (var x in r.Transitions)
             {
-                transitions.Add(x.Facts.Freeze());
-                if (!x.Facts.Observation.IsArchived) requirements.Add(x.Requirements!);
+                observation?.Row(LogicCacheTable.RoomTransitions);
+                transitions.Add(x.FreezeFacts());
+                if (!x.IsArchived) requirements.Add(x.Requirements!);
                 await Checkpoint();
             }
-            foreach (var x in paths[id])
+            foreach (var x in r.Connections)
             {
-                if (!x.Identity.IsArchived) requirements.Add(x.Requirements!);
+                observation?.Row(LogicCacheTable.SubroomConnections);
+                if (!x.IsArchived) requirements.Add(x.Requirements!);
                 await Checkpoint();
             }
-            foreach (var x in checks[id])
+            foreach (var x in r.Checks)
             {
-                names.Add(x.Facts.Freeze());
-                if (!x.Facts.Observation.IsArchived) requirements.Add(x.Requirements!);
+                observation?.Row(LogicCacheTable.CheckLocations);
+                names.Add(x.FreezeFacts());
+                if (!x.IsArchived) requirements.Add(x.Requirements!);
                 await Checkpoint();
             }
             var header = new RoomLookupHeader(r.Identity.Freeze(), r.Values.Freeze(),

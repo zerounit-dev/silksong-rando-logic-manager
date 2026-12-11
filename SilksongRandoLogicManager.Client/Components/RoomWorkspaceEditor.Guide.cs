@@ -36,7 +36,7 @@ public partial class RoomWorkspaceEditor
         {
             using var timing = OperationTiming.Start("room.parser.reconstruct-install", parent: readinessTiming?.ActiveId ?? 0);
             var next = ParserContext();
-            owner.InvokeVoid("setRequirementsContext", next);
+            owner.InvokeVoid("setRequirementsContext", next, !initialReadinessFailed);
             if (!Current || !ReferenceEquals(nativeOwner, owner)) return;
             appliedParserContext = next;
             appliedParserOwner = owner;

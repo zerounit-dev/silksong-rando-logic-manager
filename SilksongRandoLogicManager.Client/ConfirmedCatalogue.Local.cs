@@ -33,7 +33,7 @@ public sealed partial class ConfirmedCatalogue
             await progress(new(InitialLoadingPhase.Neutral));
         }
         cold.End(warm ? TimingOutcome.Skipped : TimingOutcome.Returned);
-        await ReadLocalAsync(progress, PreparationContext.Startup);
+        await ReadLocalAsync(progress, PreparationContext.Startup, required: true);
         if (!disposed && !runtime.Retired && !cacheEventsAttached)
         {
             browser.LocalChanged += LocalCheckpointChanged;
@@ -61,7 +61,7 @@ public sealed partial class ConfirmedCatalogue
     {
         try
         {
-            await RefreshAsync();
+            if (!await RefreshAsync(PreparationContext.Ordinary)) return;
             // The existing local completion notification also owns derived map
             // input. Common values can be unchanged for a map-only publication.
             // Do not require an initiating feature to remain mounted to finish it.
@@ -70,8 +70,42 @@ public sealed partial class ConfirmedCatalogue
         catch (OperationCanceledException) when (disposed) { }
         catch (Exception error) { if (!disposed && !runtime.Retired) BackgroundFailed?.Invoke(error); }
     }
-    private async Task ReadLocalAsync(Func<InitialCatalogueProgress, Task>? progress = null,
-        PreparationContext context = PreparationContext.Ordinary)
+    private bool HasCurrentLocal => CanAdoptLocal && !mutation && localInstallProof is not null
+        && browser.Current?.StateId == appliedLocalStateId && ReferenceEquals(appliedImageEvidence, browser.Images);
+
+    private async Task<bool> ReadLocalAsync(Func<InitialCatalogueProgress, Task>? progress = null,
+        PreparationContext context = PreparationContext.Ordinary, bool required = false)
+    {
+        // The rejected read's caller still owns adoption, even on the last
+        // generic pass. Mutation cleanup is not proof of a future refresh.
+        while (!disposed && !runtime.Retired)
+        {
+            if (mutationSettlement is not null || !browser.CanAdoptLocal)
+            {
+                // Never hold admission waiting for the operation that needs it.
+                // Capture the actual completion; if it already ended there is
+                // nothing to await. Recheck after wake for a replacement owner.
+                using var wait = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                void Retired() { if (runtime.Retired) wait.Cancel(); }
+                runtime.Changed += Retired;
+                try
+                {
+                    runtime.RequireActive();
+                    if (mutationSettlement is { } changing) await changing.Task.WaitAsync(wait.Token);
+                    if (!await browser.WaitForLocalReadinessAsync(wait.Token, required)) return false;
+                }
+                catch when (!required && (disposed || runtime.Retired)) { return false; }
+                finally { runtime.Changed -= Retired; }
+                continue;
+            }
+            if (await TryReadLocalAsync(progress, context) && HasCurrentLocal && !localSettlementPending) return true;
+        }
+        if (required) { runtime.RequireActive(); ObjectDisposedException.ThrowIf(disposed, this); }
+        return false;
+    }
+
+    private async Task<bool> TryReadLocalAsync(Func<InitialCatalogueProgress, Task>? progress,
+        PreparationContext context)
     {
         using var load = OperationTiming.Start("local-catalogue-prepare-install");
         var work = new LocalLoadWork();
@@ -94,38 +128,42 @@ public sealed partial class ConfirmedCatalogue
         wait.End();
         try
         {
-            if (disposed) return;
-            if (ownerEpoch != epoch || mutation || !browser.CanAdoptLocal) { DeferRefresh(false); return; }
+            if (disposed || ownerEpoch != epoch || mutation || !browser.CanAdoptLocal) return false;
             ownerGeneration = ++generation;
             using var stateCheck = OperationTiming.Start("local-catalogue-state-check");
             var state = await browser.ReadStateAsync(lifetime.Token);
             stateCheck.End(TimingOutcome.Returned);
-            if (!Current()) { DeferRefresh(false); return; }
+            if (!Current()) return false;
             if (state is null) throw new InvalidOperationException("The confirmed local database is unavailable. Use explicit Refresh to synchronize it.");
-            if (Initialized && state.StateId == appliedLocalStateId && ReferenceEquals(appliedImageEvidence, browser.Images))
-            { prepared = true; work.Report(load, reused: true, items: Rooms.Count); load.End(TimingOutcome.Skipped); return; }
+            var proof = localInstallProof;
+            var localBase = Initialized && proof is not null && state.StateId == appliedLocalStateId
+                && CanAdoptLocal && browser.Current?.StateId == state.StateId;
+            if (localBase && ReferenceEquals(appliedImageEvidence, browser.Images))
+            { prepared = true; work.Report(load, reused: true, items: Rooms.Count); load.End(TimingOutcome.Skipped); return true; }
             if (progress is not null) await progress(new(InitialLoadingPhase.GlobalLookups));
-            if (!Current()) return;
+            if (!Current()) return false;
             var before = CaptureCandidate();
+            if (localBase)
+                return await FinishAsync(before, state.StateId, appliedImageEvidence!, localDefinitions);
             using var query = OperationTiming.Start("local-catalogue-query-return-including-managed-decode");
             var read = await browser.ReadCatalogueAsync(before.Rooms, lifetime.Token);
             query.End(TimingOutcome.Returned);
-            if (!Current()) { DeferRefresh(false); return; }
+            if (!Current()) return false;
             var evidence = browser.Images;
             using var materialize = OperationTiming.Start("local-catalogue-record-materialization");
             var facts = await LocalCatalogueMaterializer.MergeAsync(read, new(before.Rooms, before.Statuses, before.Order, before.Groups),
                 evidence, YieldCurrent, lifetime.Token, work);
             work.Report(materialize, ReferenceEquals(facts.Rooms, before.Rooms), facts.Rooms.Count);
             materialize.End();
-            if (!Current()) { DeferRefresh(false); return; }
+            if (!Current()) return false;
             using var definitionWork = OperationTiming.Start("local-catalogue-vocabulary-materialization");
             var definitions = await LocalLogicMaterializer.VocabularyAsync(read.Vocabulary!, r => r.Freeze(), localDefinitions,
                 YieldCurrent, lifetime.Token, work);
             work.Report(definitionWork, ReferenceEquals(definitions, localDefinitions));
             definitionWork.End();
-            if (!Current()) { DeferRefresh(false); return; }
+            if (!Current()) return false;
             using var vocabularyWork = OperationTiming.Start("local-catalogue-vocabulary-preparation");
-            var vocabulary = ReferenceEquals(definitions, localDefinitions) && before.Vocabulary is not null
+            var vocabulary = proof is not null && ReferenceEquals(definitions, localDefinitions) && before.Vocabulary is not null
                 ? before.Vocabulary : PrepareLocalVocabulary(definitions, before.Vocabulary);
             work.Report(vocabularyWork, ReferenceEquals(vocabulary, before.Vocabulary));
             vocabularyWork.End();
@@ -155,13 +193,13 @@ public sealed partial class ConfirmedCatalogue
                 using (work.MeasureYield()) await browser.YieldAsync(lifetime.Token);
             }
             work.Report(handoff); handoff.End(context == PreparationContext.Startup ? TimingOutcome.Skipped : TimingOutcome.Complete);
-            if (!Current() || !browser.CanAdoptLocal) { DeferRefresh(false); return; }
+            if (!Current() || !browser.CanAdoptLocal) return false;
             using var searchWork = OperationTiming.Start("local-catalogue-search-preparation");
             var search = before.Search is not null && ReferenceEquals(facts.Rooms, before.Rooms) ? before.Search
                 : await SidebarSearchIndex.PrepareAsync(facts.Rooms, before.Rooms, before.Search, facts.ChangedRooms, YieldCurrent);
             work.Report(searchWork, ReferenceEquals(search, before.Search));
             searchWork.End();
-            if (!Current() || !browser.CanAdoptLocal) { DeferRefresh(false); return; }
+            if (!Current() || !browser.CanAdoptLocal) return false;
             using var managerWork = OperationTiming.Start("local-catalogue-manager-preparation");
             var manager = ReferenceEquals(vocabulary, before.Vocabulary) ? before.Manager : PrepareManager(vocabulary);
             work.Report(managerWork, ReferenceEquals(manager, before.Manager)); managerWork.End();
@@ -170,43 +208,98 @@ public sealed partial class ConfirmedCatalogue
                  sidebar, presentation, search, true) { Reads = ReadObservations.Complete(), Identities = identities, Diagnostics = diagnostics, ChangedRooms = facts.ChangedRooms };
             // Local DB coverage, not either retired global timestamp scope. No
             // generated freshness marker certifies an independently retained result.
-            using var install = OperationTiming.Start("local-catalogue-candidate-install");
-            var priorStateId = appliedLocalStateId;
-            var priorEvidence = appliedImageEvidence;
-            var priorDefinitions = localDefinitions;
-            try
+            return await FinishAsync(candidate, read.State!.StateId, evidence, definitions);
+
+            async Task<bool> FinishAsync(Candidate basis, string stateId,
+                ImmutableDictionary<Guid, bool> basisEvidence, RequirementCatalogueManagerView? source)
             {
-                appliedLocalStateId = read.State!.StateId;
-                appliedImageEvidence = evidence;
-                localDefinitions = definitions;
-                Install(candidate);
+                // A moved image input doesn't invalidate any SQL-derived facts.
+                // Always restage from the private basis, never from a partial pass.
+                while (Current() && CanAdoptLocal && ReferenceEquals(proof, localInstallProof))
+                {
+                    if (browser.Current?.StateId != stateId) return false;
+                    var latest = browser.Images;
+                    var value = basis;
+                    if (!ReferenceEquals(basisEvidence, latest))
+                    {
+                        bool CurrentInput() => Current() && CanAdoptLocal && ReferenceEquals(proof, localInstallProof)
+                            && browser.Current?.StateId == stateId && ReferenceEquals(latest, browser.Images);
+                        async Task CheckImages()
+                        {
+                            if (!CurrentInput()) throw new LocalReadInvalidatedException();
+                            await YieldCurrent();
+                            if (!CurrentInput()) throw new LocalReadInvalidatedException();
+                        }
+                        try { value = await PrepareImageEvidenceAsync(basis, latest, CheckImages); }
+                        catch (LocalReadInvalidatedException) when (!CurrentInput()) { continue; }
+                        if (!CurrentInput()) continue;
+                    }
+                    using var install = OperationTiming.Start("local-catalogue-candidate-install");
+                    InstallLocal(value, stateId, latest, source);
+                    prepared = true;
+                    install.End(TimingOutcome.Incorporated);
+                    load.End(TimingOutcome.Incorporated);
+                    return true;
+                }
+                return false;
             }
-            catch
-            {
-                // Preserve callbacks' existing in-install witness, but a failed
-                // install cannot certify reuse on the next explicit read attempt.
-                appliedLocalStateId = priorStateId;
-                appliedImageEvidence = priorEvidence;
-                localDefinitions = priorDefinitions;
-                throw;
-            }
-            prepared = true;
-            install.End(TimingOutcome.Incorporated);
-            load.End(TimingOutcome.Incorporated);
         }
-        catch when (!Current()) { if (!disposed) DeferRefresh(false); }
+        catch when (!Current()) { return false; }
         finally
         {
             admission.Release();
             // Settlement is not a fact change. Forward only coherent successful
             // local preparation, including reuse, after releasing admission.
-            if (prepared && localSettlementPending && !disposed && !mutation && browser.CanAdoptLocal)
+            if (prepared && localSettlementPending && HasCurrentLocal)
             {
                 localSettlementPending = false;
                 LocalSettled?.Invoke();
             }
         }
     }
+    private void InstallLocal(Candidate candidate, string stateId, ImmutableDictionary<Guid, bool> evidence,
+        RequirementCatalogueManagerView? definitions)
+    {
+        var previous = (appliedLocalStateId, appliedImageEvidence, localDefinitions);
+        try
+        {
+            (appliedLocalStateId, appliedImageEvidence, localDefinitions) = (stateId, evidence, definitions);
+            Install(candidate, localProof: new object());
+        }
+        catch
+        {
+            (appliedLocalStateId, appliedImageEvidence, localDefinitions) = previous;
+            localInstallProof = null;
+            throw;
+        }
+    }
+
+    private static async Task<Candidate> PrepareImageEvidenceAsync(Candidate prior,
+        ImmutableDictionary<Guid, bool> evidence, Func<Task> checkpoint)
+    {
+        var rooms = prior.Rooms;
+        var images = prior.Images;
+        var changed = ImmutableHashSet.CreateBuilder<Guid>();
+        var inspected = 0;
+        foreach (var (id, room) in prior.Rooms)
+        {
+            bool? exists = evidence.TryGetValue(id, out var known) ? known : null;
+            if (room.Header.Metadata.ImageExists != exists)
+            {
+                rooms = rooms.SetItem(id, room with { Header = room.Header with { Metadata = new(exists) } });
+                images = images.SetItem(id, ImageStateFor(room, exists));
+                changed.Add(id);
+            }
+            if (++inspected % 128 == 0) await checkpoint();
+        }
+        var (sidebar, presentation) = ReferenceEquals(images, prior.Images) ? (prior.Sidebar, prior.Presentation)
+            : await PrepareSidebarAsync(prior, rooms, prior.Groups, prior.Order, prior.Statuses, images, checkpoint);
+        // Retire original-request read witnesses just as the complete catalogue
+        // adoption did. Do not let older retained results regress new observations.
+        return prior with { Rooms = rooms, Images = images, ChangedRooms = prior.ChangedRooms.Union(changed), Reads = ReadObservations.Complete(),
+            Sidebar = sidebar, Presentation = presentation };
+    }
+
     private static ConfirmedVocabulary PrepareLocalVocabulary(RequirementCatalogueManagerView source, ConfirmedVocabulary? prior)
     {
         IEnumerable<(VocabularyDefinition Value, IReadOnlyList<string> Aliases)>[] kinds = [

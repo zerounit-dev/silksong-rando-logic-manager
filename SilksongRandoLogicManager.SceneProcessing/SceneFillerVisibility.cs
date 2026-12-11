@@ -21,13 +21,15 @@ public static class SceneFillerVisibility
 
     public static void Apply(SceneDumpReview review)
     {
-        foreach (var root in review.RootObjects) Apply(root);
+        var positions = review.Spawners.Select(c => c.SourceObjectId).ToHashSet();
+        foreach (var root in review.RootObjects) Apply(root, positions);
     }
-    private static void Apply(SceneDumpObject node)
+    private static void Apply(SceneDumpObject node, IReadOnlySet<Guid> positions)
     {
-        foreach (var child in node.Children) Apply(child);
+        foreach (var child in node.Children) Apply(child, positions);
         node.HasKeptDescendant = node.Children.Any(child => !child.IsFiller || child.HasKeptDescendant);
-        node.IsFiller = !SceneDumpIdentity.IsImportable(node.Classification) && node.HasReliableFillerEvidence &&
+        node.IsFiller = !positions.Contains(node.Id) && !node.HasWorkbenchEvidence &&
+            !SceneDumpIdentity.IsImportable(node.Classification) && node.HasReliableFillerEvidence &&
             node.Components.All(component => component.HasReliableFillerEvidence) &&
             (PresentationOnly(node) || CosmeticGrass(node) || CosmeticWind(node) ||
              (node.Children.Count > 0 && !node.HasKeptDescendant && node.Components.All(component => component.Type == "UnityEngine.Transform")));

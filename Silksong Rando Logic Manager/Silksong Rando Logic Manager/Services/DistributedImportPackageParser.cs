@@ -210,7 +210,31 @@ public sealed class DistributedImportPackageParser
     private static DistributedSubroom ReadSubroom(JsonElement v, string p, IdentityRegistry ids, Guid owner) { var r=new ObjectReader(v,p,RequireObject); var id=r.Guid("id"); ids.AddChild(id,"subroom",p,owner); return new(id,r.String("referenceId"),r.String("friendlyName"),r.NullableString("notes"),r.NullableNumber("sceneUnitX"),r.NullableNumber("sceneUnitY"),r.NullableNumber("sceneUnitWidth"),r.NullableNumber("sceneUnitHeight"),r.Bool("enableAnnotation"),r.Int("sortOrder"),r.Bool("isArchived"),r.NullableUtc("archivedUtc"),r.Utc("createdUtc"),r.Utc("updatedUtc")); }
     private static DistributedTransition ReadTransition(JsonElement v, string p, IdentityRegistry ids, Guid owner, int version) { var r=new ObjectReader(v,p,RequireObject); var id=r.Guid("id"); ids.AddChild(id,"transition",p,owner); return new(id,r.String("alias"),r.String("friendlyName"),r.NullableString("inGameId"),r.NullableNumber("inGamePositionX"),r.NullableNumber("inGamePositionY"),r.NullableNumber("inGamePositionZ"),r.NullableNumber("localPositionX"),r.NullableNumber("localPositionY"),r.NullableNumber("localPositionZ"),r.NullableNumber("annotationSceneUnitX"),r.NullableNumber("annotationSceneUnitY"),r.Bool("enableAnnotation"),r.NullableString("sourceSubroomReferenceText"),r.NullableString("destinationRoomReferenceText"),r.NullableString("destinationTransitionAliasText"),r.String("requirements"),r.String("notes"),r.Int("sortOrder"),r.Bool("isTodo"),r.NullableBool("isVerified"),r.Bool("isArchived"),r.NullableUtc("archivedUtc"),r.Utc("createdUtc"),r.Utc("updatedUtc"),version >= 5 && r.Bool("isUnsafeArrival")); }
     private static DistributedConnection ReadConnection(JsonElement v, string p, IdentityRegistry ids, Guid owner) { var r=new ObjectReader(v,p,RequireObject); var id=r.Guid("id"); ids.AddChild(id,"connection",p,owner); return new(id,r.String("alias"),r.String("friendlyName"),r.String("sourceSubroomReferenceText"),r.String("destinationSubroomReferenceText"),r.String("requirements"),r.String("notes"),r.Bool("enableAnnotation"),r.NullableNumber("sceneUnitX"),r.NullableNumber("sceneUnitY"),r.Int("sortOrder"),r.Bool("isTodo"),r.NullableBool("isVerified"),r.Bool("isArchived"),r.NullableUtc("archivedUtc"),r.Utc("createdUtc"),r.Utc("updatedUtc")); }
-    private static DistributedCheck ReadCheck(JsonElement v, string p, IdentityRegistry ids, Guid owner, int version) { var r=new ObjectReader(v,p,RequireObject); var id=r.Guid("id"); ids.AddChild(id,"check",p,owner); string? locationType;if(version==2){_=r.Bool("isIncludedInApworld");locationType=null;}else{locationType=r.NullableString("locationType");if(locationType is not null&&!CheckLocationTypeCatalogue.IsRecognized(locationType))throw new PackageFormatException($"{p}.locationType is not a recognized location type.");}return new(id,r.String("friendlyName"),r.NullableString("inGameId"),r.NullableNumber("inGamePositionX"),r.NullableNumber("inGamePositionY"),r.NullableNumber("inGamePositionZ"),r.NullableNumber("localPositionX"),r.NullableNumber("localPositionY"),r.NullableNumber("localPositionZ"),r.NullableNumber("annotationSceneUnitX"),r.NullableNumber("annotationSceneUnitY"),r.NullableString("subroomReferenceText"),r.String("requirements"),r.String("notes"),locationType,r.Bool("enableAnnotation"),r.Int("sortOrder"),r.Bool("isTodo"),r.NullableBool("isVerified"),r.Bool("isArchived"),r.NullableUtc("archivedUtc"),r.Utc("createdUtc"),r.Utc("updatedUtc")); }
+    private static DistributedCheck ReadCheck(JsonElement v, string p, IdentityRegistry ids, Guid owner, int version)
+    {
+        var r = new ObjectReader(v, p, RequireObject);
+        var id = r.Guid("id");
+        ids.AddChild(id, "check", p, owner);
+        string? locationType;
+        if (version == 2)
+        {
+            _ = r.Bool("isIncludedInApworld");
+            locationType = null;
+        }
+        else
+        {
+            locationType = r.NullableString("locationType");
+            if (locationType == "spawn") locationType = CheckLocationTypeCatalogue.Start;
+            if (locationType is not null && !CheckLocationTypeCatalogue.IsRecognized(locationType))
+                throw new PackageFormatException($"{p}.locationType is not a recognized location type.");
+        }
+        return new(id, r.String("friendlyName"), r.NullableString("inGameId"), r.NullableNumber("inGamePositionX"),
+            r.NullableNumber("inGamePositionY"), r.NullableNumber("inGamePositionZ"), r.NullableNumber("localPositionX"),
+            r.NullableNumber("localPositionY"), r.NullableNumber("localPositionZ"), r.NullableNumber("annotationSceneUnitX"),
+            r.NullableNumber("annotationSceneUnitY"), r.NullableString("subroomReferenceText"), r.String("requirements"),
+            r.String("notes"), locationType, r.Bool("enableAnnotation"), r.Int("sortOrder"), r.Bool("isTodo"),
+            r.NullableBool("isVerified"), r.Bool("isArchived"), r.NullableUtc("archivedUtc"), r.Utc("createdUtc"), r.Utc("updatedUtc"));
+    }
 
     private static void RejectDuplicateProperties(JsonElement value, string path, HashSet<string> names)
     {

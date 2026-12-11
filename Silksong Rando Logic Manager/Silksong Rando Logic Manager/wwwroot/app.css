@@ -582,6 +582,8 @@ html:has(#app .v3-shell), body:has(#app .v3-shell) { min-width: 0; height: auto;
 .scene-preview-exit { fill: #198754; }
 .scene-preview-check { fill: #0dcaf0; }
 .scene-preview-enemy { fill: #842029; }
+.scene-preview-spawner { fill: none; stroke: #e2a64e; pointer-events: none; }
+.scene-candidate-spawner { margin-inline-start: .25rem; }
 .scene-preview-other { fill: #d0cfc8; }
 .scene-preview-hover { fill: #dc3545; pointer-events: none; }
 .scene-preview-resize-edge { position: absolute; bottom: -3px; left: 0; right: 0; height: 7px; cursor: ns-resize; touch-action: none; }

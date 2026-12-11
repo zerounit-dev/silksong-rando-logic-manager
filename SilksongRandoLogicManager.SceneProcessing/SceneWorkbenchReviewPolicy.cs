@@ -3,44 +3,14 @@ namespace Silksong_Rando_Logic_Manager.Services;
 // Modal review defaults only. Shared classification and operational import never call this policy.
 public static class SceneWorkbenchReviewPolicy
 {
-    public static void ApplyAdmission(SceneDumpReview review)
-    {
-        foreach (var node in Flatten(review.RootObjects))
-        {
-            if (node.Classification != SceneDumpClassification.Other) continue;
-            if (node.Components.Any(component => component.IsArchipelagoLocationPickup))
-            {
-                node.Classification = SceneDumpClassification.Check;
-                node.CandidateReasons.Add("Modal Check review default: verified direct CollectableItemPickup AP location-item type (existing persistent ID or own object name retained)");
-                continue;
-            }
-            if (node.Components.Any(component => component.Type == "Remasker"))
-            {
-                node.CandidateReasons.Add("Modal Check review default excluded: directly owned Remasker without verified AP location pickup; manual Check remains available");
-                continue;
-            }
-            var signals = node.Components.Where(component =>
-                component.Type is "BellBench" or "RestBench" or "Lever_tk2d" or "Lever" or
-                    "PersistentPressurePlate" or "Gate" or "RosaryCacheString" or "GeoControl" or "BreakableHolder" ||
-                component.Type.StartsWith("Persistent", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(component.ItemDataId))
-                .Select(component => component.Type).Distinct(StringComparer.Ordinal).ToArray();
-            // Retained keys belong to components on this object, never to relatives/references.
-            var persistentBreakable = node.Components.Any(component => component.Type == "Breakable") &&
-                node.Components.Any(component => !string.IsNullOrWhiteSpace(component.ItemDataId));
-            if (signals.Length == 0 && !persistentBreakable) continue;
-            node.Classification = SceneDumpClassification.Check;
-            foreach (var signal in signals) node.CandidateReasons.Add($"Modal Check review default: {signal}");
-            if (persistentBreakable) node.CandidateReasons.Add("Modal Check review default: Breakable with directly owned retained persistent key");
-        }
-    }
-
     public static SceneWorkbenchEnemyEvidence CompareEnemyEvidence(SceneDumpObject node, string requirements, string notes)
     {
         var incomingRequirement = SceneEnemySpawnNotesResolver.EnemyRequirements(node);
         var incomingNotes = SceneEnemySpawnNotesResolver.EnemyNotes(node);
+        var incomingWorld = ScenePlacementWorldResolver.AutoRequirementWorld(incomingRequirement);
         var requirementRecorded = EqualField(requirements, incomingRequirement) ||
-            (incomingRequirement is "Normal World Spawn" or "Black Thread World Spawn") &&
-                requirements.Split('\n').Any(line => line.Trim() == incomingRequirement);
+            incomingWorld != ScenePlacementWorldAvailability.Unknown &&
+                requirements.Split('\n').Any(line => ScenePlacementWorldResolver.AutoRequirementWorld(line.Trim()) == incomingWorld);
         var facts = node.SpawnConditions.Select(test => $"{test.Field}={(test.Value ? "true" : "false")}").ToArray();
         var notesRecorded = EqualField(notes, incomingNotes);
         IReadOnlyList<SceneWorkbenchEvidencePiece> pieces;
@@ -57,15 +27,45 @@ public static class SceneWorkbenchReviewPolicy
             pieces = facts.Select(fact => Piece(fact, notesRecorded || recorded.Contains(fact), false)).ToArray();
         }
         var status = new List<string>();
+        status.AddRange(node.WorkbenchCheckEvidence);
+        if (node.ObservedDisablement != SceneEnemyDisablement.None)
+        {
+            var disabled = node.ObservedDisablement;
+            status.Add(disabled switch
+            {
+                SceneEnemyDisablement.SelfAndAncestor => "Enemy and its parent were disabled.",
+                SceneEnemyDisablement.Self => "Enemy was disabled.",
+                _ => "Enemy parent was disabled."
+            });
+            if (disabled != SceneEnemyDisablement.Ancestor && !node.HasDirectActivation)
+                status.Add(node.HasUnverifiedInverseActivation
+                    ? "A condition restricts the enemy; activation was not verified."
+                    : "No activation rule found for the enemy.");
+            if (disabled != SceneEnemyDisablement.Self)
+            {
+                foreach (var test in node.DisabledAncestorWorldActivation)
+                    status.Add($"Parent activation condition: {test.Field}={(test.Value ? "true" : "false")}.");
+                if (node.PlacementAvailable)
+                    foreach (var source in node.AncestorBreakActivationSources)
+                        status.Add($"Breaking {source} enables an enemy parent.");
+                if (node.HasUnverifiedAncestorInverseActivation)
+                    status.Add("A condition restricts an enemy parent; activation was not verified.");
+            }
+            if (node.PlacementAvailable)
+                foreach (var source in node.BreakActivationSources)
+                    status.Add($"Breaking {source} enables the enemy.");
+        }
+        var fsmSection = SceneEnemySpawnNotesResolver.FsmNotes(node);
         if (node.HasGoverningConditions) status.Add("Conditions found.");
-        if (node.FsmBooleanNames.Count > 0) status.Add("FSM Boolean flags were read; their names alone do not prove which conditions control this enemy.");
+        if (fsmSection.Length > 0) status.Add("FSM Boolean flags were read; their names alone do not prove which conditions control this enemy.");
         if (node.HasPersistenceContext) status.Add("Saved-state flags were found; their captured values do not prove this placement is invalid or which conditions control it.");
         if (node.HasIncompleteConditionEvidence) status.Add("Some conditions could not be read.");
         if (node.HasIncompletePersistenceEvidence) status.Add("Some saved-state flag contents could not be read.");
         if (!node.HasGoverningConditions && !node.HasIncompleteConditionEvidence && node.FsmBooleanNames.Count == 0 &&
-            !node.HasPersistenceContext && !node.HasIncompletePersistenceEvidence) status.Add("No conditions were found in the available evidence.");
+            !node.HasPersistenceContext && !node.HasIncompletePersistenceEvidence && !node.HasDirectActivation &&
+            node.DisabledAncestorWorldActivation.Count == 0 && node.AncestorBreakActivationSources.Count == 0)
+            status.Add("No conditions were found in the available evidence.");
         status.Add("Missing or undisplayed evidence does not mean there are no conditions.");
-        var fsmSection = SceneEnemySpawnNotesResolver.FsmNotes(node);
         var fsmRecorded = notesRecorded || fsmSection.Length > 0 && notes.Split('\n').Any(line => line.Trim() == fsmSection.Trim());
         var fsmPiece = new SceneWorkbenchEvidencePiece(fsmSection, fsmRecorded,
             fsmRecorded ? "The complete generated FSM Boolean flags section was found as exact text in your Notes."
@@ -110,8 +110,6 @@ public static class SceneWorkbenchReviewPolicy
     }
 
     private static bool Delimiter(char value) => value is '\n' or '\r' or ';' or ',';
-    private static IEnumerable<SceneDumpObject> Flatten(IEnumerable<SceneDumpObject> nodes) =>
-        nodes.SelectMany(node => new[] { node }.Concat(Flatten(node.Children)));
 }
 
 public sealed record SceneWorkbenchEvidencePiece(string Text, bool AlreadyRecorded, string Explanation);

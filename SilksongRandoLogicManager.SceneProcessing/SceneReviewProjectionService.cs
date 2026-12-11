@@ -32,7 +32,8 @@ public sealed class SceneReviewProjectionService
     public SceneReviewImportDraft CreateDraft(SceneDumpObject node, SceneImportPreview preview, Guid? targetRoomId,
         IReadOnlyDictionary<string, int> checkIdentityCounts)
     {
-        var targetMatches = SceneImportMatching.MatchObject(node, preview.Transitions, preview.Checks).Matches
+        var targetMatches = SceneImportMatching.MatchObject(node, preview.Transitions,
+                preview.Checks.Where(record => SceneImportMatching.IsOrdinaryCheckTarget(record.LocationType))).Matches
             .Where(match => match.RoomId == targetRoomId && match.Classification ==
                 (node.Classification == SceneDumpClassification.Exit ? SceneDumpClassification.Exit : SceneDumpClassification.Check))
             .ToArray();
@@ -46,29 +47,24 @@ public sealed class SceneReviewProjectionService
 
     public IReadOnlyList<SceneImportSelectableRecord> SelectableRecords(SceneImportPreview preview, SceneDumpClassification classification, Guid? targetRoomId) =>
         (classification == SceneDumpClassification.Exit ? preview.Transitions : preview.Checks)
-            .Where(record => record.RoomId == targetRoomId)
+            .Where(record => record.RoomId == targetRoomId &&
+                (classification == SceneDumpClassification.Exit || SceneImportMatching.IsOrdinaryCheckTarget(record.LocationType)))
             .ToArray();
 
-    public IReadOnlyList<SceneImportSelectableRecord> WorkbenchRecords(SceneImportPreview preview, SceneDumpClassification classification, Guid? roomId) =>
-        SelectableRecords(preview, classification, roomId).Where(record => classification == SceneDumpClassification.Exit ||
-            record.IsEnemy == (classification == SceneDumpClassification.Enemy)).ToArray();
-
-    public IReadOnlyDictionary<Guid, SceneReviewImportDraft> WorkbenchDrafts(IEnumerable<SceneDumpObject> source,
-        SceneImportPreview preview, Guid? roomId, IReadOnlyDictionary<Guid, SceneReviewImportDraft>? deliberateChoices = null)
+    public IReadOnlyDictionary<Guid, SceneReviewImportDraft> WorkbenchDrafts(IReadOnlyList<SceneDumpObject> importableNodes,
+        SceneImportPreview preview, SceneWorkbenchTargets targets, IReadOnlyDictionary<Guid, SceneReviewImportDraft> deliberateChoices)
     {
-        var nodes = source.Where(node => SceneDumpIdentity.IsImportable(node.Classification)).ToArray();
-        var counts = CountCheckIdentities(nodes);
+        var counts = CountCheckIdentities(importableNodes);
         var result = new Dictionary<Guid, SceneReviewImportDraft>();
-        var exactByObject = nodes.ToDictionary(node => node.Id, node => WorkbenchRecords(preview, node.Classification, roomId)
-            .Where(record => SameId(record.InGameId, SceneDumpIdentity.GameId(node))).ToArray());
+        var exactByObject = importableNodes.ToDictionary(node => node.Id,
+            node => targets.For(node.Classification).Exact(SceneDumpIdentity.GameId(node)));
         var reserved = new HashSet<Guid>();
         var automatic = new List<SceneDumpObject>();
-        foreach (var node in nodes)
+        foreach (var node in importableNodes)
         {
-            var records = WorkbenchRecords(preview, node.Classification, roomId);
-            if (deliberateChoices?.TryGetValue(node.Id, out var deliberate) == true && deliberate.HasDeliberateRecordSelection &&
+            if (deliberateChoices.TryGetValue(node.Id, out var deliberate) && deliberate.HasDeliberateRecordSelection &&
                 (deliberate.Mode == SceneImportMode.Create && deliberate.ExistingRecordId is null ||
-                 deliberate.Mode == SceneImportMode.Update && records.Any(record => record.Id == deliberate.ExistingRecordId)))
+                 deliberate.Mode == SceneImportMode.Update && targets.For(node.Classification).Find(deliberate.ExistingRecordId) is not null))
             {
                 result[node.Id] = deliberate;
                 if (deliberate.ExistingRecordId is { } manualTarget) reserved.Add(manualTarget);
@@ -81,50 +77,53 @@ public sealed class SceneReviewProjectionService
             .GroupBy(claim => claim.Target).ToDictionary(group => group.Key, group => group.Count());
         foreach (var node in automatic)
         {
-            var records = WorkbenchRecords(preview, node.Classification, roomId);
+            var choices = targets.For(node.Classification);
             var exact = exactByObject[node.Id];
             var uniqueIncoming = node.Classification == SceneDumpClassification.Exit ||
                 counts.GetValueOrDefault(SceneDumpIdentity.GameId(node)?.Trim() ?? string.Empty) == 1;
-            Guid? target = exact.Length == 1 && uniqueIncoming && (node.Classification != SceneDumpClassification.Enemy ||
+            Guid? target = exact.Count == 1 && uniqueIncoming && (node.Classification != SceneDumpClassification.Enemy ||
                 !reserved.Contains(exact[0].Id) && exactClaims[exact[0].Id] == 1) ? exact[0].Id : null;
             var reason = target is not null ? "Unique exact game ID" : string.Empty;
             var unresolved = node.Classification == SceneDumpClassification.Check && target is null;
             if (unresolved)
-                reason = exact.Length > 0 || !uniqueIncoming
+                reason = exact.Count > 0 || !uniqueIncoming
                     ? "Unresolved — ambiguous or competing exact identity claims"
                     : "Unresolved — no unique eligible exact game ID match; choose an existing target or Create new";
             if (node.Classification == SceneDumpClassification.Enemy && target is null)
             {
-                var suggestions = records.Where(record => SameSpecies(node, record, preview) || EqualXY(node, record) || exact.Contains(record)).ToArray();
-                if (exact.Length > 0 || counts.GetValueOrDefault(SceneDumpIdentity.GameId(node)?.Trim() ?? string.Empty) > 1)
+                if (exact.Count > 0 || counts.GetValueOrDefault(SceneDumpIdentity.GameId(node)?.Trim() ?? string.Empty) > 1)
                 {
                     unresolved = true;
                     reason = "Unresolved — ambiguous or competing exact identity claims";
                 }
-                else if (suggestions.Length > 0)
+                else
                 {
-                    unresolved = true;
-                    reason = "Unresolved — " + string.Join("; ", suggestions.Select(record => $"{record.FriendlyName}: " +
-                        (exact.Contains(record) ? "game ID" : SameSpecies(node, record, preview) ? "species/name" : "world XY") +
-                        (WorldConflict(node, record) ? ", known world conflict" : string.Empty)));
+                    var suggestions = choices.Records.Where(record => SameSpecies(node, record, preview) || EqualXY(node, record)).ToArray();
+                    if (suggestions.Length > 0)
+                    {
+                        unresolved = true;
+                        reason = "Unresolved — " + string.Join("; ", suggestions.Select(record => $"{record.FriendlyName}: " +
+                            (SameSpecies(node, record, preview) ? "species/name" : "world XY") +
+                            (WorldConflict(node, record) ? ", known world conflict" : string.Empty)));
+                    }
                 }
             }
-            var current = records.SingleOrDefault(record => record.Id == target);
+            var current = choices.Find(target);
             result[node.Id] = new(node.Id, target is null ? SceneImportMode.Create : SceneImportMode.Update, target, current?.FriendlyName ?? node.Name)
             { Unresolved = unresolved, MatchReason = reason, Requirements = current?.Requirements ?? SceneEnemySpawnNotesResolver.EnemyRequirements(node),
                 Notes = current?.Notes ?? SceneEnemySpawnNotesResolver.EnemyNotes(node) };
         }
-        foreach (var claim in automatic.Where(node => node.Classification != SceneDumpClassification.Enemy)
-            .Select(node => result[node.Id]).Where(draft => draft.ExistingRecordId is not null)
-            .GroupBy(draft => draft.ExistingRecordId).Where(group => group.Count() > 1))
-            foreach (var draft in claim) result[draft.ObjectId] = draft with
+        foreach (var claim in automatic.Where(node => node.Classification != SceneDumpClassification.Enemy && result[node.Id].ExistingRecordId is not null)
+            .GroupBy(node => result[node.Id].ExistingRecordId).Where(group => group.Count() > 1))
+            foreach (var node in claim) result[node.Id] = result[node.Id] with
             { Mode = SceneImportMode.Create, ExistingRecordId = null, Unresolved = true, MatchReason = "Unresolved — competing automatic claims",
-                Requirements = SceneEnemySpawnNotesResolver.EnemyRequirements(nodes.Single(node => node.Id == draft.ObjectId)),
-                Notes = SceneEnemySpawnNotesResolver.EnemyNotes(nodes.Single(node => node.Id == draft.ObjectId)) };
+                 Requirements = SceneEnemySpawnNotesResolver.EnemyRequirements(node),
+                 Notes = SceneEnemySpawnNotesResolver.EnemyNotes(node) };
         reserved.UnionWith(exactClaims.Keys);
         var remaining = automatic.Where(node => node.Classification == SceneDumpClassification.Enemy &&
-            exactByObject[node.Id].Length == 0).ToArray();
-        var edges = remaining.ToDictionary(node => node.Id, node => WorkbenchRecords(preview, node.Classification, roomId)
+            exactByObject[node.Id].Count == 0).ToArray();
+        var enemyRecords = targets.For(SceneDumpClassification.Enemy).Records;
+        var edges = remaining.ToDictionary(node => node.Id, node => enemyRecords
             .Where(record => !reserved.Contains(record.Id) && SameSpecies(node, record, preview) && EqualXY(node, record) && !WorldConflict(node, record)).ToArray());
         // Inspect the entire residual graph, never shrink it by Apply, visibility, or earlier composite allocations.
         var handled = new HashSet<Guid>();
@@ -176,7 +175,6 @@ public sealed class SceneReviewProjectionService
         return basis.Length == 0 ? null : (basis, number);
     }
 
-    private static bool SameId(string? a, string? b) => !string.IsNullOrWhiteSpace(a) && !string.IsNullOrWhiteSpace(b) && string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
     private static bool EqualXY(SceneDumpObject node, SceneImportSelectableRecord record) =>
         node.WorldPosition is { X: { } x, Y: { } y } && record.X is { } a && record.Y is { } b &&
         double.IsFinite(x) && double.IsFinite(y) && double.IsFinite(a) && double.IsFinite(b) && x == a && y == b;
@@ -206,8 +204,12 @@ public sealed class SceneReviewProjectionService
         return basis.Length > 0 ? basis : trimmed;
     }
     private static bool WorldConflict(SceneDumpObject node, SceneImportSelectableRecord record) =>
-        node.PlacementWorld == ScenePlacementWorldAvailability.BlackThreadOnly && record.Requirements.Trim() == "Normal World Spawn" ||
-        node.PlacementWorld == ScenePlacementWorldAvailability.NormalOnly && record.Requirements.Trim() == "Black Thread World Spawn";
+        ScenePlacementWorldResolver.AutoRequirementWorld(record.Requirements.Trim()) switch
+        {
+            ScenePlacementWorldAvailability.NormalOnly => node.PlacementWorld == ScenePlacementWorldAvailability.BlackThreadOnly,
+            ScenePlacementWorldAvailability.BlackThreadOnly => node.PlacementWorld == ScenePlacementWorldAvailability.NormalOnly,
+            _ => false
+        };
 
     public SceneReviewSpatialProjection ProjectWorkbench(IReadOnlyList<SceneReviewPoint> shownPoints, SceneReviewBounds? frame, bool fitVisibleDots)
     {
@@ -221,7 +223,7 @@ public sealed class SceneReviewProjectionService
     }
 
     public void AllocateNames(IEnumerable<SceneDumpObject> sourceOrder, SceneImportPreview preview, Guid? targetRoomId,
-        IDictionary<Guid, SceneReviewImportDraft> drafts)
+        IDictionary<Guid, SceneReviewImportDraft> drafts, IDictionary<Guid, SceneReviewSpawnerDraft>? spawners = null)
     {
         var nodes = sourceOrder.ToArray();
         var canonicalNames = preview.EnemyNames
@@ -235,6 +237,9 @@ public sealed class SceneReviewProjectionService
             .Where(record => record.RoomId == targetRoomId).Select(record => record.FriendlyName.Trim()), StringComparer.OrdinalIgnoreCase);
         foreach (var draft in drafts.Values.Where(draft => createIds.Contains(draft.ObjectId) && draft.AuthoredName is not null))
             reserved.Add(draft.AuthoredName!.Trim());
+        if (spawners is not null)
+            foreach (var draft in spawners.Values.Where(d => d.Disposition == SceneSpawnerDisposition.Create && d.AuthoredName is not null))
+                reserved.Add(draft.AuthoredName!.Trim());
         foreach (var node in nodes)
         {
             if (!drafts.TryGetValue(node.Id, out var draft) || draft.Mode != SceneImportMode.Create) continue;
@@ -244,11 +249,39 @@ public sealed class SceneReviewProjectionService
             if (enemy && node.JournalName is { } journal &&
                 canonicalNames.TryGetValue(RequirementCatalogueLanguage.NormalizeIdentification(journal), out var canonical))
                 basis = canonical;
-            var name = enemy ? $"{basis} 1" : basis;
-            for (var number = 2; !reserved.Add(name.Trim()); number++)
-                name = enemy ? $"{basis} {number.ToString(CultureInfo.InvariantCulture)}" : $"{basis} {number}";
-            drafts[node.Id] = draft with { FriendlyName = name };
+            drafts[node.Id] = draft with { FriendlyName = Reserve(basis, enemy) };
         }
+        if (spawners is not null)
+            foreach (var (id, draft) in spawners.ToArray())
+                if (draft.Disposition == SceneSpawnerDisposition.Create)
+                    spawners[id] = draft with { FriendlyName = draft.AuthoredName ?? Reserve(
+                        draft.Candidate.JournalName is { } journal ? $"{journal} Spawner" : "Spawner", true) };
+
+        string Reserve(string basis, bool numbered)
+        {
+            var name = numbered ? $"{basis} 1" : basis;
+            for (var number = 2; !reserved.Add(name.Trim()); number++)
+                name = numbered ? $"{basis} {number.ToString(CultureInfo.InvariantCulture)}" : $"{basis} {number}";
+            return name;
+        }
+    }
+
+    public static IReadOnlyList<SceneReviewSpawnerDraft> SpawnerDrafts(
+        IReadOnlyList<SceneSpawnerCandidate> candidates, SceneImportPreview preview, Guid? targetRoomId)
+    {
+        var claims = candidates.ToLookup(c => c.Identity, StringComparer.Ordinal);
+        var existing = preview.Checks.Where(c => c.RoomId == targetRoomId && c.LocationType == CheckLocationTypeCatalogue.Spawner)
+            .ToLookup(c => c.InGameId, StringComparer.Ordinal);
+        return candidates.Select(candidate =>
+        {
+            var matches = existing[candidate.Identity].Take(2).ToArray();
+            var disposition = claims[candidate.Identity].Count() > 1 || matches.Length > 1
+                ? SceneSpawnerDisposition.Ambiguous : matches.Length == 1
+                    ? SceneSpawnerDisposition.Present : SceneSpawnerDisposition.Create;
+            return new SceneReviewSpawnerDraft(candidate, disposition,
+                disposition == SceneSpawnerDisposition.Present ? matches[0].FriendlyName : "",
+                Apply: disposition == SceneSpawnerDisposition.Create);
+        }).ToArray();
     }
 
     private static SceneReviewBounds Bounds(IReadOnlyList<SceneReviewPoint> points)
@@ -270,7 +303,13 @@ public sealed class SceneReviewProjectionService
 }
 
 public sealed record SceneReviewSpatialProjection(IReadOnlyList<SceneReviewPoint> Points, SceneReviewPoint? HoveredPoint, SceneReviewBounds Bounds);
-public sealed record SceneReviewPoint(Guid Id, double X, double Y, SceneDumpClassification Classification);
+public sealed record SceneReviewPoint(Guid Id, double X, double Y, SceneDumpClassification Classification)
+{
+    public bool IsSpawner { get; init; }
+}
+public enum SceneSpawnerDisposition { Create, Present, Ambiguous }
+public sealed record SceneReviewSpawnerDraft(SceneSpawnerCandidate Candidate, SceneSpawnerDisposition Disposition,
+    string FriendlyName, bool Apply, string? AuthoredName = null);
 public sealed record SceneReviewBounds(double X, double Y, double Width, double Height);
 public sealed record SceneReviewImportDraft(Guid ObjectId, SceneImportMode Mode, Guid? ExistingRecordId, string FriendlyName, string? AuthoredName = null, bool HasDeliberateRecordSelection = false)
 {

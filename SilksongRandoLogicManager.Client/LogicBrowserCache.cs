@@ -56,7 +56,7 @@ public sealed class LogicBrowserCache(IJSRuntime js, HttpClient http, SessionAcc
 
     // Waiters own cancellation, never the producer. Completion is published before
     // notifications, whose common refresh may itself be joined by a Room reader.
-    internal async Task WaitForLocalReadinessAsync(CancellationToken token)
+    internal async Task<bool> WaitForLocalReadinessAsync(CancellationToken token, bool required = true)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
         while (true)
@@ -65,9 +65,12 @@ public sealed class LogicBrowserCache(IJSRuntime js, HttpClient http, SessionAcc
             ObjectDisposedException.ThrowIf(disposed, this);
             runtime.RequireActive();
             if (failedPublication)
+            {
+                if (!required) return false; // Already reported; only explicit recovery can authorize adoption.
                 throw new InvalidOperationException("The confirmed local publication failed. Use explicit Refresh to synchronize it.", publicationFailure);
+            }
             var pending = publicationSettlement;
-            if (pendingPublications == 0) return;
+            if (pendingPublications == 0) return true;
             await pending!.Task.WaitAsync(linked.Token);
         }
     }

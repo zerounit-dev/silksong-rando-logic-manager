@@ -3,7 +3,7 @@ namespace Silksong_Rando_Logic_Manager.Services;
 public sealed partial class SceneDumpParser
 {
     // Documentary input reads only. No expected-value, event or output semantics escape.
-    private bool ParseDocumentaryBooleanVariable()
+    private bool ParseDocumentaryBooleanVariable(List<bool?>? checkValues)
     {
         var value = new WorldDataEvidence();
         string? type = null;
@@ -23,8 +23,10 @@ public sealed partial class SceneDumpParser
                 default: WorldSkip(value); break;
             }
         });
-        return !value.Invalid && !value.HasExportError && type == "Bool" && useVariable is false && boolValue.HasValue &&
-            new[] { "type", "useVariable", "boolValue" }.All(fields.Contains);
+        var valid = !value.Invalid && !value.HasExportError && type == "Bool" && useVariable is false && boolValue.HasValue &&
+             new[] { "type", "useVariable", "boolValue" }.All(fields.Contains);
+        checkValues?.Add(valid && fields.Contains("$type") ? boolValue : null);
+        return valid;
     }
 
     private static void DecodeDocumentaryReads(List<string> reads, HashSet<string> fields, List<string?> actions,

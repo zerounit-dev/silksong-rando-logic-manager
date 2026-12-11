@@ -13,8 +13,13 @@ public sealed partial class SceneDumpParser
     public Task<SceneDumpReview> ParseAsync(Stream stream, CancellationToken cancellationToken = default) =>
         Task.Run(() => Parse(new AsyncReadStream(stream)), cancellationToken);
 
-    public SceneDumpReview Parse(Stream stream)
+    public SceneDumpReview Parse(Stream stream) => ParseCore(stream, false);
+
+    public SceneDumpReview ParseForWorkbench(Stream stream) => ParseCore(stream, true);
+
+    private SceneDumpReview ParseCore(Stream stream, bool readPlacement)
     {
+        priorSpawnerHierarchy = null;
         ArgumentNullException.ThrowIfNull(stream);
         if (stream.CanSeek && stream.Length - stream.Position > MaximumBytes)
         {
@@ -22,6 +27,12 @@ public sealed partial class SceneDumpParser
         }
 
         warnings.Clear();
+        placement = readPlacement ? new(ReferenceEqualityComparer.Instance) : null;
+        placementIdentities = readPlacement ? new() : null;
+        checkComponents = readPlacement ? new(ReferenceEqualityComparer.Instance) : null;
+        checkFsms = readPlacement ? new(ReferenceEqualityComparer.Instance) : null;
+        checkComponentClaims = readPlacement ? new(ReferenceEqualityComparer.Instance) : null;
+        checkOwnerClaims = readPlacement ? new(ReferenceEqualityComparer.Instance) : null;
 
         using var limited = new ByteLimitedStream(stream, MaximumBytes);
         using var text = new StreamReader(limited, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 8192, leaveOpen: true);
@@ -32,6 +43,7 @@ public sealed partial class SceneDumpParser
         string? dumpStage = null;
         SceneMapContextEvidence? mapContext = null;
         var roots = new List<SceneDumpObject>();
+        bool hasSceneName = false, hasRoots = false, hasCaptureArray = false, reliablePlacementRoot = true;
         while (!json.TryConsume('}'))
         {
             var property = json.ReadPropertyName();
@@ -39,17 +51,25 @@ public sealed partial class SceneDumpParser
             switch (property)
             {
                 case "name":
+                    reliablePlacementRoot &= !hasSceneName;
+                    hasSceneName = true;
                     sceneName = json.ReadNullableString() ?? string.Empty;
                     break;
                 case "dumpStage":
                     dumpStage = json.ReadNullableString();
                     break;
                 case "rootObjects":
-                    roots = ParseObjects("rootObjects", out _);
+                    reliablePlacementRoot &= !hasRoots;
+                    hasRoots = true;
+                    hasCaptureArray |= json.Peek() == '[';
+                    roots = ParseObjects("rootObjects", out var reliableRoots);
+                    reliablePlacementRoot &= reliableRoots;
                     break;
                 case "mapContext":
                     mapContext = ParseMapContext();
                     break;
+                case "sceneLoad" or "sceneReady" when readPlacement:
+                    throw new SceneDumpParseException("A combined capture cannot contain legacy snapshot fields at its top level.");
                 default:
                     json.SkipValue();
                     break;
@@ -59,6 +79,10 @@ public sealed partial class SceneDumpParser
         }
 
         json.EnsureEnd();
+        if (readPlacement && !hasCaptureArray)
+            throw new SceneDumpParseException("Expected a scene snapshot with a rootObjects array, not a map manifest or other JSON document.");
+        if (!reliablePlacementRoot || !hasRoots || !hasSceneName || string.IsNullOrWhiteSpace(sceneName) || IsMissingEvidence(sceneName))
+            placementIdentities = null;
         for (var index = 0; index < roots.Count; index++)
         {
             AssignContext(roots[index], null, 0, index.ToString(CultureInfo.InvariantCulture));
@@ -263,22 +287,39 @@ public sealed partial class SceneDumpParser
         ScenePosition? localPosition = null;
         var components = new List<SceneDumpComponent>();
         var children = new List<SceneDumpObject>();
-        bool componentsReliable = false, childrenReliable = false, exportError = false;
+        bool componentsReliable = false, childrenReliable = false, exportError = false, placementPoint = false;
+        bool placementObject = true, seenPlacementTransform = false;
+        bool sleepingFleaRescue = false;
+        var fleaActor = placement is null ? null : new FleaFields("activeSelf", "activeInHierarchy", "components");
         int? instanceId = null;
         var members = new HashSet<string>(StringComparer.Ordinal);
+        List<string>? checkNames = checkOwnerClaims is null ? null : [];
+        List<int?>? checkLocators = checkOwnerClaims is null ? null : [];
+        List<SceneDumpComponent>? checkOwners = checkOwnerClaims is null ? null : [];
+        bool checkUnknownComponents = false, validCheckOwner = true, uniqueComponentArray = true;
 
         while (!json.TryConsume('}'))
         {
             var property = json.ReadPropertyName();
             json.Expect(':');
-            if (!members.Add(property)) exportError = true;
+            fleaActor?.Observe(property);
+            if (!members.Add(property))
+            {
+                exportError = true;
+                if (property == "components") uniqueComponentArray = false;
+                if (property is "instanceId" or "name" or "components" or "children") placementObject = false;
+            }
             switch (property)
             {
                 case "instanceId":
                     instanceId = json.ReadNullableInt();
+                    checkLocators?.Add(instanceId);
+                    if (instanceId is int id and not 0 && placementIdentities is { } identities)
+                        identities.CaptureClaims[id] = identities.CaptureClaims.GetValueOrDefault(id) + 1;
                     break;
                 case "name":
                     name = json.ReadNullableString() ?? string.Empty;
+                    checkNames?.Add(name);
                     break;
                 case "tag":
                     tag = json.ReadNullableString();
@@ -293,16 +334,22 @@ public sealed partial class SceneDumpParser
                     activeInHierarchy = json.ReadNullableBoolean();
                     break;
                 case "transform":
-                    (worldPosition, localPosition) = ParseTransform($"{context}.transform");
+                    (worldPosition, localPosition) = ParseTransform($"{context}.transform", out var pointReliable);
+                    placementPoint = !seenPlacementTransform && pointReliable;
+                    seenPlacementTransform = true;
                     break;
                 case "components":
-                    components = ParseComponents($"{context}.components", out componentsReliable);
+                    components = ParseComponents($"{context}.components", out componentsReliable, out sleepingFleaRescue);
+                    checkOwners?.AddRange(components);
+                    checkUnknownComponents |= !componentsReliable;
                     break;
                 case "children":
                     children = ParseObjects($"{context}.children", out childrenReliable);
                     break;
                 case "error":
                     exportError = true;
+                    validCheckOwner = false;
+                    placementObject = false;
                     json.SkipValue();
                     break;
                 default:
@@ -323,15 +370,25 @@ public sealed partial class SceneDumpParser
             Warn(context, "Transform position data is missing.");
         }
 
-        return new SceneDumpObject(name, tag, layer, activeSelf, activeInHierarchy, worldPosition, localPosition, components, children)
+        var node = new SceneDumpObject(name, tag, layer, activeSelf, activeInHierarchy, worldPosition, localPosition, components, children)
         { HasReliableFillerEvidence = componentsReliable && childrenReliable && !exportError,
           CaptureInstanceId = instanceId, HasReliableWorldIdentity = !exportError && !string.IsNullOrWhiteSpace(name),
           HasReliableWorldComponents = componentsReliable && !exportError,
-          HasReliableActivity = !exportError };
+          HasReliableActivity = !exportError,
+          HasSleepingFleaRescue = componentsReliable && fleaActor is { Invalid: false } && activeSelf is true && activeInHierarchy is true &&
+              sleepingFleaRescue };
+        if (placementIdentities is { } capture)
+            capture.Objects.Add(node.Id, new(placementObject && componentsReliable && childrenReliable &&
+                instanceId is int and not 0 && !string.IsNullOrWhiteSpace(name) && !IsMissingEvidence(name), placementPoint));
+        if (checkOwnerClaims is not null)
+            checkOwnerClaims.Add(node, new(checkNames!, checkLocators!, checkOwners!,
+                checkUnknownComponents || !members.Contains("components"), uniqueComponentArray, validCheckOwner));
+        return node;
     }
 
-    private (ScenePosition? World, ScenePosition? Local) ParseTransform(string context)
+    private (ScenePosition? World, ScenePosition? Local) ParseTransform(string context, out bool placementPoint)
     {
+        placementPoint = false;
         if (!json.TryConsume('{'))
         {
             Warn(context, "Expected an object.");
@@ -341,31 +398,37 @@ public sealed partial class SceneDumpParser
 
         ScenePosition? world = null;
         ScenePosition? local = null;
+        bool seenWorld = false, badWorld = false;
         while (!json.TryConsume('}'))
         {
             var property = json.ReadPropertyName();
             json.Expect(':');
             if (property == "position")
             {
-                world = ParsePosition($"{context}.position");
+                badWorld |= seenWorld;
+                seenWorld = true;
+                world = ParsePosition($"{context}.position", out placementPoint);
             }
             else if (property == "localPosition")
             {
-                local = ParsePosition($"{context}.localPosition");
+                local = ParsePosition($"{context}.localPosition", out _);
             }
             else
             {
+                badWorld |= property == "error";
                 json.SkipValue();
             }
 
             json.TryConsume(',');
         }
 
+        placementPoint &= !badWorld;
         return (world, local);
     }
 
-    private ScenePosition? ParsePosition(string context)
+    private ScenePosition? ParsePosition(string context, out bool placementPoint)
     {
+        placementPoint = false;
         if (!json.TryConsume('{'))
         {
             Warn(context, "Expected an object.");
@@ -376,16 +439,17 @@ public sealed partial class SceneDumpParser
         double? x = null;
         double? y = null;
         double? z = null;
+        bool seenX = false, seenY = false, badXY = false;
         while (!json.TryConsume('}'))
         {
             var property = json.ReadPropertyName();
             json.Expect(':');
             switch (property)
             {
-                case "x": x = json.ReadNullableDouble(); break;
-                case "y": y = json.ReadNullableDouble(); break;
+                case "x": badXY |= seenX; seenX = true; x = json.ReadNullableDouble(); break;
+                case "y": badXY |= seenY; seenY = true; y = json.ReadNullableDouble(); break;
                 case "z": z = json.ReadNullableDouble(); break;
-                default: json.SkipValue(); break;
+                default: badXY |= property == "error"; json.SkipValue(); break;
             }
 
             json.TryConsume(',');
@@ -396,12 +460,14 @@ public sealed partial class SceneDumpParser
             Warn(context, "Coordinate values are missing.");
         }
 
+        placementPoint = !badXY && x is double px && y is double py && double.IsFinite(px) && double.IsFinite(py);
         return new ScenePosition(x, y, z);
     }
 
-    private List<SceneDumpComponent> ParseComponents(string context, out bool reliable)
+    private List<SceneDumpComponent> ParseComponents(string context, out bool reliable, out bool sleepingFleaRescue)
     {
         reliable = true;
+        sleepingFleaRescue = false;
         var components = new List<SceneDumpComponent>();
         if (!json.TryConsume('['))
         {
@@ -412,6 +478,7 @@ public sealed partial class SceneDumpParser
         }
 
         var index = 0;
+        var fleaClaims = new FleaClaimSet();
         while (!json.TryConsume(']'))
         {
             if (json.Peek() != '{')
@@ -422,34 +489,58 @@ public sealed partial class SceneDumpParser
             }
             else
             {
-                components.Add(ParseComponent($"{context}[{index}]"));
+                components.Add(ParseComponent($"{context}[{index}]", out var fleaClaim, out var provesFleaRescue));
+                fleaClaims.Observe(fleaClaim, provesFleaRescue);
             }
 
             index++;
             json.TryConsume(',');
         }
 
+        sleepingFleaRescue = fleaClaims.UniqueProof;
         return components;
     }
 
-    private SceneDumpComponent ParseComponent(string context)
+    private SceneDumpComponent ParseComponent(string context, out FleaClaim fleaClaim, out bool provesFleaRescue)
     {
         json.Expect('{');
         var type = string.Empty;
         var evidence = new SceneComponentEvidence();
         var members = new HashSet<string>(StringComparer.Ordinal);
+        var fleaComponent = placement is null ? null : new FleaFields("type", "data");
+        var fleaOuterType = new FleaIdentity();
+        List<FleaComponentData>? fleaData = fleaComponent is null ? null : [];
+        if (fleaComponent is not null) evidence.FleaData = new("$type", "fsm");
+        bool seenPlayMaker = false;
+        CheckFields? checkFields = null;
+        List<string?>? checkTypes = checkComponentClaims is null ? null : [];
+        evidence.CheckInnerTypes = checkComponentClaims is null ? null : [];
+        bool ambiguousCheckOwner = false;
         while (!json.TryConsume('}'))
         {
             var property = json.ReadPropertyName();
             json.Expect(':');
+            fleaComponent?.Observe(property);
+            ambiguousCheckOwner |= ((property is "type" or "data") && members.Contains(property)) || property == "error";
             if (!members.Add(property)) { evidence.Filler.Invalid = true; evidence.NotesRootInvalid = true; evidence.ConditionHeaderInvalid = true; evidence.PickupInvalid = true; }
             if (property == "type")
             {
                 type = json.ReadNullableString() ?? string.Empty;
+                checkTypes?.Add(type);
+                seenPlayMaker |= type == "PlayMakerFSM";
+                if (fleaComponent is not null) fleaOuterType.Observe(type, "PlayMakerFSM");
             }
             else if (property == "data")
             {
-                ScanComponentData(evidence, false, true, $"{context}.data");
+                var dataClaim = fleaData is null ? null : new FleaComponentData();
+                if (dataClaim is not null) fleaData!.Add(dataClaim);
+                evidence.CheckDataObject = json.Peek() == '{';
+                checkFields = checkComponents is not null && (type.Length == 0 || CheckComponentFields.ContainsKey(type))
+                    ? new("component", type.Length == 0 ? null : type) : null;
+                var fsmCount = evidence.CheckFsmDeclarations;
+                ScanComponentData(evidence, false, true, $"{context}.data", fleaDataClaim: dataClaim, check: checkFields);
+                if (checkFsms is not null && fsmCount == evidence.CheckFsmDeclarations)
+                    evidence.CheckFsmNameUnknown = true;
             }
             else
             {
@@ -466,7 +557,20 @@ public sealed partial class SceneDumpParser
         }
 
         evidence.Filler.Invalid |= evidence.World.HasExportError;
-        return new SceneDumpComponent(
+        fleaClaim = FleaClaim.Different;
+        if (fleaData is { Count: 0 } && fleaOuterType.Claim != FleaClaim.Different)
+            fleaClaim = FleaClaim.Possible;
+        if (fleaData is not null)
+            foreach (var data in fleaData)
+            {
+                var claim = data.Claim(fleaOuterType);
+                if (claim == FleaClaim.Matching) { fleaClaim = claim; break; }
+                if (claim == FleaClaim.Possible) fleaClaim = claim;
+            }
+        provesFleaRescue = fleaClaim == FleaClaim.Matching && type == "PlayMakerFSM" && fleaComponent is { Invalid: false } &&
+            evidence.FleaData is { Invalid: false } &&
+            evidence.Filler.DataType == "PlayMakerFSM" && evidence.HasSleepingFleaRescue;
+        var component = new SceneDumpComponent(
             type,
             type.StartsWith("Persistent", StringComparison.Ordinal) ? evidence.ItemDataId : null,
             evidence.TargetScene,
@@ -486,15 +590,45 @@ public sealed partial class SceneDumpParser
           HasIncompletePersistenceEvidence = type == "PersistentBoolItem" && !evidence.ConditionHeaderInvalid &&
               !evidence.PersistenceComplete,
           HasReliableConditionCoverage = !evidence.ConditionHeaderInvalid && !string.IsNullOrWhiteSpace(type) && !IsMissingEvidence(type),
+          IsCapturedDead = type == "HealthManager" && evidence.IsDead == true,
+          FsmBreakActivations = type == "PlayMakerFSM" && !evidence.NotesRootInvalid && !evidence.ConditionHeaderInvalid &&
+              (evidence.Filler.DataType is null or "PlayMakerFSM") ? evidence.FsmBreakActivations : [],
           FsmBooleanNames = type == "PlayMakerFSM" && evidence.Filler.DataPresent && evidence.Filler.ObjectData &&
               !evidence.Filler.Invalid && !evidence.NotesRootInvalid && !evidence.ConditionHeaderInvalid && !evidence.World.Invalid &&
               (evidence.Filler.DataType is null or "PlayMakerFSM") ? evidence.FsmBooleanNames.ToArray() : [] };
+        if (placement is not null && evidence.Placement is { } facts && type == "PlayMakerFSM" &&
+            !evidence.NotesRootInvalid && !evidence.ConditionHeaderInvalid &&
+            (evidence.Filler.DataType is null or "PlayMakerFSM"))
+            placement.Add(component, facts);
+        if (placementIdentities is { } identities && (seenPlayMaker || evidence.PlacementFsmCount != 0))
+            identities.Fsms.Add(component, new(evidence.PlacementFsmNames,
+                evidence.PlacementFsmNames.Count == 0 || evidence.PlacementFsmNames.Count != evidence.PlacementFsmCount ||
+                evidence.PlacementFsmNames.Any(string.IsNullOrWhiteSpace)));
+        if (checkComponentClaims is not null)
+        {
+            var claim = new CheckComponentClaim(checkTypes!, evidence.CheckInnerTypes!, evidence.CheckDataObject &&
+                !ambiguousCheckOwner && !evidence.CheckInnerError, evidence.PlacementFsmNames, evidence.CheckFsmNameUnknown);
+            checkComponentClaims.Add(component, claim);
+            if (claim.Proves(type))
+            {
+                if (checkFields is { Object: true, Error: false } && checkFields.String("$type") == type)
+                    checkComponents!.Add(component, checkFields);
+                // Parse every declaration for its claims, but duplicated
+                // data.fsm members (including malformed ones) cannot supply a fact.
+                if (type == "PlayMakerFSM" && evidence.CheckFsmDeclarations == 1 && evidence.CheckFsm is { } checkFsm)
+                    checkFsms!.Add(component, checkFsm);
+            }
+        }
+        return component;
     }
 
     private bool ScanComponentData(SceneComponentEvidence evidence, bool insideItemData, bool isComponentDataRoot, string context,
         FillerShape? shape = null, bool isDataType = false, PickupCaptureScope pickupScope = PickupCaptureScope.None,
-        PersistenceCaptureScope persistenceScope = PersistenceCaptureScope.None)
+         PersistenceCaptureScope persistenceScope = PersistenceCaptureScope.None, FleaComponentData? fleaDataClaim = null,
+         CheckFields? check = null)
     {
+        if (isDataType && json.Peek() != '"') fleaDataClaim?.Type.Observe(null, "PlayMakerFSM");
+        if (isDataType && json.Peek() != '"') evidence.CheckInnerTypes?.Add(null);
         // Observe only data.item.type alongside the ordinary scan; never substitute a
         // reference parser that skips existing filler/world/Notes or identity extraction.
         if ((isComponentDataRoot || pickupScope == PickupCaptureScope.Item) && json.Peek() != '{')
@@ -508,6 +642,7 @@ public sealed partial class SceneDumpParser
         if (json.TryConsume('{'))
         {
             if (isComponentDataRoot) evidence.PersistenceDataObject = true;
+            if (check is not null) check.Object = true;
             if (persistenceScope == PersistenceCaptureScope.ItemData) evidence.PersistenceItemObject = true;
             if (isComponentDataRoot) evidence.PickupDataObject = true;
             if (pickupScope == PickupCaptureScope.Item) evidence.PickupItemObject = true;
@@ -518,12 +653,16 @@ public sealed partial class SceneDumpParser
             {
                 var property = json.ReadPropertyName();
                 json.Expect(':');
+                var checkChild = check?.Observe(property);
                 if (!seen.Add(property)) { valid = false; evidence.Filler.Invalid = true; if (isComponentDataRoot) evidence.NotesRootInvalid = true; if (isComponentDataRoot || pickupScope == PickupCaptureScope.Item) evidence.PickupInvalid = true; if (isComponentDataRoot || persistenceScope == PersistenceCaptureScope.ItemData) evidence.PersistenceInvalid = true; }
                 if (property == "error") { evidence.Filler.Invalid = true; if (isComponentDataRoot) evidence.NotesRootInvalid = true; if (isComponentDataRoot || pickupScope == PickupCaptureScope.Item) evidence.PickupInvalid = true; }
                 if (property == "error" && (isComponentDataRoot || persistenceScope == PersistenceCaptureScope.ItemData)) evidence.PersistenceInvalid = true;
+                if (isComponentDataRoot && property == "error") evidence.CheckInnerError = true;
                 FillerShape? childShape = null;
                 if (isComponentDataRoot)
                 {
+                    evidence.FleaData?.Observe(property);
+                    if (fleaDataClaim is not null && property == "error") fleaDataClaim.ExportError = true;
                     evidence.Filler.Fields.Add(property);
                     FillerFields.TryGetValue(property, out childShape);
                 }
@@ -541,9 +680,15 @@ public sealed partial class SceneDumpParser
                 {
                     evidence.DamageTargetType = ParseReference().Type;
                 }
+                else if (isComponentDataRoot && property == "isDead" && json.Peek() is 't' or 'f')
+                {
+                    evidence.IsDead = json.ReadNullableBoolean();
+                }
                 else if (isComponentDataRoot && property == "fsm")
                 {
-                    ParseFsm(evidence.FsmJournal, evidence.World, evidence.FsmBooleanNames);
+                    var fsmIdentity = fleaDataClaim is null ? null : new FleaFsmIdentity();
+                    if (fsmIdentity is not null) fleaDataClaim!.Fsms.Add(fsmIdentity);
+                    ParseFsm(evidence, fsmIdentity);
                 }
                 else if (isComponentDataRoot && ReadWorldField(property, evidence))
                 {
@@ -562,6 +707,7 @@ public sealed partial class SceneDumpParser
                     var id = json.ReadNullableString();
                     evidence.ItemDataId ??= id;
                     if (persistenceScope == PersistenceCaptureScope.ItemData) evidence.PersistenceId = id;
+                    if (checkChild is not null && !IsMissingEvidence(id)) checkChild.Text = id;
                 }
                 else
                 {
@@ -572,7 +718,8 @@ public sealed partial class SceneDumpParser
                             isComponentDataRoot && property == "$type" ? PickupCaptureScope.ItemField : PickupCaptureScope.None,
                         isComponentDataRoot && property == "itemData" ? PersistenceCaptureScope.ItemData :
                             persistenceScope == PersistenceCaptureScope.ItemData && property == "$type" ? PersistenceCaptureScope.ItemType :
-                            persistenceScope == PersistenceCaptureScope.ItemData && property == "Value" ? PersistenceCaptureScope.Value : PersistenceCaptureScope.None);
+                            persistenceScope == PersistenceCaptureScope.ItemData && property == "Value" ? PersistenceCaptureScope.Value : PersistenceCaptureScope.None,
+                         isComponentDataRoot && property == "$type" ? fleaDataClaim : null, checkChild);
                     valid &= childValid;
                     // A supplied root type wrapper must be well-formed even for native data.
                     // Conditional field guards remain admission-only for their owning types.
@@ -594,7 +741,7 @@ public sealed partial class SceneDumpParser
             while (!json.TryConsume(']'))
             {
                 count++;
-                valid &= ScanComponentData(evidence, insideItemData, false, context, shape?.Element);
+                valid &= ScanComponentData(evidence, insideItemData, false, context, shape?.Element, check: check?.Element());
                 json.TryConsume(',');
             }
 
@@ -609,12 +756,18 @@ public sealed partial class SceneDumpParser
         if (json.Peek() == '"')
         {
             var stringValue = json.ReadNullableString();
+            if (check is not null && !IsMissingEvidence(stringValue)) check.Text = stringValue;
             if (pickupScope == PickupCaptureScope.ItemType)
                 evidence.PickupTypeMatched = stringValue == "SilksongRandomizer.Patches.MinorPickupPatches+ArchipelagoLocationItem";
             if ((pickupScope is PickupCaptureScope.ItemType or PickupCaptureScope.ItemField) && IsMissingEvidence(stringValue))
                 evidence.PickupInvalid = true;
             if (IsMissingEvidence(stringValue)) evidence.Filler.Invalid = true;
-            if (isDataType) evidence.Filler.DataType = stringValue;
+            if (isDataType)
+            {
+                evidence.Filler.DataType = stringValue;
+                evidence.CheckInnerTypes?.Add(stringValue);
+                fleaDataClaim?.Type.Observe(stringValue, "PlayMakerFSM");
+            }
             if ((isDataType && stringValue != "PersistentBoolItem") ||
                 (persistenceScope == PersistenceCaptureScope.ItemType && stringValue != "PersistentBoolItem+PersistentBoolData"))
                 evidence.PersistenceInvalid = true;
@@ -626,17 +779,35 @@ public sealed partial class SceneDumpParser
         if (persistenceScope == PersistenceCaptureScope.Value && json.Peek() is 't' or 'f')
         {
             evidence.PersistenceValue = json.ReadNullableBoolean();
+            if (check is not null) check.Flag = evidence.PersistenceValue;
             return !isComponentDataRoot && shape is null;
         }
         if (shape?.Kind == FillerValueKind.Number)
-            return json.ReadNullableDouble() is { } number && double.IsFinite(number) &&
+        {
+            var parsed = json.ReadNullableDouble();
+            if (check is not null && parsed is double finite && double.IsFinite(finite)) check.Number = finite;
+            return parsed is { } number && double.IsFinite(number) &&
                 (!shape.IntegerOnly || number is >= int.MinValue and <= int.MaxValue && Math.Truncate(number) == number);
+        }
         if (shape?.Kind == FillerValueKind.Boolean)
-            return json.ReadNullableBoolean() is { } booleanValue && (shape.ExactBoolean is null || booleanValue == shape.ExactBoolean);
+        {
+            var parsed = json.ReadNullableBoolean();
+            if (check is not null) check.Flag = parsed;
+            return parsed is { } booleanValue && (shape.ExactBoolean is null || booleanValue == shape.ExactBoolean);
+        }
         if (json.Peek() == 'n')
         {
             _ = json.ReadNullableString(); // Exact null token, not a missing critical field.
+            if (check is not null) check.Null = true;
             return shape is null || shape.Kind == FillerValueKind.Null || shape.Nullable;
+        }
+        if (check is not null && json.Peek() is ('t' or 'f' or '-' or >= '0' and <= '9'))
+        {
+            var scalar = json.ReadSkippedScalar();
+            if (scalar is "true" or "false") check.Flag = scalar == "true";
+            else if (double.TryParse(scalar, NumberStyles.Float, CultureInfo.InvariantCulture, out var finite) &&
+                double.IsFinite(finite)) check.Number = finite;
+            return !isComponentDataRoot && shape is null;
         }
         json.SkipValue();
         return !isComponentDataRoot && shape is null;
@@ -671,7 +842,7 @@ public sealed partial class SceneDumpParser
                 var node = frame.Nodes.Current;
                 var index = frame.Occurrences.GetValueOrDefault(node.Name);
                 frame.Occurrences[node.Name] = index + 1;
-                var segment = $"\"{node.Name}\"[{index.ToString(CultureInfo.InvariantCulture)}]";
+                var segment = IdentitySegment(node.Name, index);
                 node.EnemyIdentityPath = frame.ParentPath is null ? segment : $"{frame.ParentPath}/{segment}";
                 if (node.Children.Count > 0)
                     stack.Push((node.Children.GetEnumerator(), node.EnemyIdentityPath, new(StringComparer.Ordinal)));
@@ -680,10 +851,19 @@ public sealed partial class SceneDumpParser
         finally { while (stack.Count > 0) stack.Pop().Nodes.Dispose(); }
     }
 
+    private static string IdentitySegment(string name, int occurrence) =>
+        $"\"{name}\"[{occurrence.ToString(CultureInfo.InvariantCulture)}]";
+
     private void Warn(string path, string message) => warnings.Add(new SceneDumpWarning(path, message));
 
     private sealed class SceneComponentEvidence
     {
+        public CheckFsm? CheckFsm;
+        public int CheckFsmDeclarations;
+        public bool CheckFsmNameUnknown;
+        public List<string?>? CheckInnerTypes;
+        public bool CheckInnerError;
+        public bool CheckDataObject;
         public bool PickupDataObject, PickupItemObject, PickupTypeMatched, PickupInvalid;
         public bool PersistenceDataObject, PersistenceItemObject, PersistenceInvalid;
         public string? PersistenceId;
@@ -694,12 +874,19 @@ public sealed partial class SceneDumpParser
         public string? TargetScene { get; set; }
         public string? EntryPoint { get; set; }
         public bool? IsPartOfSendToTarget { get; set; }
+        public bool? IsDead { get; set; }
         public string? DamageTargetType { get; set; }
         public SceneJournalEvidence DirectJournal { get; } = new();
         public SceneJournalEvidence FsmJournal { get; } = new();
         public FillerDataEvidence Filler { get; } = new();
         public WorldDataEvidence World { get; } = new();
         public List<string> FsmBooleanNames { get; } = [];
+        public IReadOnlyList<SceneFsmBreakActivation> FsmBreakActivations { get; set; } = [];
+        public PlacementFsm? Placement { get; set; }
+        public List<string?> PlacementFsmNames { get; } = [];
+        public int PlacementFsmCount;
+        public bool HasSleepingFleaRescue;
+        public FleaFields? FleaData;
         public bool NotesRootInvalid;
         public bool ConditionHeaderInvalid;
     }
@@ -715,57 +902,209 @@ public sealed partial class SceneDumpParser
 
     // Only the direct component's fsm.states[].actionData is admitted. Each state
     // retains indexed scalar arrays and reference wrappers, never its raw JSON.
-    private void ParseFsm(SceneJournalEvidence evidence, WorldDataEvidence world, List<string> reads)
+    private void ParseFsm(SceneComponentEvidence component, FleaFsmIdentity? fsmIdentity)
     {
+        if (placement is not null) component.PlacementFsmCount++;
+        if (checkFsms is not null) component.CheckFsmDeclarations++;
+        var world = component.World;
+        var activationHeader = new WorldDataEvidence();
+        string? activeState = null;
+        var noGlobalTransitions = false;
+        List<ActivationState> activationStates = [];
+        var activationVariables = new ActivationVariables();
+        var placementHeader = new WorldDataEvidence();
+        string? fsmName = null, startState = null;
+        var global = new ActivationState();
+        List<PlacementState> placementStates = [];
+        var placementStateNames = new HashSet<string>(StringComparer.Ordinal);
+        Dictionary<string, CheckState?>? checkStates = checkFsms is null ? null : new(StringComparer.Ordinal);
+        List<CheckState>? checkStateClaims = checkFsms is null ? null : [];
+        bool unknownCheckStateName = false;
+        HashSet<string>? checkHeader = checkFsms is null ? null : new(StringComparer.Ordinal);
+        bool validCheckHeader = true;
+        int previousFsmNames = component.PlacementFsmNames.Count;
+        var flea = placement is null ? null : new FleaRescuePath();
         var fsmFields = WorldMembers(world, property =>
         {
-            if (property == "$type") { WorldType(world, "HutongGames.PlayMaker.Fsm"); return; }
+            flea?.ObserveFsmField(property);
+            if (checkHeader is not null && property is ("$type" or "name" or "startState" or "variables" or "globalTransitions" or "states" or "error"))
+                validCheckHeader &= checkHeader.Add(property) && property != "error";
+            if (fsmIdentity is not null && property == "error") fsmIdentity.ExportError = true;
+            if (property == "$type")
+            {
+                var wrapper = WorldText(world);
+                fsmIdentity?.Wrapper.Observe(wrapper, "HutongGames.PlayMaker.Fsm");
+                if (wrapper != "HutongGames.PlayMaker.Fsm")
+                {
+                    validCheckHeader = false;
+                    world.Invalid = true;
+                    activationHeader.Invalid = true;
+                    if (flea is not null) flea.Invalid = true;
+                }
+                return;
+            }
+            if (property == "activeStateName") { activeState = WorldText(activationHeader, allowEmpty: true); return; }
+            if (property == "variables") { activationVariables = ReadActivationVariables(flea); return; }
+            if (property == "handleTriggerEnter2D" && flea is not null)
+            {
+                flea.HandlesTrigger = WorldBoolean(new()) is true;
+                return;
+            }
+            if (placement is not null && property == "name")
+            {
+                fsmName = WorldText(placementHeader);
+                fsmIdentity?.Name.Observe(fsmName, FleaFsmName);
+                component.PlacementFsmNames.Add(fsmName);
+                return;
+            }
+            if (placement is not null && property == "startState") { startState = WorldText(placementHeader); return; }
+            if (property == "globalTransitions")
+            {
+                if (placement is null) noGlobalTransitions = ReadEmptyWorldArray(activationHeader);
+                else
+                {
+                    ReadActivationTransitions(global, flea?.GlobalTouch);
+                    noGlobalTransitions = global.TransitionsValid && global.Transitions.Count == 0;
+                }
+                return;
+            }
             if (property != "states") { json.SkipValue(); return; }
+            if (checkStates is not null && json.Peek() != '[') validCheckHeader = false;
             WorldArray(world, () =>
             {
                 string? stateName = null;
+                List<string?>? checkNames = checkStates is null ? null : [];
                 var tests = new WorldDataEvidence();
                 var stateReads = new List<string>();
                 var stateHeader = new WorldDataEvidence();
+                var activation = new ActivationState();
+                var placementActions = placement is null ? null : new List<PlacementAction>();
+                var checkActions = checkStates is null ? null : new List<CheckAction>();
+                var localTouch = flea is null ? null : new FleaTouchTransition();
+                var fleaActions = default(FleaActions);
+                var fleaStateClaims = flea is null ? null : new FleaStateClaims();
                 var stateFields = WorldMembers(tests, stateProperty =>
                 {
+                    fleaStateClaims?.ObserveField(stateProperty);
                     if (stateProperty == "$type")
                     {
                         var wrapper = WorldText(tests);
+                        fleaStateClaims?.Wrapper.Observe(wrapper, "HutongGames.PlayMaker.FsmState");
                         if (wrapper != "HutongGames.PlayMaker.FsmState") { tests.Invalid = true; stateHeader.Invalid = true; }
                     }
-                    else if (stateProperty == "name") stateName = WorldText(tests);
-                    else if (stateProperty == "actionData") ParseActionData(evidence, tests, stateReads);
+                    else if (stateProperty == "name")
+                    {
+                        stateName = WorldText(tests);
+                        checkNames?.Add(stateName);
+                        fleaStateClaims?.ObserveName(stateName);
+                        if (placement is not null && (string.IsNullOrWhiteSpace(stateName) || !placementStateNames.Add(stateName)))
+                            placementHeader.Invalid = true;
+                    }
+                    else if (stateProperty == "actionData")
+                        fleaActions = ParseActionData(component.FsmJournal, tests, stateReads, activation, placementActions, checkActions);
+                    else if (stateProperty == "transitions")
+                    {
+                        if (localTouch is not null) localTouch.Arrays++;
+                        ReadActivationTransitions(activation, localTouch);
+                    }
                     else json.SkipValue();
                 }, stateHeader);
                 if (!stateFields.Contains("name") || !stateFields.Contains("actionData")) tests.Invalid = true;
                 world.FsmUncertain |= tests.Invalid || tests.FsmUncertain;
                 world.HasExportError |= tests.HasExportError;
                 if (!tests.Invalid) world.FsmTests.AddRange(tests.FsmTests.Select(test => test with { State = stateName }));
-                if (!stateHeader.Invalid && stateFields.Contains("actionData") && !string.IsNullOrWhiteSpace(stateName) && !IsMissingEvidence(stateName)) reads.AddRange(stateReads);
+                if (!stateHeader.Invalid && stateFields.Contains("actionData") && !string.IsNullOrWhiteSpace(stateName) && !IsMissingEvidence(stateName))
+                {
+                    component.FsmBooleanNames.AddRange(stateReads);
+                    activation.Name = stateName;
+                    activationStates.Add(activation);
+                }
+                else activationHeader.Invalid = true;
+                if (fleaStateClaims is not null)
+                    flea!.ObserveState(fleaStateClaims, localTouch!, fleaActions);
+                if (placementActions is not null &&
+                    (!stateFields.Contains("$type") || !stateFields.Contains("name") || !activation.TransitionsValid))
+                    placementHeader.Invalid = true;
+                if (placementActions is not null && !stateHeader.Invalid && !string.IsNullOrWhiteSpace(stateName) &&
+                    !IsMissingEvidence(stateName) && activation.TransitionsValid)
+                    placementStates.Add(new(stateName, activation.Transitions, placementActions.ToArray()));
+                if (checkStates is not null)
+                {
+                    var names = checkNames!;
+                    var readableName = names.Count == 1 && ReadableIdentity(stateName);
+                    unknownCheckStateName |= names.Count == 0 || names.Any(n => !ReadableIdentity(n));
+                    var fact = new CheckState(stateName ?? "", activation.CheckTransitions ?? new CheckEdges { Unknown = true }, checkActions!,
+                        readableName && !stateHeader.Invalid && activation.ValidCheckActions && stateFields.Contains("$type"));
+                    checkStateClaims!.Add(fact);
+                    foreach (var claimed in names.OfType<string>().Where(ReadableIdentity).Distinct(StringComparer.Ordinal))
+                        if (!checkStates.TryAdd(claimed, fact)) checkStates[claimed] = null;
+                }
             });
-        });
+        }, activationHeader);
+        if (checkStates is not null && component.PlacementFsmNames.Count == previousFsmNames)
+            component.CheckFsmNameUnknown = true;
         if (!fsmFields.Contains("states")) world.Invalid = true;
+        component.HasSleepingFleaRescue = flea is not null && fsmName == FleaFsmName && activeState == FleaSleepingState &&
+            fsmFields.Contains("$type") && !flea.Invalid && flea.Complete;
+        if (!activationHeader.Invalid && activeState is not null && noGlobalTransitions)
+            component.FsmBreakActivations = DecodeBreakPath(activeState, activationStates, activationVariables);
+        if (checkStates is not null && validCheckHeader && fsmFields.Contains("$type") &&
+            fsmFields.Contains("states") && fsmName is { Length: > 0 } && !IsMissingEvidence(fsmName) &&
+            startState is { Length: > 0 } && !IsMissingEvidence(startState))
+            component.CheckFsm = new(fsmName, startState, global.CheckTransitions ?? new CheckEdges { Unknown = true },
+                checkStates, checkStateClaims!, unknownCheckStateName, activationVariables);
+        if (placement is not null && !placementHeader.Invalid && fsmName is { Length: > 0 })
+        {
+            var hasPlacementPath = !activationHeader.Invalid && fsmFields.Contains("$type") && fsmFields.Contains("states") &&
+                startState is { Length: > 0 } && global.TransitionsValid &&
+                placementStates.Any(s => s.Actions.Any(a => a.Kind is "GetRandomChild" or "GetRandomChildSceneSeed") ||
+                    s.Actions.Any(a => a.Kind is "SetParent") &&
+                    s.Actions.Any(a => a.Kind is "SendEventByName" or "SetPosition")) &&
+                placementStates.Select(s => s.Name).Distinct(StringComparer.Ordinal).Count() == placementStates.Count;
+            // Name-only entries still prevent picking between ambiguous named
+            // FSMs. Keep actions/transitions only for FSMs with a proof anchor.
+            component.Placement = hasPlacementPath
+                ? new(fsmName, startState!, global.Transitions, placementStates, activationVariables.PlacementObjects)
+                : new(fsmName, "", new(StringComparer.Ordinal), [], null);
+        }
     }
 
-    private void ParseActionData(SceneJournalEvidence evidence, WorldDataEvidence world, List<string> reads)
+    private FleaActions ParseActionData(SceneJournalEvidence evidence, WorldDataEvidence world, List<string> reads, ActivationState activation,
+        List<PlacementAction>? placementActions, List<CheckAction>? checkActions)
     {
         List<string?> names = [], parameterNames = [], parameterTypes = [];
         List<bool?> enabled = [];
         List<int?> starts = [], positions = [];
         List<SceneReference> objects = [];
+        List<bool>? fleaObjects = placementActions is null ? null : [];
+        List<FsmValue<SceneWorldReference>?>? checkObjects = checkActions is null ? null : [];
+        List<CheckEnum?> checkEnums = [];
+        List<CheckTemplate?> checkTemplates = [];
+        List<CheckPayoutPrefabs?> checkPrefabs = [];
+        List<bool?>? checkVariables = checkActions is null ? null : [];
         List<SceneLiteralString> strings = [];
         List<string?> events = [];
         var variablePool = new WorldDataEvidence(); // New pool failures never enter SW1/journal/filler evidence.
         List<bool> booleanVariables = [];
         var actionHeader = new WorldDataEvidence();
+        var activationPools = new ActivationPools();
+        var vectors = new List<FsmValue<bool>?>();
+        var vectors3 = new List<FsmValue<bool>?>();
+        var arraySizes = new List<int?>();
+        var arrayTypes = new List<string?>();
+        var placementFields = new HashSet<string>(StringComparer.Ordinal);
+        var badPlacementFields = new HashSet<string>(StringComparer.Ordinal);
         var actionFields = WorldMembers(world, property =>
         {
+            if (placementActions is not null && (!placementFields.Add(property) ||
+                property != "$type" && property != "error" && json.Peek() != '['))
+                badPlacementFields.Add(property);
             switch (property)
             {
                 case "$type":
                     var wrapper = WorldText(world);
                     if (wrapper != "HutongGames.PlayMaker.ActionData") { world.Invalid = true; actionHeader.Invalid = true; }
+                    if (wrapper != "HutongGames.PlayMaker.ActionData") badPlacementFields.Add(property);
                     break;
                 case "actionNames": names = WorldValues(world, () => WorldText(world)); break;
                 case "actionEnabled": enabled = WorldValues(world, () => WorldBoolean(world)); break;
@@ -773,19 +1112,49 @@ public sealed partial class SceneDumpParser
                 case "paramName": parameterNames = WorldValues(world, () => WorldText(world, allowEmpty: true)); break;
                 case "paramDataType": parameterTypes = WorldValues(world, () => WorldText(world)); break;
                 case "paramDataPos": positions = WorldValues(world, () => WorldIndex(world)); break;
-                case "fsmObjectParams": objects = ParseValues(ParseFsmObjectReference); break;
+                case "fsmObjectParams":
+                    checkObjects?.Clear();
+                    objects = ParseValues(() => ParseFsmObjectReference(fleaObjects, checkObjects));
+                    break;
+                case "fsmEnumParams" when checkActions is not null:
+                    checkEnums = WorldValues(new WorldDataEvidence(), ReadCheckEnum); break;
+                case "fsmTemplateControlParams" when checkActions is not null:
+                    checkTemplates = WorldValues(new WorldDataEvidence(), ReadCheckTemplate); break;
+                case "fsmArrayParams" when checkActions is not null:
+                    checkPrefabs = WorldValues(new WorldDataEvidence(), ReadCheckPayoutPrefabs); break;
                 case "fsmStringParams": strings = WorldValues(world, () => ParseLiteralString(world)); break;
                 case "stringParams": events = WorldValues(world, () => WorldText(world, allowEmpty: true)); break;
-                case "fsmVarParams": booleanVariables = WorldValues(variablePool, ParseDocumentaryBooleanVariable); break;
-                default: json.SkipValue(); break;
+                case "fsmVarParams":
+                    checkVariables?.Clear();
+                    booleanVariables = WorldValues(variablePool, () => ParseDocumentaryBooleanVariable(checkVariables)); break;
+                case "fsmVector2Params" when placementActions is not null:
+                    vectors = WorldValues(new WorldDataEvidence(), () => ReadActivationValue("FsmVector2", shape => ReadPlacementVector(shape, false))); break;
+                case "fsmVector3Params" when placementActions is not null:
+                    vectors3 = WorldValues(new WorldDataEvidence(), () => ReadActivationValue("FsmVector3", shape => ReadPlacementVector(shape, true))); break;
+                case "arrayParamSizes" when placementActions is not null:
+                    arraySizes = WorldValues(new WorldDataEvidence(), () => WorldIndex(new WorldDataEvidence())); break;
+                case "arrayParamTypes" when placementActions is not null:
+                    arrayTypes = WorldValues(new WorldDataEvidence(), () => WorldText(new WorldDataEvidence())); break;
+                default: if (!ReadActivationPool(property, activationPools, fleaObjects is not null)) json.SkipValue(); break;
             }
         }, actionHeader);
+        if (checkActions is not null)
+            activation.ValidCheckActions = DecodeCheckActions(checkActions, activationPools, placementFields, badPlacementFields, names, enabled, starts,
+                parameterNames, parameterTypes, positions, strings, events, checkObjects!, checkEnums, checkVariables!,
+                arraySizes, arrayTypes, checkTemplates, checkPrefabs);
         if (!actionHeader.Invalid)
             DecodeDocumentaryReads(reads, actionFields, names, enabled, starts, parameterNames, parameterTypes, positions,
                 strings, booleanVariables, !variablePool.Invalid && !variablePool.HasExportError);
         if (!new[] { "actionNames", "actionEnabled", "actionStartIndex", "paramName", "paramDataType", "paramDataPos", "fsmStringParams", "stringParams" }.All(actionFields.Contains))
             world.Invalid = true;
         DecodeWorldTests(world, names, enabled, starts, parameterNames, parameterTypes, positions, strings, events);
+        if (!actionHeader.Invalid)
+            DecodeActivationActions(activation, activationPools, actionFields, names, enabled, starts, parameterNames, parameterTypes, positions, strings, events);
+        if (placementActions is not null && !placementFields.Contains("error") &&
+            new[] { "$type", "actionNames", "actionEnabled", "actionStartIndex", "paramName", "paramDataType", "paramDataPos", "paramByteDataSize" }
+                .All(field => placementFields.Contains(field) && !badPlacementFields.Contains(field)))
+            DecodePlacementActions(placementActions, activationPools, badPlacementFields, names, enabled, starts, parameterNames,
+                parameterTypes, positions, strings, events, vectors, vectors3, arraySizes, arrayTypes);
         for (var action = 0; action < names.Count; action++)
         {
             if (names[action] is not ("RecordJournalKill" or "RecordJournalKillV2")) continue;
@@ -812,28 +1181,61 @@ public sealed partial class SceneDumpParser
             }
             if (records != 1) evidence.Malformed = true;
         }
+        return fleaObjects is not null && !placementFields.Contains("error")
+            ? DecodeFleaActions(placementFields, badPlacementFields, activationPools, names, enabled, starts,
+                parameterNames, parameterTypes, positions, strings, events, fleaObjects)
+            : default;
     }
 
-    private SceneReference ParseFsmObjectReference()
+    private SceneReference ParseFsmObjectReference(List<bool>? fleaObjects, List<FsmValue<SceneWorldReference>?>? checkObjects = null)
     {
         SceneReference reference = new(null, null);
+        var flea = fleaObjects is null ? null : new FleaItemBinding();
+        var capture = checkObjects is null ? null : new CheckFields(RefShape);
         ParseMembers(property =>
         {
-            if (property == "value") reference = ParseReference();
+            if (property == "value")
+            {
+                if (flea is not null) flea.Values++;
+                reference = ParseReference(flea, capture);
+            }
+            else if (flea is not null) ReadFleaBindingMember(flea, property);
             else json.SkipValue();
-        });
+        }, flea?.Fields);
+        fleaObjects?.Add(flea!.Verified(reference));
+        if (checkObjects is not null)
+            checkObjects.Add(flea is { Wrapper: "HutongGames.PlayMaker.FsmObject", UseVariable: bool v, Variable: { } n, Values: 1 } &&
+                !flea.Fields.Invalid && (capture!.Reference() is not null || capture.Null)
+                ? new(v, n, false, capture.Reference() ?? new(null, null, null, true, true)) : null);
         return reference;
     }
 
-    private SceneReference ParseReference()
+    private SceneReference ParseReference(FleaItemBinding? flea = null, CheckFields? capture = null)
     {
         string? type = null, name = null;
+        if (capture is not null)
+        {
+            capture.Object = json.Peek() == '{';
+            capture.Null = json.Peek() == 'n';
+        }
         ParseMembers(property =>
         {
-            if (property == "type") type = json.ReadNullableString();
-            else if (property == "name") name = json.ReadNullableString();
+            var observed = capture?.Observe(property);
+            if (property == "type")
+            {
+                type = json.ReadNullableString();
+                flea?.ReferenceType.Observe(type, FleaItemType);
+                if (observed is not null && !IsMissingEvidence(type)) observed.Text = type;
+            }
+            else if (property == "name")
+            {
+                name = json.ReadNullableString();
+                flea?.ReferenceName.Observe(name, FleaItemName);
+                if (observed is not null && !IsMissingEvidence(name)) observed.Text = name;
+            }
+            else if (property == "instanceId" && observed is not null) observed.Number = json.ReadNullableInt();
             else json.SkipValue();
-        });
+        }, flea?.ReferenceFields);
         return new(type, name);
     }
 
@@ -844,13 +1246,14 @@ public sealed partial class SceneDumpParser
         else evidence.Malformed = true;
     }
 
-    private void ParseMembers(Action<string> read)
+    private void ParseMembers(Action<string> read, FleaFields? fields = null)
     {
         if (!json.TryConsume('{')) { json.SkipValue(); return; }
         while (!json.TryConsume('}'))
         {
             var property = json.ReadPropertyName();
             json.Expect(':');
+            fields?.Observe(property);
             read(property);
             json.TryConsume(',');
         }
@@ -892,6 +1295,7 @@ public sealed class SceneDumpReview(string sceneName, IReadOnlyList<SceneDumpObj
     public IReadOnlyList<SceneDumpObject> RootObjects { get; } = rootObjects;
     public IReadOnlyList<SceneDumpWarning> Warnings { get; } = warnings;
     public SceneUnitSize? SceneUnitSize { get; } = sceneUnitSize;
+    public IReadOnlyList<SceneSpawnerCandidate> Spawners { get; internal set; } = [];
 }
 
 public sealed record SceneUnitSize(double Width, double Height);
@@ -922,13 +1326,24 @@ public sealed class SceneDumpObject(
     public IReadOnlyList<SceneDumpComponent> Components { get; } = components;
     public IReadOnlyList<SceneDumpObject> Children { get; } = children;
     public List<string> CandidateReasons { get; } = [];
+    internal bool HasWorkbenchEvidence { get; set; }
+    internal IReadOnlyList<string> WorkbenchCheckEvidence { get; set; } = [];
     public SceneDumpClassification Classification { get; set; }
     public bool IsAct3Only { get; internal set; }
     public int? CaptureInstanceId { get; internal set; }
     public bool HasReliableWorldIdentity { get; internal set; }
     public bool HasReliableWorldComponents { get; internal set; }
     public bool HasReliableActivity { get; internal set; }
+    internal bool HasSleepingFleaRescue { get; init; }
     public string InactiveEnemyReason { get; internal set; } = string.Empty;
+    internal SceneEnemyDisablement ObservedDisablement { get; set; }
+    internal bool HasDirectActivation { get; set; }
+    internal bool PlacementAvailable { get; set; }
+    internal bool HasUnverifiedInverseActivation { get; set; }
+    internal bool HasUnverifiedAncestorInverseActivation { get; set; }
+    internal IReadOnlyList<SceneBooleanTest> DisabledAncestorWorldActivation { get; set; } = [];
+    internal IReadOnlyList<string> BreakActivationSources { get; set; } = [];
+    internal IReadOnlyList<string> AncestorBreakActivationSources { get; set; } = [];
     public bool IsEnemyActorCandidate { get; internal set; }
     public ScenePlacementWorldAvailability PlacementWorld { get; internal set; }
     public IReadOnlyList<ScenePlayerDataCondition> PlayerDataConditions { get; internal set; } = [];
@@ -960,6 +1375,8 @@ public sealed record SceneDumpComponent(string Type, string? ItemDataId, string?
     public IReadOnlyList<string> FsmBooleanNames { get; internal init; } = [];
     public bool HasPersistenceContext { get; internal init; }
     public bool HasIncompletePersistenceEvidence { get; internal init; }
+    internal bool IsCapturedDead { get; init; }
+    internal IReadOnlyList<SceneFsmBreakActivation> FsmBreakActivations { get; init; } = [];
 }
 
 
@@ -1032,11 +1449,10 @@ internal sealed class SceneJsonReader(TextReader reader)
         return null;
     }
 
-    public int? ReadNullableInt()
-    {
-        var number = ReadNullableDouble();
-        return number is >= int.MinValue and <= int.MaxValue && Math.Truncate(number.Value) == number.Value ? (int)number.Value : null;
-    }
+    public int? ReadNullableInt() => LegacyInt(ReadNullableDouble());
+
+    internal static int? LegacyInt(double? number) =>
+        number is >= int.MinValue and <= int.MaxValue && Math.Truncate(number.Value) == number.Value ? (int)number.Value : null;
 
     public double? ReadNullableDouble()
     {
@@ -1098,6 +1514,10 @@ internal sealed class SceneJsonReader(TextReader reader)
                 return;
             case -1:
                 throw Error("Unexpected end of document.");
+            case ':' or ',' or ']' or '}':
+                // The enclosing reader owns structural delimiters. None can
+                // start a value, including in recursively skipped arrays.
+                throw Error("Expected a JSON value.");
             default:
                 while (reader.Peek() is var next && next >= 0 && !char.IsWhiteSpace((char)next) && !",]}".Contains((char)next))
                 {
@@ -1113,6 +1533,16 @@ internal sealed class SceneJsonReader(TextReader reader)
         {
             throw Error("Unexpected content after the scene dump.");
         }
+    }
+
+    // Use the same token boundary as SkipValue for optional evidence. An
+    // unreadable scalar is not a new import error in the modal reader.
+    internal string ReadSkippedScalar()
+    {
+        var token = new StringBuilder();
+        while (reader.Peek() is var next && next >= 0 && !char.IsWhiteSpace((char)next) && !",]}".Contains((char)next))
+            token.Append((char)reader.Read());
+        return token.ToString();
     }
 
     private string ReadString()

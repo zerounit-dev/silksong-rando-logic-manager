@@ -14,7 +14,7 @@
   </PropertyGroup>
   <ItemGroup>
     <SupportedPlatform Include="browser" />
-    <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="10.0.14" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="10.0.16" />
     <ProjectReference Include="..\SilksongRandoLogicManager.Contracts\SilksongRandoLogicManager.Contracts.csproj" />
   </ItemGroup>
 </Project>

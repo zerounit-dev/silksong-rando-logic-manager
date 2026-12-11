@@ -28,7 +28,7 @@
             {
                 var alternative = alternatives[row];
                 var entryName = "Complete requirement entry: all requirements together; " +
-                    string.Join(" AND ", alternative.Cells.Select(cell => "(" + string.Join(" OR ", cell.Options.Select(option => string.Join(" AND ", option.Identities))) + ")")) +
+                     string.Join(" AND ", alternative.Cells.Select(cell => "(" + string.Join(" OR ", cell.Options.Select(EntryOptionName)) + ")")) +
                     "; " + WitnessName(alternative.Witness, facts);
                 <div class="audit-flat-alternative" role="group" aria-label="@entryName">
                     @for (var column = 0; column < alternative.Cells.Length; column++)
@@ -41,9 +41,9 @@
                         {
                               var met = Met(cell.Witness, facts);
                             <span class="audit-joined-requirement @(met ? "audit-condition-met" : "audit-condition-missing")" role="group" aria-label="@($"{cell.Header}: any one of these complete options; {(met ? "met" : "missing / not matched")}")">
-                                <span class="audit-badge-starter"><span class="audit-joined-header @(met ? "audit-condition-met" : "audit-condition-missing")" aria-hidden="true">@cell.Header</span>@JoinedOption(cell, cell.Options[0], facts)</span>@foreach (var option in cell.Options.Skip(1))
+                                <span class="audit-badge-starter"><span class="audit-joined-header @(met ? "audit-condition-met" : "audit-condition-missing")" aria-hidden="true">@cell.Header</span>@JoinedOption(cell.Options[0], facts)</span>@foreach (var option in cell.Options.Skip(1))
                                 {
-                                    @JoinedOption(cell, option, facts)
+                                    @JoinedOption(option, facts)
                                 }
                             </span>
                         }
@@ -61,16 +61,19 @@
             }
         </div>;
 
-    private static string OptionName(AuditPreparedCell cell, AuditPreparedOption option, AuditFactContext facts) =>
-        string.Join(" AND ", option.Identities) + "; " + string.Join(" AND ", option.Parts.Select(part => part.FullName)) +
-         "; " + WitnessName(option.Witness, facts);
+    private static string PartNames(AuditPreparedOption option) => string.Join(" AND ", option.Parts.Select(part => part.FullName));
+    private static string EntryOptionName(AuditPreparedOption option) =>
+        option.Identities.IsEmpty ? PartNames(option) : string.Join(" AND ", option.Identities);
+
+    private static string OptionName(AuditPreparedOption option, AuditFactContext facts) =>
+        option.OptionName + "; " + WitnessName(option.Witness, facts);
 
     private static bool Met(AuditPreparedWitness witness, AuditFactContext facts) => witness.Matches(facts);
     private static string WitnessName(AuditPreparedWitness witness, AuditFactContext facts) => witness.Describe(facts);
 
-    private RenderFragment JoinedOption(AuditPreparedCell cell, AuditPreparedOption option, AuditFactContext facts)
+    private RenderFragment JoinedOption(AuditPreparedOption option, AuditFactContext facts)
     {
-        var name = OptionName(cell, option, facts);
+        var name = OptionName(option, facts);
         return @<span class="audit-joined-option" role="group" aria-label="@name" title="@name">@Parts(option, facts, true)</span>;
     }
 
@@ -81,7 +84,8 @@
         var alternative = cell.Options.Length > 1;
         string? summary = cell.Summary switch
         { AuditDirectionSummary.Both => "Both", AuditDirectionSummary.Either => "Either", AuditDirectionSummary.Any => "Any", AuditDirectionSummary.All => "All", _ => null };
-        var title = cell.Header + ": " + string.Join(" OR ", cell.Options.Select(option => OptionName(cell, option, facts)));
+        var title = (cell.IncludeCompactTitleHeading ? cell.Header + ": " : "") +
+            string.Join(" OR ", cell.Options.Select(option => OptionName(option, facts)));
         return @<span class="@((body.Length == 0 ? "audit-condition-badge audit-compact-technique " : "audit-joined-requirement audit-compact-requirement ") + (met ? "audit-condition-met" : "audit-condition-missing"))" role="group" aria-label="@title" title="@title">
             <span class="audit-badge-starter"><span class="audit-joined-header audit-condition-label @(met ? "audit-condition-met" : "audit-condition-missing")" aria-hidden="true">@cell.Header</span>@if (body.Length > 0)
             {<span class="audit-compact-body" aria-hidden="true">@if (summary is not null)

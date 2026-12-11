@@ -97,10 +97,10 @@ internal sealed class AuditApplicationCounts
 
 internal sealed record AuditSelectedWitnessScope(AuditRequirementProgram Program, AuditMddArena Input, AuditRelation Members)
 {
-    // Packet cardinality is enforced in the SAME interleaved source/selector
-    // schema consumed by Family. Unselected owners cannot lend partial facts.
+    // The selection guard is in the SAME interleaved source/selector schema
+    // consumed by Family. Unselected owners cannot lend partial facts.
     internal static AuditSelectedWitnessScope Create(AuditApplicationCounts counts, AuditRelation members,
-        IReadOnlyDictionary<AuditApplicationVariant, int> requested, CancellationToken token)
+        IReadOnlyDictionary<AuditApplicationVariant, int> requested, bool routePresence, CancellationToken token)
     {
         var compilation = counts.Compilation; var original = compilation.Program; var source = compilation.Arena;
         if (!ReferenceEquals(members.Arena, source)) throw new InvalidOperationException("Selected witness membership owner mismatch");
@@ -113,23 +113,37 @@ internal sealed record AuditSelectedWitnessScope(AuditRequirementProgram Program
         var arena = new AuditMddArena(selected.Program.Owner, selected.Program.Schema, token);
         var guard = arena.ImportOrdered(source.And(compilation.Complete.Admitted, members), selected.SourceVariables);
         var activeByOwner = candidates.ToDictionary(occurrence => occurrence, _ => arena.False);
-        var selectedByVariant = requested.Keys.ToDictionary(variant => variant, _ => new List<AuditRelation>());
+        var selectedByVariant = routePresence ? null : requested.Keys.ToDictionary(variant => variant, _ => new List<AuditRelation>());
         foreach (var activation in counts.Activations)
         {
             token.ThrowIfCancellationRequested();
             if (!requested.ContainsKey(activation.Variant)) continue;
             var active = arena.ImportOrdered(activation.Active, selected.SourceVariables);
             activeByOwner[activation.Occurrence] = arena.Or(activeByOwner[activation.Occurrence], active);
-            var selector = arena.EqualsValue(selected.Selectors[activation.Occurrence], 1);
-            selectedByVariant[activation.Variant].Add(arena.And(selector, active));
+            if (selectedByVariant is not null)
+            {
+                var selector = arena.EqualsValue(selected.Selectors[activation.Occurrence], 1);
+                selectedByVariant[activation.Variant].Add(arena.And(selector, active));
+            }
         }
         foreach (var (occurrence, active) in activeByOwner)
-            guard = arena.And(guard, arena.Or(arena.EqualsValue(selected.Selectors[occurrence], 0), active));
-        foreach (var (variant, predicates) in selectedByVariant)
         {
-            token.ThrowIfCancellationRequested(); var amount = requested[variant];
-            guard = arena.And(guard, AuditApplicationCounts.Count(arena, predicates, amount, token)[amount]);
+            token.ThrowIfCancellationRequested();
+            var off = arena.EqualsValue(selected.Selectors[occurrence], 0);
+            // Full displayed presence is not a source count of one. Export ALL
+            // matching active owners of the same member together, never a
+            // first-owner or exactly-one-owner approximation.
+            var selection = routePresence
+                ? arena.Or(arena.And(off, arena.Not(active)), arena.And(arena.Not(off), active))
+                : arena.Or(off, active);
+            guard = arena.And(guard, selection);
         }
+        if (selectedByVariant is not null)
+            foreach (var (variant, predicates) in selectedByVariant)
+            {
+                token.ThrowIfCancellationRequested(); var amount = requested[variant];
+                guard = arena.And(guard, AuditApplicationCounts.Count(arena, predicates, amount, token)[amount]);
+            }
         token.ThrowIfCancellationRequested(); return new(selected.Program, arena, guard);
     }
 }

@@ -13,8 +13,8 @@
 <div class="scene-import-page" @ref="pageElement">
     <h1 tabindex="-1">upload scene dump</h1>
     <div class="scene-import-picker">
-        <label for="v3-scene-picker">Choose a scene dump JSON file or drop it here (up to 256 MiB).</label>
-        <InputFile id="v3-scene-picker" OnChange="ReadSceneAsync" accept="application/json,.json" disabled="@(preparing || applying || !App.CanAuthor || !App.CanUseScene(this))" />
+        <label for="v3-scene-picker">Choose or drop one scene capture JSON or both legacy snapshots together (256 MiB total).</label>
+        <InputFile id="v3-scene-picker" OnChange="ReadSceneAsync" accept="application/json,.json" multiple disabled="@(preparing || applying || !App.CanAuthor || !App.CanUseScene(this))" />
     </div>
     @if (feedback is not null) { <p class="scene-upload-error" role="alert">@feedback</p> }
     @if (preparing)
@@ -81,7 +81,12 @@
     private async Task ReadSceneAsync(InputFileChangeEventArgs args)
     {
         if (disposed || applying || preparing || !App.CanAuthor || !App.CanUseScene(this)) return;
-        if (review is not null && !await JS.InvokeAsync<bool>("confirm", "Discard this scene review and its unsaved choices and select another file?")) return;
+        if (args.FileCount == 0) return;
+        if (review is not null && !await JS.InvokeAsync<bool>("confirm", "Discard this scene review and its unsaved choices and select another capture?"))
+        {
+            if (!disposed && !preparing && !applying && reader is not null) await reader.InvokeVoidAsync("resetSelection");
+            return;
+        }
         if (disposed || applying || preparing || !App.LockScene(this)) return;
         evidenceRead?.Cancel();
         review = null; evidence = null; uncertain = false; feedback = null;
@@ -92,7 +97,9 @@
         try
         {
             await InvokeAsync(StateHasChanged);
-            var parsed = await AcquireAndProcessAsync(args.File, id, read.Token);
+            if (args.FileCount > 2)
+                throw new SceneDumpParseException("Choose one capture file or exactly two legacy snapshots together.");
+            var parsed = await AcquireAndProcessAsync(args.GetMultipleFiles(2), id, read.Token);
             if (parsed is null || !Current(id)) return;
             review = parsed;
             stage = "Loading current records"; StateHasChanged();
@@ -124,30 +131,43 @@
         }
     }
     private bool Current(int id) => !disposed && preparing && id == generation;
-    private async Task<SceneDumpReview?> AcquireAndProcessAsync(IBrowserFile file, int id, CancellationToken token)
+    private async Task<SceneDumpReview?> AcquireAndProcessAsync(IReadOnlyList<IBrowserFile> files, int id, CancellationToken token)
     {
         if (!App.CanAuthor) return null;
         using var timing = OperationTiming.Start("scene.acquire-process");
         using var acquisition = OperationTiming.Start("scene.file-acquisition");
-        if (file.Size > SceneDumpParser.MaximumBytes) throw new SceneDumpTooLargeException(SceneDumpParser.MaximumBytes);
-        using var bytes = new MemoryStream();
-        await using (var input = file.OpenReadStream(SceneDumpParser.MaximumBytes, token))
+        var remaining = SceneDumpParser.MaximumBytes;
+        foreach (var file in files)
         {
-            var chunk = new byte[64 * 1024];
+            if (file.Size > remaining) throw new SceneDumpTooLargeException(SceneDumpParser.MaximumBytes);
+            remaining -= file.Size;
+        }
+        remaining = SceneDumpParser.MaximumBytes;
+        var chunk = new byte[64 * 1024];
+        var buffers = new ArraySegment<byte>[files.Count];
+        for (var index = 0; index < files.Count; index++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!Current(id) || !App.CanAuthor) return null;
+            var file = files[index];
+            using var bytes = new MemoryStream((int)Math.Min(file.Size, remaining));
+            await using var input = file.OpenReadStream(SceneDumpParser.MaximumBytes, token);
             while (true)
             {
-                var count = await input.ReadAsync(chunk.AsMemory(), token);
+                // Read at most the remaining allowance plus one byte to detect overflow.
+                var count = await input.ReadAsync(chunk.AsMemory(0, (int)Math.Min(chunk.Length, remaining + 1)), token);
                 if (!Current(id) || !App.CanAuthor) return null;
                 if (count == 0) break;
-                if (count > SceneDumpParser.MaximumBytes - bytes.Length)
+                if (count > remaining)
                     throw new SceneDumpTooLargeException(SceneDumpParser.MaximumBytes);
+                remaining -= count;
                 bytes.Write(chunk, 0, count);
             }
+            buffers[index] = new(bytes.GetBuffer(), 0, (int)bytes.Length);
         }
         acquisition.End(Current(id) ? TimingOutcome.Complete : TimingOutcome.Retired);
         token.ThrowIfCancellationRequested();
         if (!Current(id) || !App.CanAuthor) return null;
-        bytes.Position = 0;
         stage = "Parsing and classifying scene dump (page may pause)";
         await InvokeAsync(StateHasChanged);
         if (module is not null) await module.InvokeVoidAsync("allowPreparationPaint");
@@ -156,14 +176,17 @@
         // Intentionally synchronous on the browser main thread. Do not use the
         // server Task.Run/sync-over-async adapter with an asynchronous browser stream.
         SceneDumpReview parsed;
+        var parser = new SceneDumpParser();
         using (var parseTiming = OperationTiming.Start("scene.parse"))
-        { parsed = new SceneDumpParser().Parse(bytes); parseTiming.End(); }
+        { parsed = parser.ParseWorkbenchSelection(buffers[0], buffers.Length == 2 ? buffers[1] : (ArraySegment<byte>?)null); parseTiming.End(); }
+        // The parser retains only extracted facts for classification and review.
+        Array.Clear(buffers);
         using (var classifyTiming = OperationTiming.Start("scene.classify"))
         { new SceneClassificationService().Apply(parsed); classifyTiming.End(); }
         using (var policyTiming = OperationTiming.Start("scene.review-policy"))
-        { SceneWorkbenchReviewPolicy.ApplyAdmission(parsed); SceneFillerVisibility.Apply(parsed); policyTiming.End(); }
+        { parser.ResolveWorkbenchChecks(parsed); parser.ResolveWorkbenchSpawners(parsed); SceneFillerVisibility.Apply(parsed); policyTiming.End(); }
         timing.End(Current(id) ? TimingOutcome.Complete : TimingOutcome.Retired);
-        return parsed; // Dispose the raw buffer before the caller loads DB evidence.
+        return parsed;
     }
     private void EndPreparation() { preparing = false; App.ReleaseScene(this); }
     private async Task<SceneReviewEvidence> ReadEvidenceAsync(SceneDumpReview parsed, CancellationToken token)
