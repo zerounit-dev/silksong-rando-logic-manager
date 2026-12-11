@@ -979,6 +979,7 @@ public sealed partial class SceneDumpParser
                 var stateHeader = new WorldDataEvidence();
                 var activation = new ActivationState();
                 var placementActions = placement is null ? null : new List<PlacementAction>();
+                Dictionary<string, string>? placementTransitions = null;
                 var checkActions = checkStates is null ? null : new List<CheckAction>();
                 var localTouch = flea is null ? null : new FleaTouchTransition();
                 var fleaActions = default(FleaActions);
@@ -1005,7 +1006,7 @@ public sealed partial class SceneDumpParser
                     else if (stateProperty == "transitions")
                     {
                         if (localTouch is not null) localTouch.Arrays++;
-                        ReadActivationTransitions(activation, localTouch);
+                        placementTransitions = ReadActivationTransitions(activation, localTouch, projectPlacement: placementActions is not null);
                     }
                     else json.SkipValue();
                 }, stateHeader);
@@ -1023,11 +1024,11 @@ public sealed partial class SceneDumpParser
                 if (fleaStateClaims is not null)
                     flea!.ObserveState(fleaStateClaims, localTouch!, fleaActions);
                 if (placementActions is not null &&
-                    (!stateFields.Contains("$type") || !stateFields.Contains("name") || !activation.TransitionsValid))
+                    (!stateFields.Contains("$type") || !stateFields.Contains("name") || placementTransitions is null))
                     placementHeader.Invalid = true;
                 if (placementActions is not null && !stateHeader.Invalid && !string.IsNullOrWhiteSpace(stateName) &&
-                    !IsMissingEvidence(stateName) && activation.TransitionsValid)
-                    placementStates.Add(new(stateName, activation.Transitions, placementActions.ToArray()));
+                    !IsMissingEvidence(stateName) && placementTransitions is not null)
+                    placementStates.Add(new(stateName, placementTransitions, placementActions.ToArray()));
                 if (checkStates is not null)
                 {
                     var names = checkNames!;

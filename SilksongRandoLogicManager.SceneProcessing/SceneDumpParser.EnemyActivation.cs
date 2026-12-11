@@ -239,9 +239,11 @@ public sealed partial class SceneDumpParser
         return true;
     }
 
-    private void ReadActivationTransitions(ActivationState state, FleaTouchTransition? touch = null)
+    private Dictionary<string, string>? ReadActivationTransitions(ActivationState state, FleaTouchTransition? touch = null,
+        bool projectPlacement = false)
     {
         var shape = new WorldDataEvidence();
+        var hasEmptyDestination = false;
         var checkEdges = checkFsms is null ? null : new CheckEdges { Unknown = json.Peek() != '[' || state.CheckTransitions is not null };
         if (touch is not null) touch.Invalid |= json.Peek() != '[';
         WorldArray(shape, () =>
@@ -264,7 +266,14 @@ public sealed partial class SceneDumpParser
                         transitionType = WorldText(entry);
                         if (transitionType != "HutongGames.PlayMaker.FsmTransition") entry.Invalid = true;
                         break;
-                    case "toState": target = WorldText(entry); break;
+                    case "toState":
+                        target = WorldText(entry, allowEmpty: projectPlacement);
+                        if (projectPlacement)
+                        {
+                            hasEmptyDestination |= target == "";
+                            if (target is { Length: > 0 } && string.IsNullOrWhiteSpace(target)) entry.Invalid = true;
+                        }
+                        break;
                     case "fsmEvent":
                         eventWrappers++;
                         var wrapper = WorldMembers(entry, field =>
@@ -316,7 +325,15 @@ public sealed partial class SceneDumpParser
             shape.HasExportError |= entry.HasExportError;
         });
         if (checkEdges is not null) state.CheckTransitions = checkEdges;
-        state.TransitionsValid = !shape.Invalid && !shape.HasExportError;
+        var validShape = !shape.Invalid && !shape.HasExportError;
+        state.TransitionsValid = validShape && !hasEmptyDestination;
+        if (!projectPlacement || !validShape) return null;
+
+        // Count all event claims in the existing map before omitting empty
+        // destinations. An empty claim cannot supply an edge or hide a duplicate.
+        return hasEmptyDestination
+            ? state.Transitions.Where(edge => edge.Value.Length != 0).ToDictionary(edge => edge.Key, edge => edge.Value, StringComparer.Ordinal)
+            : state.Transitions;
     }
 
     private static void DecodeActivationActions(ActivationState state, ActivationPools pools, HashSet<string> fields,

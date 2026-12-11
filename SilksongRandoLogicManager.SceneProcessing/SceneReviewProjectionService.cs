@@ -246,16 +246,19 @@ public sealed class SceneReviewProjectionService
             if (draft.AuthoredName is { } authored) { drafts[node.Id] = draft with { FriendlyName = authored }; continue; }
             var basis = node.JournalName ?? node.Name;
             var enemy = node.Classification == SceneDumpClassification.Enemy;
-            if (enemy && node.JournalName is { } journal &&
-                canonicalNames.TryGetValue(RequirementCatalogueLanguage.NormalizeIdentification(journal), out var canonical))
-                basis = canonical;
+            if (enemy && node.JournalName is { } journal)
+                basis = JournalDisplayName(journal);
             drafts[node.Id] = draft with { FriendlyName = Reserve(basis, enemy) };
         }
         if (spawners is not null)
             foreach (var (id, draft) in spawners.ToArray())
                 if (draft.Disposition == SceneSpawnerDisposition.Create)
                     spawners[id] = draft with { FriendlyName = draft.AuthoredName ?? Reserve(
-                        draft.Candidate.JournalName is { } journal ? $"{journal} Spawner" : "Spawner", true) };
+                        draft.Candidate.JournalName is { } journal ? $"{JournalDisplayName(journal)} Spawner" : "Spawner", true) };
+
+        string JournalDisplayName(string journal) =>
+            canonicalNames.TryGetValue(RequirementCatalogueLanguage.NormalizeIdentification(journal), out var canonical)
+                ? canonical : journal;
 
         string Reserve(string basis, bool numbered)
         {
