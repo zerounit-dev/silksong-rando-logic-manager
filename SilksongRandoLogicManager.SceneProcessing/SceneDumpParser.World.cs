@@ -67,31 +67,45 @@ public sealed partial class SceneDumpParser
     }
 
     // Exact finite owned schemas. No retained JSON, expression tree or recursive proximity matching.
-    private HashSet<string> WorldMembers(WorldDataEvidence world, Action<string> read, WorldDataEvidence? documentaryHeader = null)
+    private HashSet<string> WorldMembers(WorldDataEvidence world, Action<string> read, WorldDataEvidence? documentaryHeader = null,
+        JournalBoundary? journal = null)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        if (!json.TryConsume('{')) { world.Invalid = true; if (documentaryHeader is not null) documentaryHeader.Invalid = true; WorldSkip(world); return seen; }
+        if (!json.TryConsume('{'))
+        {
+            journal?.Reject();
+            world.Invalid = true;
+            if (documentaryHeader is not null) documentaryHeader.Invalid = true;
+            WorldSkip(world);
+            return seen;
+        }
         while (!json.TryConsume('}'))
         {
             var property = json.ReadPropertyName();
             json.Expect(':');
             if (!seen.Add(property) || property == "error") { world.Invalid = true; world.HasExportError = true; if (documentaryHeader is not null) documentaryHeader.Invalid = true; }
+            var observingScalar = ObserveContainerValue(journal);
             read(property);
-            json.TryConsume(',');
+            ReadContainerSeparator('}', journal, observingScalar);
         }
         return seen;
     }
 
-    private void WorldArray(WorldDataEvidence world, Action read)
+    private void WorldArray(WorldDataEvidence world, Action read, JournalBoundary? journal = null)
     {
-        if (!json.TryConsume('[')) { world.Invalid = true; WorldSkip(world); return; }
-        while (!json.TryConsume(']')) { read(); json.TryConsume(','); }
+        if (!json.TryConsume('[')) { journal?.Reject(); world.Invalid = true; WorldSkip(world); return; }
+        while (!json.TryConsume(']'))
+        {
+            var observingScalar = ObserveContainerValue(journal);
+            read();
+            ReadContainerSeparator(']', journal, observingScalar);
+        }
     }
 
-    private List<T> WorldValues<T>(WorldDataEvidence world, Func<T> read)
+    private List<T> WorldValues<T>(WorldDataEvidence world, Func<T> read, JournalBoundary? journal = null)
     {
         List<T> values = [];
-        WorldArray(world, () => values.Add(read()));
+        WorldArray(world, () => values.Add(read()), journal);
         return values;
     }
 
@@ -117,18 +131,23 @@ public sealed partial class SceneDumpParser
         return value;
     }
 
-    private int? WorldIndex(WorldDataEvidence world)
+    private int? WorldIndex(WorldDataEvidence world) => WorldIndex(world, false, out _);
+
+    private int? WorldIndex(WorldDataEvidence world, bool observeExactIndex, out bool exactIndex)
     {
-        var number = WorldNumber(world);
+        var number = WorldNumber(world, observeExactIndex, out exactIndex);
         var value = number is >= int.MinValue and <= int.MaxValue && Math.Truncate(number.Value) == number.Value ? (int?)number.Value : null;
         if (value is null or < 0) world.Invalid = true;
         return value;
     }
 
-    private double? WorldNumber(WorldDataEvidence world)
+    private double? WorldNumber(WorldDataEvidence world) => WorldNumber(world, false, out _);
+
+    private double? WorldNumber(WorldDataEvidence world, bool observeExactIndex, out bool exactIndex)
     {
+        exactIndex = false;
         if (json.Peek() is not ('-' or >= '0' and <= '9' or 'n')) { world.Invalid = true; WorldSkip(world); return null; }
-        var value = json.ReadNullableDouble();
+        var value = json.ReadNullableDouble(observeExactIndex, out exactIndex);
         if (value is null || !double.IsFinite(value.Value)) world.Invalid = true;
         return value;
     }

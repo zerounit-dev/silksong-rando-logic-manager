@@ -50,21 +50,64 @@
                                 AcceptReview="AcceptReview" AcceptDraft="AcceptDraft" ClassificationChanged="SetClassification" DispositionChanged="SetExploreDisposition" />
 
             <div class="scene-reconcile-scroll" hidden="@(!reconciling)">
-                <section class="scene-reconcile-bounds">
-                    <strong>Bounds</strong>
-                    @if (review.SceneUnitSize is { } parsed)
-                    {
-                        <div>current min @Value(EffectiveTargetRoom?.SceneMinX ?? 0), @Value(EffectiveTargetRoom?.SceneMinY ?? 0); max <span class="@(BoundsChanged ? "scene-current-change" : null)">@Value(EffectiveTargetRoom?.SceneMaxX), @Value(EffectiveTargetRoom?.SceneMaxY)</span></div>
-                        <div class="@(BoundsChanged ? "scene-incoming-change" : null)">proposed min @Value(EffectiveTargetRoom?.SceneMinX ?? 0), @Value(EffectiveTargetRoom?.SceneMinY ?? 0); max @Value(ProposedMaxX), @Value(ProposedMaxY)</div>
-                        @if (EffectiveTargetRoom is { } existing && (existing.SceneMaxX is null) != (existing.SceneMaxY is null)) { <p>Existing incomplete bounds are kept unchanged.</p> }
-                        @if (ShowReplacementDimensions)
-                        {
-                            <div class="scene-dimension-draft"><span>replace current maxima</span><label>max X <input type="number" step="any" disabled="@DraftBlocked" @bind:get="replacementWidth" @bind:set="value => { if (AcceptDraft(renderedModalReview)) replacementWidth = value; }" /></label><label>max Y <input type="number" step="any" disabled="@DraftBlocked" @bind:get="replacementHeight" @bind:set="value => { if (AcceptDraft(renderedModalReview)) replacementHeight = value; }" /></label></div>
-                        }
-                         <label><input type="checkbox" checked="@applyBounds" disabled="@DraftBlocked" @onchange="(args => { if (AcceptDraft(renderedModalReview)) applyBounds = args.Value is true; })" /> Apply bounds</label>
+                <fieldset class="scene-reconcile-bounds">
+                    <legend>Bounds</legend>
+                    @{
+                        var bounds = Bounds;
+                        var original = bounds.Original;
+                        var candidate = review.BoundsCandidate;
+                        var edited = candidate is not null && (ProposedMaxX != candidate.Maxima.Width || ProposedMaxY != candidate.Maxima.Height);
+                        var warning = BoundsSourceWarning();
                     }
-                    else { <p>The incoming dimensions could not be verified. Bounds will not change.</p> }
-                </section>
+                    <div class="scene-bounds-rows">
+                        <div class="scene-bounds-row">
+                            <label><input type="radio" name="scene-bounds-choice" checked="@(!useNewBounds)" disabled="@DraftBlocked"
+                                          aria-describedby="scene-old-bounds-min scene-old-bounds-max scene-old-bounds-detail"
+                                          @onchange="(() => SelectBounds(renderedModalReview, false))" /> Old</label>
+                            <span id="scene-old-bounds-min">@(bounds.CanInitialize ? null : $"Min {BoundsPair(original.MinX, original.MinY)}")</span>
+                            <span id="scene-old-bounds-max">@(bounds.CanInitialize ? null : $"Max {BoundsPair(original.MaxX, original.MaxY)}")</span>
+                            <span id="scene-old-bounds-detail">
+                                @if (!HasBoundsTarget) { <text>No target selected</text> }
+                                else if (bounds.CanInitialize) { <text>No saved bounds</text> }
+                                else if (bounds.Partial) { <text>Incomplete saved bounds are kept unchanged</text> }
+                                else if (bounds.Differs(ProposedMaxX, ProposedMaxY))
+                                {
+                                    <span class="scene-bounds-warning"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> Differs from incoming bounds</span>
+                                }
+                            </span>
+                        </div>
+                        <div class="scene-bounds-row">
+                            <label><input type="radio" name="scene-bounds-choice" checked="@useNewBounds" disabled="@(DraftBlocked || !CanSelectNewBounds)"
+                                          aria-describedby="scene-new-bounds-min scene-new-bounds-max scene-new-bounds-detail"
+                                          @onchange="(() => SelectBounds(renderedModalReview, true))" /> New</label>
+                            <span id="scene-new-bounds-min">@(candidate is null || !HasBoundsTarget ? null : $"Min {BoundsPair(original.MinX, original.MinY)}")</span>
+                            <div id="scene-new-bounds-max">
+                                @if (useNewBounds && bounds.CanEditReplacement)
+                                {
+                                    <div class="scene-dimension-draft">
+                                        <label>Max X <input type="number" step="any" disabled="@DraftBlocked" @bind:get="replacementWidth" @bind:set="value => { if (AcceptDraft(renderedModalReview)) replacementWidth = value; }" /></label>
+                                        <label>Max Y <input type="number" step="any" disabled="@DraftBlocked" @bind:get="replacementHeight" @bind:set="value => { if (AcceptDraft(renderedModalReview)) replacementHeight = value; }" /></label>
+                                    </div>
+                                }
+                                else if (candidate is not null) { <text>Max @BoundsPair(ProposedMaxX, ProposedMaxY)</text> }
+                            </div>
+                            <span id="scene-new-bounds-detail">
+                                @if (candidate is null) { <text>No usable bounds in scene dump</text> }
+                                else
+                                {
+                                    @if (edited) { <text>Edited maxima · Original: </text> }
+                                    <span>@BoundsSource</span>
+                                    @if (warning is not null)
+                                    {
+                                        <span class="scene-bounds-warning"> · <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> @warning</span>
+                                    }
+                                    @if (HasBoundsTarget && !bounds.Fits(ProposedMaxX, ProposedMaxY)) { <text> · Invalid resulting bounds</text> }
+                                    else if (HasBoundsTarget && !bounds.CanSelectNew && !bounds.Partial) { <text> · Saved maxima cannot be replaced</text> }
+                                }
+                            </span>
+                        </div>
+                    </div>
+                </fieldset>
                 @foreach (var category in new[] { SceneDumpClassification.Exit, SceneDumpClassification.Check, SceneDumpClassification.Enemy })
                 {
                     var enemy = category == SceneDumpClassification.Enemy;
@@ -218,7 +261,7 @@
     private SceneWorkbenchTargets Targets => targets!;
     private SceneReviewExplore? explore;
     private int classificationRevision;
-    private bool reconciling, applyBounds = true;
+    private bool reconciling, useNewBounds;
     private bool isApplying => Busy || CanInteract?.Invoke() == false;
     private bool DraftBlocked => isApplying || CanEditDraft?.Invoke() == false;
     private readonly HashSet<Guid> archives = [];
@@ -246,14 +289,16 @@
         (preview.MatchingRooms.Count == 0 || spawnerDrafts.Count == 0 ||
             ActiveDrafts.Any(d => d.Apply && !d.Unresolved) || archives.Any(id => !Assigned(id)) ||
             spawnerDrafts.Values.Any(d => d.Apply && d.Disposition == SceneSpawnerDisposition.Create) ||
-            applyBounds && review?.SceneUnitSize is not null && (EffectiveTargetRoom is null or { SceneMaxX: null, SceneMaxY: null } || ShowReplacementDimensions));
+            useNewBounds && CanSelectNewBounds && (Bounds.CanInitialize || Bounds.CanEditReplacement));
     private IEnumerable<SceneReviewImportDraft> ActiveDrafts => review is null ? [] : Flatten(review.RootObjects).Where(node => SceneDumpIdentity.IsImportable(node.Classification)).Select(Draft);
     private SceneReviewExploreView ExploreView => new(review!, classificationRevision, originalCandidates, originalClassifications,
         preview!.ObjectMatches, Targets, drafts, assignmentCounts, previewPointsById, PreviewFrame, EffectiveTargetRoom?.ImageUrl);
     private SceneImportRoom? EffectiveTargetRoom => targetRoomId is { } id ? preview?.MatchingRooms.SingleOrDefault(room => room.Id == id) : preview?.MatchingRooms.Count == 1 ? preview.MatchingRooms[0] : null;
-    private SceneUnitSize? CurrentDimensions => EffectiveTargetRoom is { SceneMaxX: { } width, SceneMaxY: { } height } ? new SceneUnitSize(width, height) : null;
-    private bool ShowReplacementDimensions => review?.SceneUnitSize is { } parsed && CurrentDimensions is { } current && (current.Width != parsed.Width || current.Height != parsed.Height);
-    private SceneUnitSize? ReplacementDimensions => ShowReplacementDimensions && replacementWidth is { } width && replacementHeight is { } height ? new SceneUnitSize(width, height) : null;
+    private SceneWorkbenchBounds Bounds => new(EffectiveTargetRoom, review?.BoundsCandidate);
+    private bool IsNewRoom => preview?.MatchingRooms.Count == 0;
+    private bool HasBoundsTarget => IsNewRoom || EffectiveTargetRoom is not null;
+    private bool CanSelectNewBounds => HasBoundsTarget && Bounds.CanSelectNew;
+    private SceneUnitSize? ReplacementDimensions => Bounds.CanEditReplacement && replacementWidth is { } width && replacementHeight is { } height ? new SceneUnitSize(width, height) : null;
     private SceneReviewBounds? PreviewFrame
     {
         get
@@ -265,11 +310,46 @@
                 ? new(0, -size.Height, size.Width, size.Height) : null;
         }
     }
-    private double? ProposedMaxX => EffectiveTargetRoom is null || EffectiveTargetRoom is { SceneMaxX: null, SceneMaxY: null }
-        ? review?.SceneUnitSize?.Width : ShowReplacementDimensions ? replacementWidth : EffectiveTargetRoom.SceneMaxX;
-    private double? ProposedMaxY => EffectiveTargetRoom is null || EffectiveTargetRoom is { SceneMaxX: null, SceneMaxY: null }
-        ? review?.SceneUnitSize?.Height : ShowReplacementDimensions ? replacementHeight : EffectiveTargetRoom.SceneMaxY;
-    private bool BoundsChanged => EffectiveTargetRoom?.SceneMaxX != ProposedMaxX || EffectiveTargetRoom?.SceneMaxY != ProposedMaxY;
+    private double? ProposedMaxX => Bounds.CanEditReplacement ? replacementWidth : review?.BoundsCandidate?.Maxima.Width;
+    private double? ProposedMaxY => Bounds.CanEditReplacement ? replacementHeight : review?.BoundsCandidate?.Maxima.Height;
+    private string BoundsSource => review?.BoundsCandidate is { ActiveSceneName: { } active } candidate && active != candidate.DumpSceneName
+        ? $"Scene dump (active scene {active})" : "Scene dump";
+
+    private string? BoundsSourceWarning()
+    {
+        if (review?.BoundsCandidate is not { } candidate) return null;
+        var target = IsNewRoom ? review.SceneName : EffectiveTargetRoom?.InGameId;
+        var knownTarget = !string.IsNullOrWhiteSpace(target);
+        var active = candidate.ActiveSceneName;
+        var dump = candidate.DumpSceneName;
+        // Normalize only the comparison to an existing room's stored game ID.
+        if (active is not null && knownTarget &&
+            !(IsNewRoom ? active == target : string.Equals(active.Trim(), target!.Trim(), StringComparison.OrdinalIgnoreCase)))
+            return $"Reported for {active}";
+        if (active is not null && dump is not null && active != dump)
+            return $"Reported for {active}; dump names {dump}";
+        if ((active ?? dump) is { } mapReference)
+        {
+            if (candidate.SelectedMapSceneName is { } selected && selected != mapReference)
+                return $"Game map names {selected}";
+            if (candidate.PreferredMapSceneName is { } preferred && preferred != mapReference)
+                return $"Game map names {preferred}";
+        }
+        if (candidate.CorroboratingSize is { } mapSize && mapSize != candidate.Maxima)
+            return $"Game map reports {BoundsValue(mapSize.Width)} x {BoundsValue(mapSize.Height)}";
+        if (candidate.MapMatchStatus == "missing") return "No matching game map record";
+        if (candidate.MapMatchStatus == "ambiguous") return "Multiple matching game map records";
+        if (active is null) return "Reporting scene not established";
+        if (dump is null) return "Dump scene not established";
+        if (!knownTarget) return "Target scene not established";
+        if (candidate.CorroboratingSize is null) return "Matching game map size not established";
+        return candidate.GameSizeMarkedValid switch
+        {
+            true => null, // Exact capture names, equal corroborating size, and a consistent target.
+            false => "Game-reported size marked invalid",
+            null => "Game-reported size validity not established"
+        };
+    }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -331,7 +411,7 @@
                     !ReferenceEquals(priorPreview?.Checks, preview.Checks))
                     targets = new(preview, EffectiveTargetRoomId);
                 InitializeDrafts(review!);
-                ResetReplacementDimensions();
+                ResetBounds(); // Explicit current-record restart discards room-dependent drafts.
                 return;
             }
             preparedPreview = Preview;
@@ -340,7 +420,6 @@
             review = parsed;
             classificationRevision = 0;
             reconciling = false;
-            applyBounds = true;
             originalCandidates.Clear();
             originalClassifications.Clear();
             foreach (var node in Flatten(parsed.RootObjects))
@@ -352,7 +431,7 @@
             targetRoomId = parsedPreview.MatchingRooms.Count == 1 ? parsedPreview.MatchingRooms[0].Id : null;
             targets = new(parsedPreview, EffectiveTargetRoomId);
             InitializeDrafts(parsed);
-            ResetReplacementDimensions();
+            ResetBounds();
             allPreviewPoints = ReviewProjection.CreatePoints(parsed.RootObjects);
             previewPointsById = allPreviewPoints.ToDictionary(point => point.Id);
     }
@@ -392,12 +471,18 @@
         ReconcileDrafts(roomChanged: true);
         ReconcileSpawnerDrafts();
         AllocateNames();
-        ResetReplacementDimensions();
+        if (roomId != priorRoomId) ResetBounds();
     }
-    private void ResetReplacementDimensions()
+    private void ResetBounds()
     {
-        replacementWidth = review?.SceneUnitSize?.Width;
-        replacementHeight = review?.SceneUnitSize?.Height;
+        replacementWidth = review?.BoundsCandidate?.Maxima.Width;
+        replacementHeight = review?.BoundsCandidate?.Maxima.Height;
+        useNewBounds = IsNewRoom && CanSelectNewBounds;
+    }
+
+    private void SelectBounds(SceneDumpReview renderedReview, bool useNew)
+    {
+        if (AcceptDraft(renderedReview) && (!useNew || CanSelectNewBounds)) useNewBounds = useNew;
     }
 
     private Guid? EffectiveTargetRoomId => targetRoomId ?? (preview?.MatchingRooms.Count == 1 ? preview.MatchingRooms[0].Id : null);
@@ -417,7 +502,8 @@
     private static string CompactPosition(double? x, double? y, double? z) => $"{Value(x)}, {Value(y)}" + (z is { } raw && raw != 0 ? $", { (Math.Abs(raw) < .005 ? raw.ToString("G", System.Globalization.CultureInfo.InvariantCulture) : Value(raw))}" : string.Empty);
     private static string Value(double? value) => value?.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) ?? "-";
     private static string N(double value) => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
-    private static string Dimensions(SceneUnitSize? dimensions) => dimensions is { } value ? $"{Value(value.Width)} x {Value(value.Height)}" : "unavailable";
+    private static string BoundsValue(double? value) => value?.ToString("G", System.Globalization.CultureInfo.InvariantCulture) ?? "-";
+    private static string BoundsPair(double? x, double? y) => $"({BoundsValue(x)}, {BoundsValue(y)})";
     private void InitializeDrafts(SceneDumpReview parsed)
     {
         drafts.Clear();
@@ -541,14 +627,12 @@
         importError = null;
         try
         {
-            if (applyBounds && ShowReplacementDimensions && ReplacementDimensions is null)
-                throw new SceneWorkbenchValidationException("Enter both replacement maxima, or uncheck Apply bounds.");
             var rows = ActiveDrafts.Select(draft => new SceneWorkbenchRow(new(draft.ObjectId, draft.Mode, draft.ExistingRecordId, draft.FriendlyName), draft.Apply, draft.Unresolved, draft.Requirements, draft.Notes)).ToArray();
             var archiveCommands = new[] { SceneDumpClassification.Exit, SceneDumpClassification.Check, SceneDumpClassification.Enemy }
                 .SelectMany(category => Targets.For(category).Records.Where(record => archives.Contains(record.Id)).Select(record => new SceneWorkbenchArchive(record.Id, category))).ToArray();
             var locations = spawnerDrafts.Values.Where(draft => draft.Apply && draft.Disposition == SceneSpawnerDisposition.Create)
                 .Select(draft => new SceneSpawnerCreateChoice(draft.Candidate.Id, draft.FriendlyName)).ToArray();
-            await Apply.InvokeAsync(new(targetRoomId, rows, archiveCommands, applyBounds, applyBounds ? ReplacementDimensions : null)
+            await Apply.InvokeAsync(new(targetRoomId, rows, archiveCommands, useNewBounds, useNewBounds ? ReplacementDimensions : null)
                 { SpawnerCreates = locations });
         }
         catch (SceneWorkbenchValidationException exception)

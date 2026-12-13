@@ -44,6 +44,7 @@ public sealed partial class SceneDumpParser
         SceneMapContextEvidence? mapContext = null;
         var roots = new List<SceneDumpObject>();
         bool hasSceneName = false, hasRoots = false, hasCaptureArray = false, reliablePlacementRoot = true;
+        bool hasDumpStage = false, hasMapContext = false, repeatedBoundsContainer = false, repeatedSceneName = false;
         while (!json.TryConsume('}'))
         {
             var property = json.ReadPropertyName();
@@ -52,10 +53,13 @@ public sealed partial class SceneDumpParser
             {
                 case "name":
                     reliablePlacementRoot &= !hasSceneName;
+                    repeatedSceneName |= hasSceneName;
                     hasSceneName = true;
                     sceneName = json.ReadNullableString() ?? string.Empty;
                     break;
                 case "dumpStage":
+                    repeatedBoundsContainer |= hasDumpStage;
+                    hasDumpStage = true;
                     dumpStage = json.ReadNullableString();
                     break;
                 case "rootObjects":
@@ -66,6 +70,8 @@ public sealed partial class SceneDumpParser
                     reliablePlacementRoot &= reliableRoots;
                     break;
                 case "mapContext":
+                    repeatedBoundsContainer |= hasMapContext;
+                    hasMapContext = true;
                     mapContext = ParseMapContext();
                     break;
                 case "sceneLoad" or "sceneReady" when readPlacement:
@@ -89,7 +95,12 @@ public sealed partial class SceneDumpParser
         }
 
         AssignEnemyIdentityPaths(roots, null);
-        var review = new SceneDumpReview(sceneName, roots, warnings.ToArray(), VerifiedSceneUnitSize(sceneName, dumpStage, mapContext));
+        var review = new SceneDumpReview(sceneName, roots, warnings.ToArray(), VerifiedSceneUnitSize(sceneName, dumpStage, mapContext))
+        {
+            BoundsCandidate = readPlacement && !repeatedBoundsContainer
+                ? ReadBoundsCandidate(dumpStage, mapContext, !repeatedSceneName && ReadableIdentity(sceneName) ? sceneName : null)
+                : null
+        };
         ScenePlacementWorldResolver.Apply(review);
         SceneEnemySpawnNotesResolver.Apply(review);
         return review;
@@ -110,12 +121,12 @@ public sealed partial class SceneDumpParser
             json.Expect(':');
             switch (property)
             {
-                case "metadata": ParseMapMetadata(evidence); break;
-                case "gameMapCurrentSceneSize": ParseMapCurrentSceneSize(evidence); break;
-                case "gameMapCurrentSceneSizeValid": evidence.CurrentSizeValid = json.ReadNullableBoolean(); break;
-                case "mapMatchStatus": evidence.MapMatchStatus = json.ReadNullableString(); break;
-                case "selectedMapSceneName": evidence.SelectedMapSceneName = json.ReadNullableString(); break;
-                case "selectedMapScene": ParseSelectedMapScene(evidence); break;
+                case "metadata": evidence.Observe(MapField.Metadata); ParseMapMetadata(evidence); break;
+                case "gameMapCurrentSceneSize": evidence.Observe(MapField.CurrentSize); ParseMapCurrentSceneSize(evidence); break;
+                case "gameMapCurrentSceneSizeValid": evidence.Observe(MapField.CurrentValid); evidence.CurrentSizeValid = json.ReadNullableBoolean(); break;
+                case "mapMatchStatus": evidence.Observe(MapField.MatchStatus); evidence.MapMatchStatus = json.ReadNullableString(); break;
+                case "selectedMapSceneName": evidence.Observe(MapField.SelectedName); evidence.SelectedMapSceneName = json.ReadNullableString(); break;
+                case "selectedMapScene": evidence.Observe(MapField.SelectedScene); ParseSelectedMapScene(evidence); break;
                 default: json.SkipValue(); break;
             }
 
@@ -137,7 +148,11 @@ public sealed partial class SceneDumpParser
         {
             var property = json.ReadPropertyName();
             json.Expect(':');
-            if (property == "activeSceneName") evidence.ActiveSceneName = json.ReadNullableString();
+            if (property == "activeSceneName")
+            {
+                evidence.Observe(MapField.ActiveName);
+                evidence.ActiveSceneName = json.ReadNullableString();
+            }
             else json.SkipValue();
             json.TryConsume(',');
         }
@@ -151,15 +166,32 @@ public sealed partial class SceneDumpParser
             return;
         }
 
+        double? width = null, height = null;
+        bool sawX = false, sawY = false, repeatedAxis = false;
         while (!json.TryConsume('}'))
         {
             var property = json.ReadPropertyName();
             json.Expect(':');
-            if (property == "x") evidence.CurrentWidth = json.ReadNullableDouble();
-            else if (property == "y") evidence.CurrentHeight = json.ReadNullableDouble();
+            if (property == "x")
+            {
+                repeatedAxis |= sawX;
+                sawX = true;
+                evidence.CurrentWidth = width = json.ReadNullableDouble();
+            }
+            else if (property == "y")
+            {
+                repeatedAxis |= sawY;
+                sawY = true;
+                evidence.CurrentHeight = height = json.ReadNullableDouble();
+            }
             else json.SkipValue();
             json.TryConsume(',');
         }
+
+        // Keep legacy accumulation above for verified-only consumers. A Reconcile
+        // candidate must obtain both axes from one size object, once per axis.
+        evidence.CurrentSizePair = !repeatedAxis && width is { } x && height is { } y && SceneBounds.HasUsableScales(x, y)
+            ? (x, y) : null;
     }
 
     private void ParseSelectedMapScene(SceneMapContextEvidence evidence)
@@ -174,7 +206,11 @@ public sealed partial class SceneDumpParser
         {
             var property = json.ReadPropertyName();
             json.Expect(':');
-            if (property == "sceneSize") ParseSelectedSceneSize(evidence);
+            if (property == "sceneSize")
+            {
+                evidence.Observe(MapField.SceneSize);
+                ParseSelectedSceneSize(evidence);
+            }
             else json.SkipValue();
             json.TryConsume(',');
         }
@@ -192,7 +228,11 @@ public sealed partial class SceneDumpParser
         {
             var property = json.ReadPropertyName();
             json.Expect(':');
-            if (property == "preferred") ParsePreferredSceneSize(evidence);
+            if (property == "preferred")
+            {
+                evidence.Observe(MapField.PreferredSize);
+                ParsePreferredSceneSize(evidence);
+            }
             else json.SkipValue();
             json.TryConsume(',');
         }
@@ -212,10 +252,10 @@ public sealed partial class SceneDumpParser
             json.Expect(':');
             switch (property)
             {
-                case "sceneName": evidence.PreferredSceneName = json.ReadNullableString(); break;
-                case "width": evidence.PreferredWidth = json.ReadNullableDouble(); break;
-                case "height": evidence.PreferredHeight = json.ReadNullableDouble(); break;
-                case "authoritativeForGameplayConversion": evidence.PreferredAuthoritative = json.ReadNullableBoolean(); break;
+                case "sceneName": evidence.Observe(MapField.PreferredName); evidence.PreferredSceneName = json.ReadNullableString(); break;
+                case "width": evidence.Observe(MapField.PreferredWidth); evidence.PreferredWidth = json.ReadNullableDouble(); break;
+                case "height": evidence.Observe(MapField.PreferredHeight); evidence.PreferredHeight = json.ReadNullableDouble(); break;
+                case "authoritativeForGameplayConversion": evidence.Observe(MapField.PreferredAuthority); evidence.PreferredAuthoritative = json.ReadNullableBoolean(); break;
                 default: json.SkipValue(); break;
             }
 
@@ -240,6 +280,28 @@ public sealed partial class SceneDumpParser
         }
 
         return new SceneUnitSize(width, height);
+    }
+
+    private static SceneDumpBoundsCandidate? ReadBoundsCandidate(string? dumpStage, SceneMapContextEvidence? evidence, string? dumpSceneName)
+    {
+        if (dumpStage != ReadyStage || evidence?.CurrentSizePair is not { } pair || evidence.HasRepeated(MapField.CurrentSize))
+            return null;
+
+        const MapField preferredPath = MapField.SelectedScene | MapField.SceneSize | MapField.PreferredSize;
+        var active = Identity(evidence.ActiveSceneName, MapField.Metadata | MapField.ActiveName);
+        var selected = Identity(evidence.SelectedMapSceneName, MapField.SelectedName);
+        var preferred = Identity(evidence.PreferredSceneName, preferredPath | MapField.PreferredName);
+        var status = evidence.HasRepeated(MapField.MatchStatus) ? null : evidence.MapMatchStatus;
+        var mapSize = active is not null && status == "unambiguous" && selected == active && preferred == active &&
+            !evidence.HasRepeated(MapField.PreferredWidth | MapField.PreferredHeight | MapField.PreferredAuthority) && evidence.PreferredAuthoritative is true &&
+            evidence is { PreferredWidth: { } mapWidth, PreferredHeight: { } mapHeight } &&
+            SceneBounds.HasUsableScales(mapWidth, mapHeight)
+            ? new SceneUnitSize(mapWidth, mapHeight) : null;
+        return new(new(pair.Width, pair.Height), dumpSceneName, active, selected, preferred, status, mapSize,
+            evidence.HasRepeated(MapField.CurrentValid) ? null : evidence.CurrentSizeValid);
+
+        string? Identity(string? value, MapField fields) =>
+            !evidence.HasRepeated(fields) && ReadableIdentity(value) ? value : null;
     }
 
     private List<SceneDumpObject> ParseObjects(string context, out bool reliable)
@@ -1076,7 +1138,9 @@ public sealed partial class SceneDumpParser
         List<string?> names = [], parameterNames = [], parameterTypes = [];
         List<bool?> enabled = [];
         List<int?> starts = [], positions = [];
-        List<SceneReference> objects = [];
+        var exactJournalStarts = true;
+        List<bool> exactJournalPositions = [];
+        List<JournalObjectSlot> objects = [];
         List<bool>? fleaObjects = placementActions is null ? null : [];
         List<FsmValue<SceneWorldReference>?>? checkObjects = checkActions is null ? null : [];
         List<CheckEnum?> checkEnums = [];
@@ -1095,8 +1159,15 @@ public sealed partial class SceneDumpParser
         var arrayTypes = new List<string?>();
         var placementFields = new HashSet<string>(StringComparer.Ordinal);
         var badPlacementFields = new HashSet<string>(StringComparer.Ordinal);
+        var journalFields = new HashSet<string>(StringComparer.Ordinal);
+        var journalBoundary = new JournalBoundary();
+        var readableJournalBinding = true;
         var actionFields = WorldMembers(world, property =>
         {
+            if (property is "$type" or "actionNames" or "actionEnabled" or "actionStartIndex" or
+                "paramName" or "paramDataType" or "paramDataPos" or "fsmObjectParams")
+                readableJournalBinding &= journalFields.Add(property);
+            else if (property == "error") readableJournalBinding = false;
             if (placementActions is not null && (!placementFields.Add(property) ||
                 property != "$type" && property != "error" && json.Peek() != '['))
                 badPlacementFields.Add(property);
@@ -1104,18 +1175,35 @@ public sealed partial class SceneDumpParser
             {
                 case "$type":
                     var wrapper = WorldText(world);
+                    readableJournalBinding &= wrapper == "HutongGames.PlayMaker.ActionData";
                     if (wrapper != "HutongGames.PlayMaker.ActionData") { world.Invalid = true; actionHeader.Invalid = true; }
                     if (wrapper != "HutongGames.PlayMaker.ActionData") badPlacementFields.Add(property);
                     break;
-                case "actionNames": names = WorldValues(world, () => WorldText(world)); break;
-                case "actionEnabled": enabled = WorldValues(world, () => WorldBoolean(world)); break;
-                case "actionStartIndex": starts = WorldValues(world, () => WorldIndex(world)); break;
-                case "paramName": parameterNames = WorldValues(world, () => WorldText(world, allowEmpty: true)); break;
-                case "paramDataType": parameterTypes = WorldValues(world, () => WorldText(world)); break;
-                case "paramDataPos": positions = WorldValues(world, () => WorldIndex(world)); break;
+                case "actionNames": names = WorldValues(world, () => WorldText(world), journalBoundary); break;
+                case "actionEnabled": enabled = WorldValues(world, () => WorldBoolean(world), journalBoundary); break;
+                case "actionStartIndex":
+                    exactJournalStarts = true;
+                    starts = WorldValues(world, () =>
+                    {
+                        var index = WorldIndex(world, true, out var exact);
+                        exactJournalStarts &= exact;
+                        return index;
+                    }, journalBoundary);
+                    break;
+                case "paramName": parameterNames = WorldValues(world, () => WorldText(world, allowEmpty: true), journalBoundary); break;
+                case "paramDataType": parameterTypes = WorldValues(world, () => WorldText(world), journalBoundary); break;
+                case "paramDataPos":
+                    exactJournalPositions.Clear();
+                    positions = WorldValues(world, () =>
+                    {
+                        var index = WorldIndex(world, true, out var exact);
+                        exactJournalPositions.Add(exact);
+                        return index;
+                    }, journalBoundary);
+                    break;
                 case "fsmObjectParams":
                     checkObjects?.Clear();
-                    objects = ParseValues(() => ParseFsmObjectReference(fleaObjects, checkObjects));
+                    objects = ParseValues(() => ParseFsmObjectReference(fleaObjects, checkObjects), journalBoundary);
                     break;
                 case "fsmEnumParams" when checkActions is not null:
                     checkEnums = WorldValues(new WorldDataEvidence(), ReadCheckEnum); break;
@@ -1138,7 +1226,7 @@ public sealed partial class SceneDumpParser
                     arrayTypes = WorldValues(new WorldDataEvidence(), () => WorldText(new WorldDataEvidence())); break;
                 default: if (!ReadActivationPool(property, activationPools, fleaObjects is not null)) json.SkipValue(); break;
             }
-        }, actionHeader);
+        }, actionHeader, journalBoundary);
         if (checkActions is not null)
             activation.ValidCheckActions = DecodeCheckActions(checkActions, activationPools, placementFields, badPlacementFields, names, enabled, starts,
                 parameterNames, parameterTypes, positions, strings, events, checkObjects!, checkEnums, checkVariables!,
@@ -1156,6 +1244,7 @@ public sealed partial class SceneDumpParser
                 .All(field => placementFields.Contains(field) && !badPlacementFields.Contains(field)))
             DecodePlacementActions(placementActions, activationPools, badPlacementFields, names, enabled, starts, parameterNames,
                 parameterTypes, positions, strings, events, vectors, vectors3, arraySizes, arrayTypes);
+        bool? coherentJournalBinding = null;
         for (var action = 0; action < names.Count; action++)
         {
             if (names[action] is not ("RecordJournalKill" or "RecordJournalKillV2")) continue;
@@ -1172,43 +1261,122 @@ public sealed partial class SceneDumpParser
                 continue;
             }
             var records = 0;
+            var explicitEmpty = false;
+            var readableNames = true;
             for (var parameter = first; parameter < last; parameter++)
             {
-                if (parameterNames[parameter] != "Record") continue;
+                var name = parameterNames[parameter];
+                readableNames &= name is not null && !IsMissingEvidence(name);
+                if (name != "Record") continue;
                 records++;
                 if (parameterTypes[parameter] == "FsmObject" && positions[parameter] is { } index && index >= 0 && index < objects.Count)
-                    AddJournal(evidence, objects[index]);
+                {
+                    var slot = objects[index];
+                    if (slot.ExplicitEmpty)
+                    {
+                        explicitEmpty = true;
+                        if (!exactJournalPositions[parameter]) evidence.Malformed = true;
+                    }
+                    else AddJournal(evidence, slot.Reference);
+                }
                 else evidence.Malformed = true;
             }
+            // Prove the empty binding locally. Unrelated world/action fields
+            // need not be readable, and nonempty journal admission is unchanged.
             if (records != 1) evidence.Malformed = true;
+            else if (explicitEmpty)
+            {
+                coherentJournalBinding ??= HasCoherentJournalBinding();
+                if (coherentJournalBinding is not true || !readableNames) evidence.Malformed = true;
+            }
         }
         return fleaObjects is not null && !placementFields.Contains("error")
             ? DecodeFleaActions(placementFields, badPlacementFields, activationPools, names, enabled, starts,
                 parameterNames, parameterTypes, positions, strings, events, fleaObjects)
             : default;
+
+        bool HasCoherentJournalBinding()
+        {
+            if (!journalBoundary.Valid || !readableJournalBinding || !journalFields.Contains("$type") || !exactJournalStarts ||
+                names.Count != enabled.Count || names.Count != starts.Count ||
+                parameterNames.Count != parameterTypes.Count || parameterNames.Count != positions.Count ||
+                starts.Count == 0 || starts[0] != 0)
+                return false;
+
+            // Equal offsets are valid for parameterless neighbors, but no
+            // parameter can be left unowned or reassigned by a descending start.
+            var previous = 0;
+            foreach (var start in starts)
+            {
+                if (start is not { } offset || offset < previous || offset > parameterNames.Count)
+                    return false;
+                previous = offset;
+            }
+            return true;
+        }
     }
 
-    private SceneReference ParseFsmObjectReference(List<bool>? fleaObjects, List<FsmValue<SceneWorldReference>?>? checkObjects = null)
+    private JournalObjectSlot ParseFsmObjectReference(List<bool>? fleaObjects, List<FsmValue<SceneWorldReference>?>? checkObjects = null)
     {
         SceneReference reference = new(null, null);
         var flea = fleaObjects is null ? null : new FleaItemBinding();
         var capture = checkObjects is null ? null : new CheckFields(RefShape);
+        string? wrapper = null, typeName = null;
+        var literal = false;
+        var nullValue = false;
+        var seen = JournalObjectField.None;
+        var invalid = false;
+        var journalBoundary = new JournalBoundary();
         ParseMembers(property =>
         {
+            var field = property switch
+            {
+                "$type" => JournalObjectField.Wrapper,
+                "typeName" => JournalObjectField.Type,
+                "useVariable" => JournalObjectField.UseVariable,
+                "value" => JournalObjectField.Value,
+                _ => JournalObjectField.None
+            };
+            invalid |= (seen & field) != 0 || property == "error";
+            seen |= field;
             if (property == "value")
             {
                 if (flea is not null) flea.Values++;
-                reference = ParseReference(flea, capture);
+                if (json.Peek() == 'n')
+                {
+                    // Keep ParseReference's existing projections for a non-object
+                    // n-prefixed scalar; require the exact token for journal evidence.
+                    if (capture is not null) { capture.Object = false; capture.Null = true; }
+                    reference = new(null, null);
+                    nullValue = json.SkipScalar("null");
+                }
+                else
+                {
+                    nullValue = false;
+                    reference = ParseReference(flea, capture);
+                }
             }
             else if (flea is not null) ReadFleaBindingMember(flea, property);
+            else if (property == "$type" && json.Peek() == '"') wrapper = json.ReadNullableString();
+            else if (property == "typeName" && json.Peek() == '"') typeName = json.ReadNullableString();
+            else if (property == "useVariable" && json.Peek() == 'f') literal = json.SkipScalar("false");
             else json.SkipValue();
-        }, flea?.Fields);
+        }, flea?.Fields, journalBoundary);
         fleaObjects?.Add(flea!.Verified(reference));
         if (checkObjects is not null)
             checkObjects.Add(flea is { Wrapper: "HutongGames.PlayMaker.FsmObject", UseVariable: bool v, Variable: { } n, Values: 1 } &&
                 !flea.Fields.Invalid && (capture!.Reference() is not null || capture.Null)
                 ? new(v, n, false, capture.Reference() ?? new(null, null, null, true, true)) : null);
-        return reference;
+        if (flea is not null)
+        {
+            wrapper = flea.Wrapper;
+            typeName = flea.ItemType;
+            // The shared member-boundary observation proves that the legacy
+            // Boolean reader did not just consume a false prefix.
+            literal = flea.UseVariable is false;
+        }
+        return new(reference, journalBoundary.Valid && !invalid && nullValue && literal &&
+            wrapper == "HutongGames.PlayMaker.FsmObject" && typeName == "EnemyJournalRecord");
     }
 
     private SceneReference ParseReference(FleaItemBinding? flea = null, CheckFields? capture = null)
@@ -1247,36 +1415,91 @@ public sealed partial class SceneDumpParser
         else evidence.Malformed = true;
     }
 
-    private void ParseMembers(Action<string> read, FleaFields? fields = null)
+    private void ParseMembers(Action<string> read, FleaFields? fields = null, JournalBoundary? journal = null)
     {
-        if (!json.TryConsume('{')) { json.SkipValue(); return; }
+        if (!json.TryConsume('{')) { journal?.Reject(); json.SkipValue(); return; }
         while (!json.TryConsume('}'))
         {
             var property = json.ReadPropertyName();
             json.Expect(':');
             fields?.Observe(property);
+            var observingScalar = ObserveContainerValue(journal);
             read(property);
-            json.TryConsume(',');
+            ReadContainerSeparator('}', journal, observingScalar);
         }
     }
 
-    private void ParseArray(Action read)
+    private void ParseArray(Action read, JournalBoundary? journal)
     {
-        if (!json.TryConsume('[')) { json.SkipValue(); return; }
-        while (!json.TryConsume(']')) { read(); json.TryConsume(','); }
+        if (!json.TryConsume('[')) { journal?.Reject(); json.SkipValue(); return; }
+        while (!json.TryConsume(']'))
+        {
+            var observingScalar = ObserveContainerValue(journal);
+            read();
+            ReadContainerSeparator(']', journal, observingScalar);
+        }
     }
 
-    private List<T> ParseValues<T>(Func<T> read)
+    private List<T> ParseValues<T>(Func<T> read, JournalBoundary? journal)
     {
         List<T> values = [];
-        ParseArray(() => values.Add(read()));
+        ParseArray(() => values.Add(read()), journal);
         return values;
+    }
+
+    private bool ObserveContainerValue(JournalBoundary? journal)
+    {
+        // A legacy bare-token skip can swallow the start of a glued member.
+        // Observe only this value, not the contents of an unrelated container.
+        if (journal is not { Valid: true } || json.Peek() is '"' or '{' or '[') return false;
+        json.BeginSkippedScalarObservation();
+        return true;
+    }
+
+    private void ReadContainerSeparator(char close, JournalBoundary? journal, bool observingScalar)
+    {
+        if (observingScalar && !json.EndSkippedScalarObservation()) journal!.Reject();
+        var comma = json.TryConsume(',');
+        if (journal is not { Valid: true }) return;
+
+        // The legacy loop still owns iteration and the closing token. Peek
+        // only advances over whitespace the next iteration would skip anyway.
+        var next = json.Peek();
+        if (comma ? next is -1 or ',' or ':' or ']' or '}' : next != close)
+            journal.Reject();
+    }
+
+    private sealed class JournalBoundary
+    {
+        public bool Valid { get; private set; } = true;
+        public void Reject() => Valid = false;
     }
 
     private sealed record SceneReference(string? Type, string? Name);
 
+    private readonly record struct JournalObjectSlot(SceneReference Reference, bool ExplicitEmpty);
+
+    [Flags]
+    private enum JournalObjectField { None = 0, Wrapper = 1, Type = 2, UseVariable = 4, Value = 8 }
+
+    [Flags]
+    private enum MapField
+    {
+        Metadata = 1 << 0, ActiveName = 1 << 1, CurrentSize = 1 << 2, CurrentValid = 1 << 3, MatchStatus = 1 << 4,
+        SelectedName = 1 << 5, SelectedScene = 1 << 6, SceneSize = 1 << 7, PreferredSize = 1 << 8, PreferredName = 1 << 9,
+        PreferredWidth = 1 << 10, PreferredHeight = 1 << 11, PreferredAuthority = 1 << 12
+    }
+
     private sealed class SceneMapContextEvidence
     {
+        private MapField seen, repeated;
+        public void Observe(MapField field)
+        {
+            repeated |= seen & field;
+            seen |= field;
+        }
+        public bool HasRepeated(MapField fields) => (repeated & fields) != 0;
+        public (double Width, double Height)? CurrentSizePair { get; set; }
         public string? ActiveSceneName { get; set; }
         public double? CurrentWidth { get; set; }
         public double? CurrentHeight { get; set; }
@@ -1296,6 +1519,7 @@ public sealed class SceneDumpReview(string sceneName, IReadOnlyList<SceneDumpObj
     public IReadOnlyList<SceneDumpObject> RootObjects { get; } = rootObjects;
     public IReadOnlyList<SceneDumpWarning> Warnings { get; } = warnings;
     public SceneUnitSize? SceneUnitSize { get; } = sceneUnitSize;
+    public SceneDumpBoundsCandidate? BoundsCandidate { get; internal init; }
     public IReadOnlyList<SceneSpawnerCandidate> Spawners { get; internal set; } = [];
 }
 
@@ -1399,6 +1623,9 @@ public sealed class SceneDumpTooLargeException(long maximumBytes) : Exception($"
 
 internal sealed class SceneJsonReader(TextReader reader)
 {
+    private bool observeSkippedScalar;
+    private bool cleanSkippedScalarBoundary;
+
     public int Peek()
     {
         SkipWhitespace();
@@ -1455,8 +1682,11 @@ internal sealed class SceneJsonReader(TextReader reader)
     internal static int? LegacyInt(double? number) =>
         number is >= int.MinValue and <= int.MaxValue && Math.Truncate(number.Value) == number.Value ? (int)number.Value : null;
 
-    public double? ReadNullableDouble()
+    public double? ReadNullableDouble() => ReadNullableDouble(false, out _);
+
+    internal double? ReadNullableDouble(bool observeExactIndex, out bool exactIndex)
     {
+        exactIndex = false;
         var first = Peek();
         if (first == 'n')
         {
@@ -1476,7 +1706,16 @@ internal sealed class SceneJsonReader(TextReader reader)
             token.Append((char)reader.Read());
         }
 
-        return double.TryParse(token.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ? value : null;
+        var raw = token.ToString();
+        if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var value)) return null;
+
+        // An integral double may be a rounded fractional or oversized token.
+        // Keep the legacy result; only the journal exception needs dumper syntax.
+        if (observeExactIndex && raw.Length is > 0 and <= 10 && (raw.Length == 1 || raw[0] != '0') &&
+            raw.All(c => c is >= '0' and <= '9') &&
+            int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var integer))
+            exactIndex = value == integer;
+        return value;
     }
 
     public bool? ReadNullableBoolean()
@@ -1520,10 +1759,7 @@ internal sealed class SceneJsonReader(TextReader reader)
                 // start a value, including in recursively skipped arrays.
                 throw Error("Expected a JSON value.");
             default:
-                while (reader.Peek() is var next && next >= 0 && !char.IsWhiteSpace((char)next) && !",]}".Contains((char)next))
-                {
-                    reader.Read();
-                }
+                SkipScalar();
                 return;
         }
     }
@@ -1544,6 +1780,42 @@ internal sealed class SceneJsonReader(TextReader reader)
         while (reader.Peek() is var next && next >= 0 && !char.IsWhiteSpace((char)next) && !",]}".Contains((char)next))
             token.Append((char)reader.Read());
         return token.ToString();
+    }
+
+    // Keep the legacy skipped-token extent; journal evidence can additionally
+    // check for one exact literal without allocating the skipped token.
+    internal bool SkipScalar(string? literal = null)
+    {
+        var observedLiteral = observeSkippedScalar ? reader.Peek() switch
+        {
+            'n' => "null",
+            't' => "true",
+            'f' => "false",
+            _ => null
+        } : null;
+        var expected = literal ?? observedLiteral;
+        var matched = 0;
+        while (reader.Peek() is var next && next >= 0 && !char.IsWhiteSpace((char)next) && !",]}".Contains((char)next))
+        {
+            reader.Read();
+            if (observeSkippedScalar && next is '"' or '{' or '[' or ':') cleanSkippedScalarBoundary = false;
+            if (expected is not null)
+                matched = matched >= 0 && matched < expected.Length && next == expected[matched] ? matched + 1 : -1;
+        }
+        if (observedLiteral is not null && matched != observedLiteral.Length) cleanSkippedScalarBoundary = false;
+        return literal is not null && matched == literal.Length;
+    }
+
+    internal void BeginSkippedScalarObservation()
+    {
+        observeSkippedScalar = true;
+        cleanSkippedScalarBoundary = true;
+    }
+
+    internal bool EndSkippedScalarObservation()
+    {
+        observeSkippedScalar = false;
+        return cleanSkippedScalarBoundary;
     }
 
     private string ReadString()

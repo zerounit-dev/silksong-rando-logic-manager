@@ -562,9 +562,6 @@ html:has(#app .v3-shell), body:has(#app .v3-shell) { min-width: 0; height: auto;
 .scene-review-header p { margin: 0; color: var(--ui-text-muted-cool); font-size: .72rem; }
 .scene-review-header p i { color: var(--ui-text-muted); }
 .scene-dimensions { margin-top: .35rem !important; }
-.scene-dimension-draft { display: flex; flex-wrap: wrap; align-items: end; gap: .35rem .6rem; margin-top: .35rem; font-size: .68rem; }
-.scene-dimension-draft label { display: grid; gap: .12rem; }
-.scene-dimension-draft input { width: 6rem; padding: .12rem .2rem; border: 1px solid var(--ui-border-control); background: transparent; color: inherit; font: inherit; }
 .scene-dimensions-modal { width: min(100%, 26rem); }
 .scene-warning { flex: 0 0 auto; padding: .15rem .28rem; background: var(--appearance-warning-bg,#fff3cd); color: var(--appearance-warning-on-fill, var(--appearance-warning,#856404)); font-size: .68rem; }
 .scene-room-choice { display: flex; flex-wrap: wrap; gap: .2rem .75rem; margin: .3rem 0 0; padding: .2rem .35rem; border: 1px solid var(--ui-border); font-size: .7rem; }
@@ -628,7 +625,16 @@ html:has(#app .v3-shell), body:has(#app .v3-shell) { min-width: 0; height: auto;
 .scene-review-image { pointer-events: none; }
 .scene-review-bounds { fill: none; stroke: white; stroke-width: 1; vector-effect: non-scaling-stroke; pointer-events: none; }
 .scene-reconcile-scroll { flex: 1; min-height: 0; overflow: auto; margin-top: .5rem; }
-.scene-reconcile-bounds { font-size: .7rem; padding: .3rem; border: 1px solid var(--ui-border); }
+.scene-reconcile-bounds { min-inline-size: 0; margin: 0; font-size: .7rem; padding: .3rem; border: 1px solid var(--ui-border); }
+.scene-reconcile-bounds legend { padding-inline: .15rem; font-weight: bold; }
+.scene-bounds-rows { display: grid; grid-template-columns: max-content minmax(0,max-content) minmax(0,max-content) minmax(0,1fr); gap: .3rem .6rem; }
+.scene-bounds-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; overflow-wrap: anywhere; }
+.scene-bounds-row > label { display: flex; align-items: center; gap: .25rem; }
+.scene-bounds-row input[type="radio"] { margin: 0; accent-color: var(--ui-control-accent); }
+.scene-bounds-warning { color: var(--appearance-warning,#856404); }
+.scene-reconcile-bounds .scene-dimension-draft { display: flex; flex-wrap: wrap; align-items: end; gap: .12rem .35rem; font-size: .68rem; }
+.scene-reconcile-bounds .scene-dimension-draft label { display: grid; min-width: 0; max-width: 100%; gap: .12rem; }
+.scene-reconcile-bounds .scene-dimension-draft input { width: 6rem; max-width: 100%; box-sizing: border-box; padding: .12rem .2rem; border: 1px solid var(--ui-border-control); background: transparent; color: inherit; font: inherit; }
 .scene-reconcile-section { margin-top: 1.5rem; }
 .scene-reconcile-section h3 { font-size: .82rem; margin: 0 0 .5rem; }
 .scene-reconcile-section h4 { font-size: .7rem; margin: .4rem 0 .2rem; color: var(--ui-text-muted); }
@@ -643,9 +649,9 @@ html:has(#app .v3-shell), body:has(#app .v3-shell) { min-width: 0; height: auto;
 .scene-target-choice select.scene-target-unmatched { background: var(--appearance-warning-bg,#fff3cd); color: var(--appearance-warning-on-fill, var(--appearance-warning,#332701)); }
 .scene-target-choice select.scene-target-unmatched:disabled { opacity: 1; -webkit-text-fill-color: var(--appearance-warning-on-fill, var(--appearance-warning,#332701)); }
 .scene-target-choice > i { flex: 0 0 auto; color: var(--appearance-muted,#6c757d); }
-.scene-reconcile-table .scene-current-change, .scene-reconcile-bounds .scene-current-change { color: var(--appearance-danger,#842029); }
-.scene-reconcile-table .scene-current-value, .scene-reconcile-bounds .scene-current-change { text-decoration: line-through; }
-.scene-reconcile-table .scene-incoming-change, .scene-reconcile-bounds .scene-incoming-change { color: var(--appearance-success,#146c43); }
+.scene-reconcile-table .scene-current-change { color: var(--appearance-danger,#842029); }
+.scene-reconcile-table .scene-current-value { text-decoration: line-through; }
+.scene-reconcile-table .scene-incoming-change { color: var(--appearance-success,#146c43); }
 .scene-incoming-table { border-collapse: separate; border-spacing: 0; }
 .scene-incoming-table td, .scene-incoming-table th { border-right: 0; border-bottom: 0; }
 .scene-incoming-table td:last-child, .scene-incoming-table th:last-child { border-right: 1px solid var(--ui-border-grid); }

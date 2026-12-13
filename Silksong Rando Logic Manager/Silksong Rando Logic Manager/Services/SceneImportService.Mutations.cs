@@ -86,7 +86,8 @@ public sealed partial class SceneImportService
                 EnableAnnotation = true, SortOrder = checkOrder++ };
             SetMetadata(t, c.Metadata); createdChecks.Add(t);
         }
-        if (request.Bounds is { } bounds) SetMaxima(room, bounds.MaxX, bounds.MaxY);
+        if (request.Bounds is { } bounds && (room.SceneMaxX != bounds.MaxX || room.SceneMaxY != bounds.MaxY))
+            SetMaxima(room, bounds.MaxX, bounds.MaxY);
         db.AddRange(createdTransitions); db.AddRange(createdChecks);
         await db.SaveChangesAsync();
         await new LogicReferenceResolver(db).ResolveAsync();

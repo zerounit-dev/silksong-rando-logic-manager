@@ -106,24 +106,24 @@ internal static class SceneMutationPreparation
                 node.Classification == SceneDumpClassification.Enemy ? row.Notes : "", node.Classification == SceneDumpClassification.Enemy ? "enemy" : null));
         }
         SceneBoundsMutation? bounds = null;
-        if (command.ApplyBounds && review.SceneUnitSize is { } size)
+        if (command.ApplyBounds)
         {
-            if (!double.IsFinite(size.Width) || !double.IsFinite(size.Height) || size.Width <= 0 || size.Height <= 0)
-                throw Invalid("Scene dimensions require a valid parsed scene size.");
-            var original = new SceneBoundsObservation(room?.SceneMinX ?? 0, room?.SceneMinY ?? 0, room?.SceneMaxX, room?.SceneMaxY);
-            if (original.MaxX is null && original.MaxY is null)
-                bounds = new(SceneBoundsMutationKind.Initialize, original, size.Width, size.Height);
-            else if (command.ReplacementDimensions is { } replacement)
-            {
-                if (original.MaxX is not { } mx || original.MaxY is not { } my || !double.IsFinite(mx) || !double.IsFinite(my) || mx <= 0 || my <= 0 || mx == size.Width && my == size.Height)
-                    throw Invalid("Scene dimensions can only be replaced when complete current dimensions differ from the parsed size.");
-                bounds = new(SceneBoundsMutationKind.Replace, original, replacement.Width, replacement.Height);
-            }
-            if (bounds is not null && (!double.IsFinite(bounds.MaxX) || !double.IsFinite(bounds.MaxY) || bounds.MaxX <= 0 || bounds.MaxY <= 0 ||
-                !SceneBounds.TryGetSize(original.MinX, original.MinY, bounds.MaxX, bounds.MaxY, out _, out _)))
-                throw Invalid("Imported scene maxima must exceed the retained minima and produce finite positive dimensions.");
+            var candidate = review.BoundsCandidate;
+            var proposal = new SceneWorkbenchBounds(room, candidate);
+            if (candidate is null || !proposal.CanSelectNew)
+                throw Invalid("New bounds are unavailable for this room. Select Old to keep the saved bounds.");
+            if (!proposal.CanEditReplacement && command.ReplacementDimensions is not null)
+                throw Invalid("The selected bounds do not allow edited maxima.");
+            var maxima = proposal.CanEditReplacement
+                ? command.ReplacementDimensions ?? throw Invalid("Enter both replacement maxima, or select Old.")
+                : candidate.Maxima;
+            if (!proposal.Fits(maxima.Width, maxima.Height))
+                throw Invalid("New maxima must exceed the retained minima and produce finite positive dimensions. Correct the maxima or select Old.");
+            if (!proposal.IsEqual(maxima))
+                bounds = new(proposal.CanInitialize ? SceneBoundsMutationKind.Initialize : SceneBoundsMutationKind.Replace,
+                    proposal.Original, maxima.Width, maxima.Height);
         }
-        else if (command.ReplacementDimensions is not null) throw Invalid("Scene dimensions can only be replaced from a valid parsed scene size.");
+        else if (command.ReplacementDimensions is not null) throw Invalid("Edited maxima require selecting New bounds.");
         return new(review.SceneName, evidence.Fingerprint, new(room?.Id, room is null ? review.SceneName : null, room is null ? review.SceneName : null),
             evidence.Destinations.Keys, evidence.Destinations.Fingerprint, creates, updates, checks, checkUpdates, enemyUpdates, archives, bounds);
     }
