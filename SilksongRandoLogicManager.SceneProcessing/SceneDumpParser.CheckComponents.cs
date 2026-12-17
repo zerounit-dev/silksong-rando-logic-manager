@@ -27,7 +27,7 @@ public sealed partial class SceneDumpParser
     }
 
     private sealed record CheckOwnerClaim(List<string> Names, List<int?> Locators, List<SceneDumpComponent> Components,
-        bool UnreadableComponents, bool UniqueComponentArray, bool EnvelopeValid)
+        bool UnreadableComponents, bool UniqueComponentArray, bool EnvelopeValid, string? Scene, bool ReadableSaltsporeOwner)
     {
         public bool Claims(string member) => Names.Contains(member) || Names.Count == 0 || Names.Any(n => !ReadableIdentity(n));
         public bool Proves(string member) => EnvelopeValid && Names.Count == 1 && Names[0] == member;
@@ -37,13 +37,15 @@ public sealed partial class SceneDumpParser
 
     private static readonly Dictionary<string, string[]> CheckComponentFields = new(StringComparer.Ordinal)
     {
-        ["CollectableItemPickup"] = ["item", "OnPickup", "OnPickedUp", "OnPickupEnd"],
+        ["CollectableItemPickup"] = ["item", "persistent", "playerDataBool", "pickupFailSendEventUp", "pickupEffect",
+            "extraEffects", "spriteRenderer",
+            "OnPickupStart", "OnPickup", "OnPickedUp", "OnPreviouslyPickedUp", "OnPickupEnd"],
         ["SilkGrubCocoon"] = ["dropItem", "dropItemPrefab"],
         ["RosaryCacheString"] = ["rosaryGroups"],
         ["BreakableHolder"] = ["payoutPerHit", "finalPayout", "forwardToBreakable"],
         ["GeoRock"] = ["geoRockData"],
         ["Breakable"] = ["wholeParts", "hitsToBreak", "persistent", "ignorePersistence", "onBreak"],
-        ["PersistentBoolItem"] = ["itemData", "dontSave"],
+        ["PersistentBoolItem"] = ["itemData", "dontSave", "saveCondition"],
         ["Gate"] = ["deactivateIfOpened", "onOpen", "onOpened", "openChildren"],
         ["Trapdoor"] = ["stayOpen", "closeWaitTime", "persistent", "retractLevers", "cannotCloseTrigger"],
         ["Lever"] = ["canHitTrigger", "persistent", "unlockables", "fsmGates", "OnActivated", "OnStartActivated"],
@@ -59,11 +61,13 @@ public sealed partial class SceneDumpParser
         ["InteractEvents"] = ["inspectText", "yesNoPrompt", "targetFSM", "interactEvent", "interactLabel"],
         ["BasicNPC"] = ["talkText", "giveOnFirstTalk", "giveOnFirstTalkItems", "interactLabel"],
         ["ShopOwner"] = ["stock"],
-        ["PlayerDataTestResponse"] = ["runOn", "test", "IsNotFulfilled"],
+        ["PlayerDataTestResponse"] = ["runOn", "test", "IsFullfilled", "IsNotFulfilled"],
         ["StateChangeSequence"] = ["isCompleteBool", "states", "persistent"],
         ["EventRegister"] = ["subscribedEvent", "targetFsm"],
         ["BattleScene"] = ["waves", "openGatesOnEnd", "setPDBoolOnEnd", "setExtraPDBoolOnEnd"],
         ["SavedItemTrackerMarker"] = ["items"],
+        [SaltsporeType] = ["journalRecord", "heroTrigger"],
+        [TrextantProxy] = ["appearAfter"],
     };
 
     private const string RefShape = "reference";
@@ -72,13 +76,14 @@ public sealed partial class SceneDumpParser
     private static readonly Dictionary<string, string[]> CheckChildFields = new(StringComparer.Ordinal)
     {
         [RefShape] = ["type", "name", "instanceId"],
+        [SaltsporeReferenceShape] = ["type", "name", "instanceId"],
         [EventsShape] = ["$type", "m_PersistentCalls"],
         ["m_PersistentCalls"] = ["$type", "m_Calls"],
         ["m_Calls"] = ["$type", "m_Target", "m_MethodName", "m_Mode", "m_Arguments", "m_CallState"],
         ["m_Arguments"] = ["$type", "m_StringArgument", "m_BoolArgument", "m_IntArgument"],
         ["rosaryGroups"] = ["$type", "RepresentingObjects", "SpawnPrefab"],
         ["geoRockData"] = ["$type", "id", "sceneName"],
-        ["itemData"] = ["$type", "ID", "IsSemiPersistent"],
+        ["itemData"] = ["$type", "ID", "IsSemiPersistent", "SceneName", "Mutator"],
         ["stops"] = ["$type", "CallPlates", "CallPlate", "CallPlateUnlocks"],
         ["retractLevers"] = ["$type", "LeverControl", "Lever"],
         ["bellLocks"] = ["$type", "Root", "PdBool"],
@@ -93,14 +98,18 @@ public sealed partial class SceneDumpParser
 
     private static string CheckChildShape(string field) => field switch
     {
+        "journalRecord" or "heroTrigger" => SaltsporeReferenceShape,
         "item" or "dropItem" or "dropItemPrefab" or "forwardToBreakable" or "persistent" or "cannotCloseTrigger" or
         "canHitTrigger" or "persistentUnlocked" or "persistentStopState" or "unlockReceptacle" or "requiredItem" or
         "unlock" or "tollMachine" or "dialogueFsm" or "targetFSM" or "targetFsm" or
-        "m_Target" or "SpawnPrefab" or "CallPlate" or "LeverControl" or "Lever" or "Root" or "giveOnFirstTalk" or "activateObj" => RefShape,
+        "m_Target" or "SpawnPrefab" or "CallPlate" or "LeverControl" or "Lever" or "Root" or "giveOnFirstTalk" or "activateObj" or
+        "appearAfter" or "extraEffects" or "spriteRenderer" => RefShape,
         "wholeParts" or "openChildren" or "unlockables" or "connectedGates" or "fsmGates" or "waves" or
         "RepresentingObjects" or "CallPlates" or "giveOnFirstTalkItems" or "items" => RefListShape,
-        "OnPickup" or "OnPickedUp" or "OnPickupEnd" or "onBreak" or "onOpen" or "onOpened" or "OnActivated" or
-        "OnStartActivated" or "CustomGateOpen" or "CustomGateActivated" or "onUnlock" or "onStartUnlocked" or "IsNotFulfilled" => EventsShape,
+        "OnPickupStart" or "OnPickup" or "OnPickedUp" or "OnPreviouslyPickedUp" or "OnPickupEnd" or "onBreak" or "onOpen" or "onOpened" or "OnActivated" or
+        "OnStartActivated" or "CustomGateOpen" or "CustomGateActivated" or "onUnlock" or "onStartUnlocked" or
+        "IsFullfilled" or "IsNotFulfilled" => EventsShape,
+        "saveCondition" => "test",
         _ => field
     };
 
@@ -110,8 +119,10 @@ public sealed partial class SceneDumpParser
             .SelectMany(fields => fields).ToHashSet(StringComparer.Ordinal);
         private readonly Dictionary<string, CheckFields?> fields = new(StringComparer.Ordinal);
         public bool Object { get; set; }
+        public bool Array { get; set; }
         public bool Null { get; set; }
         public bool Error { get; private set; }
+        public bool IsSaltsporeReference => shape == SaltsporeReferenceShape;
         public string? Text { get; set; }
         public double? Number { get; set; }
         public bool? Flag { get; set; }
@@ -119,6 +130,7 @@ public sealed partial class SceneDumpParser
         public int? Integer => Number is >= int.MinValue and <= int.MaxValue && Number.Value == Math.Truncate(Number.Value)
             ? (int)Number.Value : null;
         public CheckFields? Get(string field) => Object && !Error && fields.GetValueOrDefault(field) is { Error: false } value ? value : null;
+        public bool ClaimsField(string field) => fields.ContainsKey(field);
         public string? String(string field) => Get(field)?.Text;
         public IReadOnlyList<CheckFields> List(string field) => Get(field)?.Entries is { } list ? list : [];
 

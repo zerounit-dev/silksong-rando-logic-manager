@@ -37,7 +37,7 @@ internal sealed class LogicFinalEffects
         var groupOrderChanged = false;
         foreach (var change in Rows)
         {
-            if (change.Table is not (LogicCacheTable.Rooms or LogicCacheTable.RoomGroups or LogicCacheTable.MapScenes)) continue;
+            if (change.Table is not (LogicCacheTable.Rooms or LogicCacheTable.RoomGroups or LogicCacheTable.MapPieces)) continue;
             var columns = change.Columns.Select((name, ordinal) => (name, ordinal))
                 .ToDictionary(x => x.name, x => x.ordinal, StringComparer.Ordinal);
             Row? Decode(LogicCacheRow? row) => row is null ? null : new Row(columns, row);
@@ -65,7 +65,7 @@ internal sealed class LogicFinalEffects
                     groups.Add(id, new(g0, g1));
                     groupOrderChanged |= g0 is null || g1 is null || g0.SortOrder != g1.SortOrder || g0.FriendlyName != g1.FriendlyName;
                     break;
-                case LogicCacheTable.MapScenes:
+                case LogicCacheTable.MapPieces:
                     links.Add(id, new(original is { } s0 ? Link(s0) : null, current is { } s1 ? Link(s1) : null));
                     break;
             }

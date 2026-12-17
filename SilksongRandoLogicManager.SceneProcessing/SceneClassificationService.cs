@@ -35,9 +35,8 @@ public sealed class SceneClassificationService
             !node.Components.Any(component => component.Type == "HealthManager" && component.RedirectedHealthReceiver) &&
             node.Components.Any(component => component.Type == "EnemyHitEffectsRegular") &&
             node.Components.Any(component => component.Type is "EnemyDeathEffectsRegular" or "EnemyDeathEffectsNoEffect");
-        var journals = node.Components.SelectMany(component => component.JournalNames).Distinct(StringComparer.Ordinal).ToArray();
         node.IsEnemyActorCandidate = actor;
-        node.JournalName = !node.Components.Any(component => component.MalformedJournal) && journals.Length == 1 ? journals[0] : null;
+        node.JournalName = ResolveJournalName(node);
         node.CandidateReasons.Clear();
         node.Classification = node.Components.Any(component => component.Type == "TransitionPoint")
             ? SceneDumpClassification.Exit
@@ -66,6 +65,15 @@ public sealed class SceneClassificationService
         {
             Apply(child, underCorpse, blackThreadWorld, normalWorld);
         }
+    }
+
+    internal static string? ResolveJournalName(SceneDumpObject node, string? ownedJournal = null)
+    {
+        if (node.Components.Any(component => component.MalformedJournal)) return null;
+        var names = node.Components.SelectMany(component => component.JournalNames);
+        if (ownedJournal is not null) names = names.Append(ownedJournal);
+        var journals = names.Distinct(StringComparer.Ordinal).Take(2).ToArray();
+        return journals.Length == 1 ? journals[0] : null;
     }
 }
 

@@ -52,7 +52,8 @@ internal static class PublishingSnapshot
         Authentication.LiveAccess access, CancellationToken cancellationToken, PublishingTimingScope timing)
     {
         // Admission covers the online backup AND copies selected from that backup,
-        // not rendering/export. Never read rooms from a second live context.
+        // not private-copy scrubbing or rendering/export. Never read rooms live.
+        PublishingSnapshotFactory factory;
         using (await timing.MeasureAsync(PublishingMetric.LifecycleWait, () => images.AcquireLifecycleAsync(cancellationToken)))
         {
             using (await timing.MeasureAsync(PublishingMetric.PublicationWait, () => publications.AcquireAsync(cancellationToken)))
@@ -70,7 +71,7 @@ internal static class PublishingSnapshot
             }
             // Source copy is frozen. Keep image lifecycle for selected capture
             // copies, but release publication admission before projection/rendering.
-            var factory = new PublishingSnapshotFactory(destination);
+            factory = new PublishingSnapshotFactory(destination);
             await using var db = factory.CreateDbContext();
             var rooms = await timing.MeasureAsync(PublishingMetric.Load, () => db.Rooms.Where(x => !x.IsArchived && x.UseSceneImage && !x.IsSceneImageStale)
                 .Select(x => new { x.Id, x.FriendlyName, x.SceneMinX, x.SceneMinY, x.SceneMaxX, x.SceneMaxY, x.SceneImageCropHash })
@@ -93,7 +94,12 @@ internal static class PublishingSnapshot
                 if (room.SceneImageCropHash is not null && !timing.Measure(PublishingMetric.CaptureValidation, () => SceneImageFileService.Matches(path, room.SceneImageCropHash)))
                     throw new PublishingBlock($"Frozen room {room.FriendlyName} ({room.Id:D}): copied capture Staging/Captures/{room.Id:D}.webp does not match the snapshot's crop identity.\nExpected crop hash: {room.SceneImageCropHash}\nReview/regenerate this room's capture in the editor, then discard the failed preparation and prepare again. The frozen database and copied image did not agree; the source of that mismatch is not established.");
             }
-            return factory;
         }
+
+        // The acquisition context and capture handles are closed, and both
+        // admissions have been released. Don't hand out the factory until the
+        // same frozen file is scrubbed successfully.
+        await MapCutoverSnapshotScrub.ScrubAsync(destination, cancellationToken);
+        return factory;
     }
 }

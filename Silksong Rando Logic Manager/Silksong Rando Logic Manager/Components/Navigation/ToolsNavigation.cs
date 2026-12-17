@@ -13,7 +13,7 @@ internal static class ToolsNavigation
     internal static readonly Entry Back = new("back to main app", "/", "fa-solid fa-arrow-left");
     private static readonly Entry[] Entries = [
         new("room exchange", "/tools/room-exchange", "fa-solid fa-right-left"),
-        new("map manifest", "/tools/map-manifest", "fa-solid fa-file-arrow-up"),
+        new("map bundle", "/tools/map-manifest", "fa-solid fa-file-arrow-up"),
         new("room images", "/tools/room-images", "fa-regular fa-image", Capability.Author),
         new("graph export", "/tools/graph-export", "fa-solid fa-diagram-project"),
         new("documentation publishing", "/tools/publishing", "fa-solid fa-upload", Capability.Publishing),

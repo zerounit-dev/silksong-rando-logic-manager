@@ -596,7 +596,7 @@ public sealed partial class DocumentationPublishingService : IDisposable, IAsync
         BeginTask(PreparationStep(4));
         var catalogue = await RequirementCatalogueExportService.ExportPreparedAsync(factory, TimeProvider.System);
         BeginTask(PreparationStep(5));
-        var complete = await DistributedExportService.ExportPreparedAsync(factory, TimeProvider.System, true, taskTiming!);
+        var complete = await DistributedExportService.ExportPreparedAsync(factory, TimeProvider.System, taskTiming!);
         if (complete is not (CompleteExported or CompleteExportInvalidLocationType))
             throw new InvalidOperationException($"Unexpected complete room catalogue export outcome: {complete?.GetType().Name ?? "null"}.");
         BeginTask(PreparationStep(6));

@@ -37,7 +37,7 @@ public sealed partial class LogicCatalogService
         await db.RoomTransitions.Where(x => !transitionIds.Contains(x.Id) && x.ResolvedDestinationTransitionId != null
             && transitionIds.Contains(x.ResolvedDestinationTransitionId.Value))
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.ResolvedDestinationTransitionId, (Guid?)null));
-        await db.MapScenes.Where(x => x.ResolvedRoomId == roomId)
+        await db.MapPieces.Where(x => x.ResolvedRoomId == roomId)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.ResolvedRoomId, (Guid?)null));
         db.RemoveRange(checks); db.RemoveRange(connections); db.RemoveRange(transitions); db.RemoveRange(subrooms);
         db.RemoveRange(explanations); db.Remove(room);

@@ -13,6 +13,12 @@ public partial class RoomWorkspaceEditor
     private bool mapReloadFailed;
     private int mapReloadsInFlight;
     private long mapGeneration;
+    private long roomArtworkRefresh;
+    private bool roomArtworkFailed;
+    private void ObserveRoomArtwork(bool available)
+    {
+        if (Current) roomArtworkFailed = !available;
+    }
     private string? observedMapState;
     private void LocalRoomMapChanged()
     {
@@ -219,7 +225,12 @@ public partial class RoomWorkspaceEditor
             var value = explicitRefresh
                 ? await Catalogue.RefreshRoomMapAsync(Entry.RoomId, () => Current, lifetime.Token)
                 : await Catalogue.LoadRoomMapAsync(Entry.RoomId, () => Current, lifetime.Token);
-            if (Current && value is not null) { InstallRoomMap(value); mapReloadNeeded = false; }
+            if (Current && value is not null)
+            {
+                InstallRoomMap(value);
+                if (explicitRefresh) roomArtworkRefresh++;
+                mapReloadNeeded = false;
+            }
         }
         catch (Exception exception)
         {

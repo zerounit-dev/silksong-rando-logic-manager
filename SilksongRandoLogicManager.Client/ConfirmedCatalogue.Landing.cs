@@ -49,8 +49,8 @@ public sealed partial class ConfirmedCatalogue
         // named-query CAS still reject a map source that moved during preparation.
         return await AdmitMapReadAsync((current, cancellation) => ReadLandingMapAsync(current, cancellation, true), owns, linked.Token, observe: true);
     }
-    public Task<LandingLinks?> LoadLinksAsync(Guid? room, Guid? scene, Func<bool> owns, CancellationToken token) =>
-        AdmitMapReadAsync((current, cancellation) => ReadLinksAsync(room, scene, current, cancellation), owns, token);
+    public Task<LandingLinks?> LoadLinksAsync(Guid? room, Guid? piece, Func<bool> owns, CancellationToken token) =>
+        AdmitMapReadAsync((current, cancellation) => ReadLinksAsync(room, piece, current, cancellation), owns, token);
     public Task<RoomMapContextView?> LoadRoomMapAsync(Guid room, Func<bool> owns, CancellationToken token) =>
         LoadRoomMapAsync(room, owns, token, PreparationContext.Ordinary);
     internal Task<RoomMapContextView?> LoadRoomMapAsync(Guid room, Func<bool> owns, CancellationToken token, PreparationContext context) =>
@@ -72,11 +72,11 @@ public sealed partial class ConfirmedCatalogue
         return owns() ? await LoadRoomMapAsync(room, owns, linked.Token) : null;
     }
 
-    private async Task<LandingLinks?> ReadLinksAsync(Guid? room, Guid? scene, Func<bool> owns, CancellationToken token)
+    private async Task<LandingLinks?> ReadLinksAsync(Guid? room, Guid? piece, Func<bool> owns, CancellationToken token)
     {
         var candidate = await MapInputAsync(owns, token, false);
         if (candidate is null) return null;
-        var view = LocalMapLinks.Prepare(candidate.Entry.Input, Rooms, room, scene);
+        var view = LocalMapLinks.Prepare(candidate.Entry.Input, Rooms, room, piece);
         if (!owns() || token.IsCancellationRequested) return null;
         mapData.Accept(candidate.Entry); mapInputStateId = candidate.StateId;
         return view;
@@ -194,6 +194,11 @@ public sealed partial class ConfirmedCatalogue
         if (!owns() || token.IsCancellationRequested || mapData.IsDisposed) return null;
         var entry = previous is not null && ReferenceEquals(input, previous.Input) ? mapData.Synchronize(Rooms, Statuses, preparation.Id)
             : mapData.Prepare(input, Rooms, Statuses, preparation.Id);
+        // A background publication or link-dialog row read may replace an already
+        // demanded map. Prepare the changed geometry before accepting such a
+        // replacement, so a projection failure retains the preceding input/view.
+        if (previous?.Geometry is not null && entry.Geometry is null)
+            _ = mapData.Landing(entry, Rooms, Statuses, preparation.Id);
         preparation.End(TimingOutcome.Returned);
         return new(entry, state.StateId);
     }

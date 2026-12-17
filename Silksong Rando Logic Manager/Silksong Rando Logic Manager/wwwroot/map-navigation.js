@@ -1,5 +1,29 @@
 window.mapNavigation = (() => {
     const viewport = window.areaMapViewportResolver;
+    const artworkBySurface = new WeakMap();
+    const observeArtwork = (svg, surface, image, request, href, observer) => {
+        const mounted = () => surface.isConnected && svg.parentElement === surface && image.parentElement === svg
+            && image.dataset.mapArtworkRequest === String(request);
+        if (!mounted()) return;
+        const previous = artworkBySurface.get(surface);
+        if (previous?.image === image && previous.request === request) return;
+        previous?.abort.abort();
+        const abort = new AbortController();
+        const observed = { image, request, abort };
+        artworkBySurface.set(surface, observed);
+        const current = () => artworkBySurface.get(surface) === observed && mounted();
+        const complete = available => {
+            if (!current()) return;
+            abort.abort();
+            void observer.invokeMethodAsync("CompleteArtworkAsync", request, available).catch(error => {
+                if (current()) console.error(error);
+            });
+        };
+        // Observe the actual SVG request before giving the browser its URL.
+        image.addEventListener("load", () => complete(true), { signal: abort.signal });
+        image.addEventListener("error", () => complete(false), { signal: abort.signal });
+        image.setAttribute("href", href);
+    };
     const key = svg => viewport.storageKey(svg);
     const parse = value => value.split(" ").map(Number);
     const save = (svg, state) => sessionStorage.setItem(key(svg), JSON.stringify(state));
@@ -9,7 +33,7 @@ window.mapNavigation = (() => {
     const apply = (svg, state) => {
         if (state.view) svg.setAttribute("viewBox", state.view.join(" "));
         for (const owner of ["linked", "unlinked"]) svg.querySelectorAll(`[data-map-owner=${owner}]`).forEach(path => { const isVisible = visible(svg, state, owner); path.classList.toggle("hidden-linked-owner", owner === "linked" && !isVisible); path.style.display = isVisible || owner === "linked" ? "" : "none"; });
-        svg.querySelectorAll(".map-overlay-image").forEach(image => image.style.display = visible(svg, state, "image") ? "" : "none");
+        svg.querySelectorAll(".map-overlay-image").forEach(image => image.style.visibility = visible(svg, state, "image") ? "visible" : "hidden");
     };
     const mapPoint = (svg, clientX, clientY) => {
         const point = svg.createSVGPoint();
@@ -73,7 +97,7 @@ window.mapNavigation = (() => {
             apply(svg, state); applyControls(); save(svg, state); updatePrepaint(); return snapshot();
         };
         const toggle = layer => { if (!current()) return snapshot(); state[layer] = !visible(svg, state, layer); apply(svg, state); applyControls(); save(svg, state); updatePrepaint(); return snapshot(); };
-        const reset = () => { if (!current()) return snapshot(); state.view = viewport.clamp(initialFit, navigationBounds); apply(svg, state); applyControls(); save(svg, state); return snapshot(); };
+        const reset = () => { if (!current()) return snapshot(); state.view = initialFit; apply(svg, state); applyControls(); save(svg, state); return snapshot(); };
         const dispose = () => { if (disposed) return; disposed = true; abort.abort(); controlListeners.forEach((listener, button) => button.removeEventListener("click", listener)); controlListeners.clear(); down = null; if (svg.__mapNavigationOwner === owner) delete svg.__mapNavigationOwner; };
         const owner = { snapshot, reconcile, toggle, reset, dispose };
         svg.__mapNavigationOwner = owner;
@@ -99,78 +123,17 @@ window.mapNavigation = (() => {
         }, options);
     };
     return {
-        initialize(svg) {
+        initialize(svg, surface, image, request, href, observer) {
             if (!svg) throw new Error("The requested map SVG is not mounted.");
+            observeArtwork(svg, surface, image, request, href, observer);
             if (svg.__mapNavigationOwner) svg.__mapNavigationOwner.reconcile();
             else createOwner(svg);
         },
-        dispose(svg) { svg?.__mapNavigationOwner?.dispose(); }
-    };
-})();
-
-window.mapOverlayCalibration = (() => {
-    const parse = value => value.split(" ").map(Number);
-    const point = (svg, x, y) => { const value = svg.createSVGPoint(); value.x = x; value.y = y; return value.matrixTransform(svg.getScreenCTM().inverse()); };
-    return {
-        initialize(id) {
-            const svg = typeof id === "string" ? document.getElementById(id) : id;
-            if (!svg) return;
-            if (svg.__overlayCalibrationOwner) { svg.__overlayCalibrationOwner.reconcile(); return; }
-            const abort = new AbortController();
-            let disposed = false, base = parse(svg.dataset.baseViewbox);
-            let down = null;
-            const isCurrent = () => !disposed && svg.isConnected && svg.__overlayCalibrationOwner === owner && svg.dataset.calibrationDisabled !== "true";
-            const retireGesture = () => { if (down && svg.hasPointerCapture(down.id)) svg.releasePointerCapture(down.id); down = null; };
-            const owner = {
-                reconcile() { base = parse(svg.dataset.baseViewbox); if (!isCurrent()) retireGesture(); },
-                dispose() { if (disposed) return; disposed = true; retireGesture(); abort.abort(); if (svg.__overlayCalibrationOwner === owner) delete svg.__overlayCalibrationOwner; }
-            };
-            svg.__overlayCalibrationOwner = owner;
-            const input = id => svg.closest(".confirmation-modal").querySelector(`#${id}`);
-            const options = { signal: abort.signal };
-            svg.addEventListener("wheel", event => {
-                if (!isCurrent()) return;
-                event.preventDefault();
-                if (event.ctrlKey) {
-                    const scaleX = input("overlay-scale-x-percent"), scaleY = input("overlay-scale-y-percent");
-                    const zoom = parse(svg.getAttribute("viewBox"))[2] / base[2];
-                    const step = zoom < .5 ? .1 : zoom < 1 ? .25 : .5;
-                    const change = event.deltaY < 0 ? step : -step;
-                    scaleX.value = String(Math.max(.1, Number(scaleX.value || 100) + change));
-                    scaleY.value = String(Math.max(.1, Number(scaleY.value || 100) + change));
-                    scaleX.dispatchEvent(new Event("input", { bubbles: true })); scaleY.dispatchEvent(new Event("input", { bubbles: true }));
-                    return;
-                }
-                const view = parse(svg.getAttribute("viewBox")), at = point(svg, event.clientX, event.clientY), factor = Math.exp(Math.max(-.06, Math.min(.06, event.deltaY * .003)));
-                view[2] *= factor; view[3] *= factor; view[0] = at.x - (at.x - view[0]) * factor; view[1] = at.y - (at.y - view[1]) * factor;
-                svg.setAttribute("viewBox", view.join(" "));
-            }, { passive: false, signal: abort.signal });
-            svg.addEventListener("pointerdown", event => { if (isCurrent() && event.button === 0) { down = { id: event.pointerId, x: event.clientX, y: event.clientY, mode: event.ctrlKey ? event.shiftKey ? "scale" : "align" : "pan" }; svg.setPointerCapture(event.pointerId); } }, options);
-            svg.addEventListener("pointermove", event => {
-                if (!isCurrent()) { retireGesture(); return; }
-                if (!down || event.pointerId !== down.id) return;
-                const previous = point(svg, down.x, down.y), current = point(svg, event.clientX, event.clientY);
-                if (down.mode === "align") {
-                    const base = parse(svg.dataset.baseViewbox), left = input("overlay-left-offset-percent"), bottom = input("overlay-bottom-offset-percent");
-                    left.value = String(Number(left.value || 0) + (current.x - previous.x) / base[2] * 100);
-                    bottom.value = String(Number(bottom.value || 0) - (current.y - previous.y) / base[3] * 100);
-                    left.dispatchEvent(new Event("input", { bubbles: true })); bottom.dispatchEvent(new Event("input", { bubbles: true }));
-                } else if (down.mode === "scale") {
-                    const base = parse(svg.dataset.baseViewbox), scaleX = input("overlay-scale-x-percent"), scaleY = input("overlay-scale-y-percent");
-                    scaleX.value = String(Math.max(.1, Number(scaleX.value || 100) + (current.x - previous.x) / base[2] * 100));
-                    scaleY.value = String(Math.max(.1, Number(scaleY.value || 100) - (current.y - previous.y) / base[3] * 100));
-                    scaleX.dispatchEvent(new Event("input", { bubbles: true })); scaleY.dispatchEvent(new Event("input", { bubbles: true }));
-                } else {
-                    const view = parse(svg.getAttribute("viewBox"));
-                    view[0] -= current.x - previous.x; view[1] -= current.y - previous.y;
-                    svg.setAttribute("viewBox", view.join(" "));
-                }
-                down.x = event.clientX; down.y = event.clientY;
-            }, options);
-            const end = event => { if (down?.id === event.pointerId) { if (svg.hasPointerCapture(event.pointerId)) svg.releasePointerCapture(event.pointerId); down = null; } };
-            svg.addEventListener("pointerup", end, options); svg.addEventListener("pointercancel", end, options);
-        },
-        dispose(svg) { (typeof svg === "string" ? document.getElementById(svg) : svg)?.__overlayCalibrationOwner?.dispose(); }
+        dispose(svg, surface) {
+            artworkBySurface.get(surface)?.abort.abort();
+            artworkBySurface.delete(surface);
+            svg?.__mapNavigationOwner?.dispose();
+        }
     };
 })();
 

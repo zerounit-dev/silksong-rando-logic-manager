@@ -6,7 +6,6 @@ body.accounts-tools { max-width: none; margin: 0; padding: 0; }
 .tools-body h1.tool-title { margin: 0 0 .6rem; font-size: 1.15rem; font-weight: 700; letter-spacing: .04em; }
 .tools-body h2.tool-section-title { margin: 0 0 .6rem; font-size: .9rem; font-weight: 700; }
 /* The tool review heading includes the authored zone identifier. */
-.tools-body .map-reconciliation-body > h2 { text-transform: none; }
 .tools-body .tool-action:is(button, a, label), .tools-body .tool-actions > button { min-height: 1.45rem; padding: .15rem .35rem; border: 1px solid var(--ui-border-control); background: transparent; color: inherit; font-family: inherit; font-size: .72rem; text-decoration: none; cursor: pointer; }
 .tools-body .tool-action:is(a, label) { display: inline-flex; align-items: center; }
 .tools-body .tool-action:is(button, a, label):hover:not(:disabled):not(.disabled), .tools-body .tool-actions > button:hover:not(:disabled) { border-color: var(--ui-border-interactive); background: var(--ui-hover); }
@@ -26,12 +25,4 @@ body.accounts-tools { max-width: none; margin: 0; padding: 0; }
 .tools-body .tool-warning { color: var(--appearance-warning,#856404); }
 .tools-body .tool-error, .tools-body .publishing-error { color: var(--appearance-danger,#842029); }
 /* Ordinary manifest command strip only; bounded evidence/table controls are not opted in. */
-.tools-body .map-reconciliation-toolbar > button,
-.tools-body .map-reconciliation-toolbar > .confirmation-actions > button { min-height: 1.45rem; padding: .15rem .35rem; border: 1px solid var(--ui-border-control); background: transparent; color: inherit; font-family: inherit; font-size: .72rem; cursor: pointer; }
-.tools-body .map-reconciliation-toolbar > button:hover:not(:disabled),
-.tools-body .map-reconciliation-toolbar > .confirmation-actions > button:hover:not(:disabled) { border-color: var(--ui-border-interactive); background: var(--ui-hover); }
-.tools-body .map-reconciliation-toolbar > button:focus-visible,
-.tools-body .map-reconciliation-toolbar > .confirmation-actions > button:focus-visible { outline: 1px solid var(--ui-focus); outline-offset: 2px; }
-.tools-body .map-reconciliation-toolbar > button:disabled,
-.tools-body .map-reconciliation-toolbar > .confirmation-actions > button:disabled { border-color: var(--ui-disabled-border); background: var(--ui-disabled-surface); color: var(--ui-disabled-text); cursor: not-allowed; opacity: .72; }
 .tools-body .map-manifest-input:focus-visible + .tool-action { outline: 1px solid var(--ui-focus); outline-offset: 2px; }

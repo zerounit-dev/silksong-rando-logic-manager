@@ -5,11 +5,14 @@ public sealed class MapZone
     public Guid Id { get; set; }
     public Guid MapId { get; set; }
     public string InGameId { get; set; } = string.Empty;
-    public string? FriendlyName { get; set; }
-    public double? MapUnitMinX { get; set; }
-    public double? MapUnitMinY { get; set; }
-    public double? MapUnitMaxX { get; set; }
-    public double? MapUnitMaxY { get; set; }
+    public double? NativeMinX { get; set; }
+    public double? NativeMinY { get; set; }
+    public double? NativeMaxX { get; set; }
+    public double? NativeMaxY { get; set; }
+    public double? DisplayMinX { get; set; }
+    public double? DisplayMinY { get; set; }
+    public double? DisplayMaxX { get; set; }
+    public double? DisplayMaxY { get; set; }
     public Map? Map { get; set; }
-    public ICollection<MapScene> Scenes { get; } = new List<MapScene>();
+    public ICollection<MapPiece> Pieces { get; } = new List<MapPiece>();
 }

@@ -7,14 +7,13 @@ export const vocabularyTables = Object.freeze(['RequirementPredicates', 'Require
     'RequirementCrests', 'RequirementMethods', 'RequirementCountables', 'RequirementSouls']);
 // Parent-first for inserts, reversed for transaction-private deletion staging.
 // Self-referencing transition edges are checked after the complete final graph exists.
-export const tables = Object.freeze(['Maps', 'MapZones', 'RoomGroups', 'Rooms', 'Subrooms', 'RequirementExplanations',
-    'RoomTransitions', 'SubroomConnections', 'CheckLocations', 'MapScenes', 'MapChunks',
-    'MapOverlays', ...vocabularyTables]);
+export const tables = Object.freeze(['Maps', 'MapArtwork', 'MapZones', 'RoomGroups', 'Rooms', 'Subrooms', 'RequirementExplanations',
+    'RoomTransitions', 'SubroomConnections', 'CheckLocations', 'MapPieces', ...vocabularyTables]);
 const audit = 'Id CreatedUtc UpdatedUtc';
 const archive = `${audit} IsArchived ArchivedUtc`;
 const position = 'InGamePositionX InGamePositionY InGamePositionZ LocalPositionX LocalPositionY LocalPositionZ AnnotationSceneUnitX AnnotationSceneUnitY';
 const logic = 'Requirements RequirementsParseSucceeded Notes SortOrder IsTodo IsVerified';
-const bounds = 'MapUnitMinX MapUnitMinY MapUnitMaxX MapUnitMaxY';
+const bounds = 'NativeMinX NativeMinY NativeMaxX NativeMaxY DisplayMinX DisplayMinY DisplayMaxX DisplayMaxY';
 const value = 'Id Name Category OutputValue Aliases Notes SortOrder';
 // Exact persisted field inventory; order is obtained from the copied SQLite schema,
 // not guessed from EF property ordering or JSON projection ordering.
@@ -26,11 +25,10 @@ export const fields = Object.freeze(Object.fromEntries(Object.entries({
     RoomTransitions: `${archive} RoomId Alias FriendlyName InGameId IsUnsafeArrival ${position} EnableAnnotation SourceSubroomReferenceText DestinationRoomReferenceText DestinationTransitionAliasText ResolvedSourceSubroomId ResolvedDestinationRoomId ResolvedDestinationTransitionId ${logic}`,
     SubroomConnections: `${archive} RoomId Alias FriendlyName SourceSubroomReferenceText DestinationSubroomReferenceText EnableAnnotation SceneUnitX SceneUnitY ResolvedSourceSubroomId ResolvedDestinationSubroomId ${logic}`,
     CheckLocations: `${archive} RoomId FriendlyName InGameId ${position} SubroomReferenceText LocationType EnableAnnotation ResolvedSubroomId ${logic}`,
-    Maps: `Id InGameId FriendlyName SortOrder ${bounds}`,
-    MapZones: `Id MapId InGameId FriendlyName ${bounds}`,
-    MapScenes: 'Id MapZoneId InGameId FriendlyName RoomReferenceText ResolvedRoomId',
-    MapChunks: `Id MapSceneId CacheIndex InitialState ${bounds} MapUnitZ`,
-    MapOverlays: 'Id MapId FriendlyName ImageAssetKey ScaleXPercent ScaleYPercent LeftOffsetPercent BottomOffsetPercent SortOrder',
+    Maps: 'Id MapWidth MapHeight PixelsPerUnit',
+    MapArtwork: 'Id ImageSha256',
+    MapZones: `Id MapId InGameId ${bounds}`,
+    MapPieces: `Id MapZoneId InGameId PieceName ${bounds} DisplayOutline IsDisplayed DisplayZ RoomReferenceText ResolvedRoomId`,
     RequirementPredicates: 'Id Name Category InputSyntax OutputSyntax Aliases Notes SortOrder',
     RequirementItems: value, RequirementCrests: value, RequirementMethods: value,
     RequirementCountables: value, RequirementSouls: value

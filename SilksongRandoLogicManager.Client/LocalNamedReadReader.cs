@@ -83,13 +83,12 @@ internal static class LocalNamedReadReader
     }
 
     internal static LocalMapsSource Maps(JsonElement value) => new(
-        List(value, "maps", x => new MapDataMap(G(x, "id"), I(x, "sortOrder"), ND(x, "minX"), ND(x, "minY"), ND(x, "maxX"), ND(x, "maxY")), x => x.Id),
+        List(value, "maps", x => new MapDataMap(G(x, "id"), D(x, "width"), D(x, "height"), D(x, "pixelsPerUnit"), null), x => x.Id),
         List(value, "zones", x => new MapDataZone(G(x, "id"), G(x, "mapId"), S(x, "inGameId"), ND(x, "minX"), ND(x, "minY"), ND(x, "maxX"), ND(x, "maxY")), x => x.Id),
-        List(value, "scenes", x => new MapDataScene(G(x, "id"), G(x, "mapZoneId"), S(x, "inGameId"), N(x, "roomReferenceText"), NG(x, "resolvedRoomId")), x => x.Id),
-        List(value, "chunks", x => new MapDataChunk(G(x, "id"), G(x, "mapSceneId"), I(x, "cacheIndex"), ND(x, "minX"), ND(x, "minY"), ND(x, "maxX"), ND(x, "maxY"), ND(x, "z")), x => x.Id),
-        // Decode every overlay before the managed materializer's stable first selection.
-        List(value, "overlays", x => new LocalOverlaySource(G(x, "id"), G(x, "mapId"), S(x, "imageAssetKey"), I(x, "sortOrder"),
-            D(x, "scaleXPercent"), D(x, "scaleYPercent"), D(x, "leftOffsetPercent"), D(x, "bottomOffsetPercent")), x => x.Id));
+        List(value, "pieces", x => new MapDataPiece(G(x, "id"), G(x, "mapZoneId"), S(x, "objectId"), S(x, "pieceName"),
+            ND(x, "minX"), ND(x, "minY"), ND(x, "maxX"), ND(x, "maxY"), ND(x, "z"), B(x, "isDisplayed"), N(x, "outline"),
+            N(x, "roomReferenceText"), NG(x, "resolvedRoomId")), x => x.Id),
+        List(value, "artwork", x => new LocalArtworkSource(G(x, "id"), S(x, "imageSha256")), x => x.Id));
 
     internal static LocalRoomSource Room(JsonElement value, Guid roomId)
     {

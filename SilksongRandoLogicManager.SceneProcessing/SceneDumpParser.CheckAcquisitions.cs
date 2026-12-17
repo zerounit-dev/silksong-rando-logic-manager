@@ -363,11 +363,13 @@ public sealed partial class SceneDumpParser
             return false;
         }
 
-        private void ReadReleaseAndCopies()
+        private void ReadReleaseAndCopies(HashSet<SceneDumpObject> marked)
         {
             var native = nodes.Select(n => (Node: n, Item: Native(n, "CollectableItemPickup")?.Get("item")?.Reference()))
                 .Where(pair => PickupType(pair.Item)).ToArray();
-            var replacements = ReadPickupReplacements(native.ToDictionary(p => p.Node, p => p.Item!));
+            var items = native.ToDictionary(p => p.Node, p => p.Item!);
+            var replacements = ReadPickupReplacements(items);
+            var markedCopies = MarkedPickupCopies(marked, items);
             foreach (var (node, item) in native)
             {
                 pickupNames[node] = item!.Name!;
@@ -385,6 +387,8 @@ public sealed partial class SceneDumpParser
                     Add(node, $"Collects {item.Name} on the post-defeat return surface.", false);
                 else if (alternatives)
                     Add(node, $"Collects {item.Name} on this encounter or return surface.", false);
+                else if (markedCopies.Contains(node))
+                    Add(node, $"Collects {item.Name} on a mutually exclusive presentation of the same pickup.", false);
                 else
                     Add(node, $"Collects {item.Name}.");
             }

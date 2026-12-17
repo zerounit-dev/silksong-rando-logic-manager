@@ -70,7 +70,7 @@ public sealed class LogicReferenceResolver(LogicDbContext dbContext, ScopedResol
         var transitions = await dbContext.RoomTransitions.ToListAsync(cancellationToken);
         var connections = await dbContext.SubroomConnections.ToListAsync(cancellationToken);
         var checks = await dbContext.CheckLocations.ToListAsync(cancellationToken);
-        var mapScenes = await dbContext.MapScenes.ToListAsync(cancellationToken);
+        var mapPieces = await dbContext.MapPieces.ToListAsync(cancellationToken);
         var roomGroups = await dbContext.RoomGroups.ToListAsync(cancellationToken);
         var mapZones = await dbContext.MapZones.ToListAsync(cancellationToken);
 
@@ -94,9 +94,9 @@ public sealed class LogicReferenceResolver(LogicDbContext dbContext, ScopedResol
             check.ResolvedSubroomId = Resolve(check.SubroomReferenceText, check.ResolvedSubroomId, subrooms.Where(x => x.RoomId == check.RoomId)).ResolvedId;
         }
 
-        foreach (var mapScene in mapScenes)
+        foreach (var piece in mapPieces)
         {
-            mapScene.ResolvedRoomId = Resolve(mapScene.RoomReferenceText, mapScene.ResolvedRoomId, rooms).ResolvedId;
+            piece.ResolvedRoomId = Resolve(piece.RoomReferenceText, piece.ResolvedRoomId, rooms).ResolvedId;
         }
 
         foreach (var roomGroup in roomGroups)
@@ -112,16 +112,16 @@ public sealed class LogicReferenceResolver(LogicDbContext dbContext, ScopedResol
             await dbContext.SaveChangesAsync(cancellationToken);
         }
 
-        return CreateReport(rooms, subrooms, transitions, connections, checks, mapScenes, roomGroups, mapZones);
+        return CreateReport(rooms, subrooms, transitions, connections, checks, mapPieces, roomGroups, mapZones);
     }
 
     private async Task ResolveRoomReferenceChangeAsync(Room room, string? oldReferenceId, CancellationToken cancellationToken)
     {
         var rooms = await dbContext.Rooms.ToListAsync(cancellationToken);
         var transitions = await dbContext.RoomTransitions.Where(item => item.DestinationRoomReferenceText != null).ToListAsync(cancellationToken);
-        var mapScenes = await dbContext.MapScenes.Where(item => item.RoomReferenceText != null).ToListAsync(cancellationToken);
+        var mapPieces = await dbContext.MapPieces.Where(item => item.RoomReferenceText != null).ToListAsync(cancellationToken);
         foreach (var transition in transitions.Where(item => MatchesEither(item.DestinationRoomReferenceText, oldReferenceId, room.ReferenceId))) await ResolveTransitionDestinationAsync(transition, rooms, cancellationToken);
-        foreach (var scene in mapScenes.Where(item => MatchesEither(item.RoomReferenceText, oldReferenceId, room.ReferenceId))) scene.ResolvedRoomId = Resolve(scene.RoomReferenceText, scene.ResolvedRoomId, rooms).ResolvedId;
+        foreach (var piece in mapPieces.Where(item => MatchesEither(item.RoomReferenceText, oldReferenceId, room.ReferenceId))) piece.ResolvedRoomId = Resolve(piece.RoomReferenceText, piece.ResolvedRoomId, rooms).ResolvedId;
     }
 
     private async Task ResolveSubroomReferenceChangeAsync(Subroom subroom, string? oldReferenceId, CancellationToken cancellationToken)
@@ -198,11 +198,11 @@ public sealed class LogicReferenceResolver(LogicDbContext dbContext, ScopedResol
         var transitions = await dbContext.RoomTransitions.AsNoTracking().ToListAsync(cancellationToken);
         var connections = await dbContext.SubroomConnections.AsNoTracking().ToListAsync(cancellationToken);
         var checks = await dbContext.CheckLocations.AsNoTracking().ToListAsync(cancellationToken);
-        var mapScenes = await dbContext.MapScenes.AsNoTracking().ToListAsync(cancellationToken);
+        var mapPieces = await dbContext.MapPieces.AsNoTracking().ToListAsync(cancellationToken);
         var roomGroups = await dbContext.RoomGroups.AsNoTracking().ToListAsync(cancellationToken);
         var mapZones = await dbContext.MapZones.AsNoTracking().ToListAsync(cancellationToken);
 
-        return CreateReport(rooms, subrooms, transitions, connections, checks, mapScenes, roomGroups, mapZones);
+        return CreateReport(rooms, subrooms, transitions, connections, checks, mapPieces, roomGroups, mapZones);
     }
 
     private static LogicResolutionReport CreateReport(
@@ -211,7 +211,7 @@ public sealed class LogicReferenceResolver(LogicDbContext dbContext, ScopedResol
         IReadOnlyCollection<RoomTransition> transitions,
         IReadOnlyCollection<SubroomConnection> connections,
         IReadOnlyCollection<CheckLocation> checks,
-        IReadOnlyCollection<MapScene> mapScenes,
+        IReadOnlyCollection<MapPiece> mapPieces,
         IReadOnlyCollection<RoomGroup> roomGroups,
         IReadOnlyCollection<MapZone> mapZones)
     {
@@ -237,10 +237,10 @@ public sealed class LogicReferenceResolver(LogicDbContext dbContext, ScopedResol
             AddIfAuthored(references, Create("CheckLocation", check.Id, nameof(check.SubroomReferenceText), check.SubroomReferenceText, check.ResolvedSubroomId, subrooms.Where(x => x.RoomId == check.RoomId)), check.SubroomReferenceText);
         }
 
-        foreach (var mapScene in mapScenes)
+        foreach (var piece in mapPieces)
         {
-            var resolution = Resolve(mapScene.RoomReferenceText, mapScene.ResolvedRoomId, rooms);
-            AddIfAuthored(references, new ReferenceResolution(nameof(MapScene), mapScene.Id, nameof(MapScene.RoomReferenceText), resolution.Status, mapScene.ResolvedRoomId), mapScene.RoomReferenceText);
+            var resolution = Resolve(piece.RoomReferenceText, piece.ResolvedRoomId, rooms);
+            AddIfAuthored(references, new ReferenceResolution(nameof(MapPiece), piece.Id, nameof(MapPiece.RoomReferenceText), resolution.Status, piece.ResolvedRoomId), piece.RoomReferenceText);
         }
 
         foreach (var roomGroup in roomGroups)

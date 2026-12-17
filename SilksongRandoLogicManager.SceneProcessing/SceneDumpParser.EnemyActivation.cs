@@ -17,6 +17,7 @@ public sealed partial class SceneDumpParser
         public Dictionary<string, string> Transitions = new(StringComparer.Ordinal);
         public CheckEdges? CheckTransitions;
         public bool ValidCheckActions;
+        public IReadOnlyList<string?> CheckActionTypes = [];
         public List<(string? Variable, string Event)> NullEvents = [];
         public List<FsmToggle> Toggles = [];
         public HashSet<string> DirectObjectUses = new(StringComparer.Ordinal);

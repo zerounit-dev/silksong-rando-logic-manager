@@ -52,7 +52,7 @@ internal sealed class SceneImageRebuildInterruptedException(SceneImageRebuildRes
 { public SceneImageRebuildResult Result { get; } = result; }
 
 public sealed class SceneImageCaptureService(IDbContextFactory<LogicDbContext> dbContextFactory,
-    MapOverlayAssetCatalog overlayAssets, MapOverlayPlacementService overlayPlacement, SceneImageFileService files, SharedPublicationCoordinator publications,
+    SceneImageFileService files, SharedPublicationCoordinator publications,
     Authentication.LiveAccess access, ILogger<SceneImageCaptureService>? logger = null)
 {
     public const double SourceWidth = 20500, SourceHeight = 15000, RecommendedScale = SceneLayoutMapper.RecommendedScale;
@@ -79,7 +79,7 @@ public sealed class SceneImageCaptureService(IDbContextFactory<LogicDbContext> d
                 PixelsPerUnitY = ValidScale(draft.PixelsPerUnitY) ? draft.PixelsPerUnitY : StandardScale(draft) },
                 "Enter valid bounds, then reset recommendation or enter pixel offsets manually for the scene image.");
         if (UsableMapping(draft)) return new(draft);
-        return await RecommendAsync(db, roomId, draft, cancellationToken);
+        return Recommend(draft);
     }
 
     public bool IsSourceReady()
@@ -138,8 +138,7 @@ public sealed class SceneImageCaptureService(IDbContextFactory<LogicDbContext> d
         }
         if (!HasBounds(draft)) return new(draft with { PixelsPerUnitX = StandardScale(draft), PixelsPerUnitY = StandardScale(draft) },
             "Enter valid bounds before resetting pixel offset recommendation.");
-        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        return await RecommendAsync(db, roomId, draft, cancellationToken);
+        return Recommend(draft);
     }
 
     public async Task<SceneImageCaptureDraftResult> SelectUploadAsync(Guid roomId, SceneImageCaptureDraft draft, RoomImageUpload upload, CancellationToken token = default)
@@ -553,41 +552,18 @@ public sealed class SceneImageCaptureService(IDbContextFactory<LogicDbContext> d
         r.SceneImagePixelsPerUnitX, r.SceneImagePixelsPerUnitY, r.SceneImagePixelOffsetX, r.SceneImagePixelOffsetY, r.UseSceneImage, r.UpdatedUtc, Baseline(r))
         { UseUploadedSceneImage = r.UseUploadedSceneImage, OriginalHash = r.SceneImageOriginalHash };
 
-    private async Task<SceneImageCaptureDraftResult> RecommendAsync(LogicDbContext db, Guid roomId, SceneImageCaptureDraft draft, CancellationToken token)
+    private static SceneImageCaptureDraftResult Recommend(SceneImageCaptureDraft draft)
     {
-        var center = draft.UseUploadedSceneImage ? null : await MapCenterAsync(db, roomId, token);
+        // The baked area map and the tiled scene source have no shared calibration.
         var scale = StandardScale(draft);
         var ex = draft.MinX / 2 + draft.MaxX!.Value / 2; var ey = draft.MinY / 2 + draft.MaxY!.Value / 2;
-        var px = (center?.X ?? draft.SourcePixelWidth / 2) - ex * scale;
-        var py = (center?.Y ?? draft.SourcePixelHeight / 2) - ey * scale;
+        var px = draft.SourcePixelWidth / 2 - ex * scale;
+        var py = draft.SourcePixelHeight / 2 - ey * scale;
         if (!SceneBounds.HasUsablePixelOffsets(px, py)) return new(draft, "Recommendation is unavailable. Enter finite pixel offsets manually.");
         return new(draft with { PixelsPerUnitX = scale, PixelsPerUnitY = scale, PixelOffsetX = px, PixelOffsetY = py },
-            center is null && !draft.UseUploadedSceneImage ? EstimateUnavailableInformation : null);
+            EstimateUnavailableInformation);
     }
     private static double StandardScale(SceneImageCaptureDraft draft) => RecommendedScale;
 
-    private async Task<(double X, double Y)?> MapCenterAsync(LogicDbContext db, Guid roomId, CancellationToken token)
-    {
-        var ids = await db.MapScenes.AsNoTracking().Where(x => x.ResolvedRoomId == roomId).Select(x => x.MapZone!.MapId).Distinct().Take(2).ToListAsync(token);
-        if (ids.Count != 1) return null;
-        var id = ids[0];
-        var map = await db.Maps.AsNoTracking().Where(x => x.Id == id).Select(x => new { x.MapUnitMinX, x.MapUnitMinY, x.MapUnitMaxX, x.MapUnitMaxY }).SingleOrDefaultAsync(token);
-        if (map is null || map.MapUnitMinX is not { } minX || map.MapUnitMinY is not { } minY ||
-            !SceneBounds.TryGetSize(minX, minY, map.MapUnitMaxX, map.MapUnitMaxY, out _, out _)) return null;
-        var overlay = await db.MapOverlays.AsNoTracking().Where(x => x.MapId == id).OrderBy(x => x.SortOrder).ThenBy(x => x.Id).FirstOrDefaultAsync(token);
-        if (overlay is null || !overlayAssets.TryGet(overlay.ImageAssetKey, out var asset) ||
-            !overlayPlacement.TryProject(minX, minY, map.MapUnitMaxX!.Value, map.MapUnitMaxY!.Value, overlay.ScaleXPercent,
-                overlay.ScaleYPercent, overlay.LeftOffsetPercent, overlay.BottomOffsetPercent, asset.AspectRatio, out var placement)) return null;
-        var chunks = await db.MapChunks.AsNoTracking().Where(x => x.MapScene!.ResolvedRoomId == roomId && x.MapScene.MapZone!.MapId == id)
-            .Select(x => new { x.MapUnitMinX, x.MapUnitMinY, x.MapUnitMaxX, x.MapUnitMaxY }).ToListAsync(token);
-        var usable = chunks.Where(x => x.MapUnitMinX is { } l && x.MapUnitMinY is { } b && SceneBounds.TryGetSize(l, b, x.MapUnitMaxX, x.MapUnitMaxY, out _, out _)).ToArray();
-        if (usable.Length == 0) return null;
-        var cx = usable.Min(x => x.MapUnitMinX!.Value) / 2 + usable.Max(x => x.MapUnitMaxX!.Value) / 2;
-        var cy = usable.Min(x => x.MapUnitMinY!.Value) / 2 + usable.Max(x => x.MapUnitMaxY!.Value) / 2;
-        var svgY = minY + map.MapUnitMaxY!.Value - cy;
-        var xCenter = (cx - placement.X) / placement.Width * SourceWidth;
-        var yCenter = (1 - (svgY - placement.Y) / placement.Height) * SourceHeight;
-        return double.IsFinite(xCenter) && double.IsFinite(yCenter) ? (xCenter, yCenter) : null;
-    }
     private sealed record SourceManifest(string MasterSha256, int Width, int Height, int Columns, int Rows);
 }

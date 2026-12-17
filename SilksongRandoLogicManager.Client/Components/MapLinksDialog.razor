@@ -15,14 +15,14 @@
             <h2 id="map-link-title">map links</h2>
             <input class="map-link-search" @bind="search" @bind:event="oninput" placeholder="search map links" autocomplete="off" aria-label="Search map links" />
             <datalist id="map-link-room-references">@foreach (var reference in links.RoomReferences) { <option value="@reference"></option> }</datalist>
-            <div class="map-link-table-wrap"><table class="map-link-table"><thead><tr><th>zone</th><th>cache key</th><th>chunks</th><th>room reference</th><th>state</th></tr></thead><tbody>
+            <div class="map-link-table-wrap"><table class="map-link-table"><thead><tr><th>zone</th><th>piece</th><th>object ID</th><th>room reference</th><th>state</th></tr></thead><tbody>
                 <Virtualize TItem="LandingLinkRow" Items="FilteredRows" Context="row" ItemSize="28" SpacerElement="tr">
-                    <tr @key="row.MapSceneId"><td>@row.ZoneInGameId</td><td>@row.CacheKey</td><td>@row.ChunkIndexes</td><td><input list="map-link-room-references" value="@DraftFor(row)" readonly="@(!Access.CanAuthor)" @oninput="args => SetDraft(row.MapSceneId, args.Value?.ToString())" autocomplete="off" /></td><td class="@(row.ResolutionStatus is { } status && status != "Resolved" ? "danger" : "")">@(row.ResolutionStatus ?? "unlinked")</td></tr>
+                    <tr @key="row.MapPieceId"><td>@row.ZoneInGameId</td><td>@row.PieceName</td><td>@row.ObjectId</td><td><input list="map-link-room-references" value="@DraftFor(row)" readonly="@(!Access.CanAuthor)" @oninput="args => SetDraft(row.MapPieceId, args.Value?.ToString())" autocomplete="off" /></td><td class="@(row.ResolutionStatus is { } status && status != "Resolved" ? "danger" : "")">@(row.ResolutionStatus ?? "unlinked")</td></tr>
                 </Virtualize>
             </tbody></table></div>
             @if (mergeResult is not null) { <p class="map-link-merge-result">@mergeResult</p> }
             @if (feedback is not null) { <p class="map-manifest-error" role="alert">@feedback</p> }
-            <div class="confirmation-actions"><button type="button" disabled="@(!Access.CanAuthor)" @onclick="MergeAsync">@PendingIcon("merge")merge map scenes into rooms</button><button type="button" disabled="@(!Access.CanAuthor)" @onclick="ApplyAsync">@PendingIcon("links")apply</button><button type="button" @onclick="CloseAsync">cancel</button></div>
+            <div class="confirmation-actions"><button type="button" disabled="@(!Access.CanAuthor)" @onclick="MergeAsync">@PendingIcon("merge")merge map pieces into rooms</button><button type="button" disabled="@(!Access.CanAuthor)" @onclick="ApplyAsync">@PendingIcon("links")apply</button><button type="button" @onclick="CloseAsync">cancel</button></div>
         </fieldset>
     </dialog>
 }
@@ -42,7 +42,7 @@
     private readonly CancellationTokenSource lifetime = new();
     private readonly Dictionary<Guid, string?> drafts = [];
     private LandingLinks? links;
-    private Guid? roomFilter, sceneFilter;
+    private Guid? roomFilter, pieceFilter;
     private ElementReference dialog;
     private string search = "", pendingAction = "";
     private string? feedback, mergeResult;
@@ -66,10 +66,10 @@
         var targetState = Catalogue.ConfirmedMapStateId;
         try
         {
-            var rows = await Catalogue.LoadLinksAsync(roomFilter, sceneFilter, Owned, lifetime.Token);
+            var rows = await Catalogue.LoadLinksAsync(roomFilter, pieceFilter, Owned, lifetime.Token);
             if (Owned() && rows is not null)
             {
-                var dirty = links!.Rows.Where(row => DraftFor(row) != row.RoomReferenceText).ToDictionary(row => row.MapSceneId, DraftFor);
+                var dirty = links!.Rows.Where(row => DraftFor(row) != row.RoomReferenceText).ToDictionary(row => row.MapPieceId, DraftFor);
                 Install(rows, dirty); observedMapState = targetState; StateHasChanged();
             }
         }
@@ -82,21 +82,21 @@
     {
         if (!Current || pending || links is not null || !CanUse()) return false;
         using var timing = OperationTiming.Start("map.links.combined-read-decode-preparation");
-        roomFilter = intent.ResolvedRoomId; sceneFilter = intent.MapSceneId;
+        roomFilter = intent.ResolvedRoomId; pieceFilter = intent.MapPieceId;
         var operation = ++generation;
-        var value = await Catalogue.LoadLinksAsync(roomFilter, sceneFilter, () => Current && operation == generation, lifetime.Token);
+        var value = await Catalogue.LoadLinksAsync(roomFilter, pieceFilter, () => Current && operation == generation, lifetime.Token);
         if (!Current || operation != generation || value is null) return false;
         Install(value, new Dictionary<Guid, string?>()); search = ""; feedback = mergeResult = null; durableMerge = false; showPending = true;
         await InvokeAsync(StateHasChanged); timing.End(Current ? TimingOutcome.Complete : TimingOutcome.Retired); return true;
     }
     private void Install(LandingLinks value, IReadOnlyDictionary<Guid, string?> dirty)
     {
-        if (value.Rows is null || value.RoomReferences is null || value.Rows.Any(x => x is null || x.MapSceneId == Guid.Empty || x.ZoneInGameId is null || x.CacheKey is null || x.ChunkIndexes is null) || value.Rows.Select(x => x.MapSceneId).Distinct().Count() != value.Rows.Count || value.RoomReferences.Any(x => x is null)) throw new JsonException();
-        var next = value.Rows.ToDictionary(x => x.MapSceneId, x => dirty.TryGetValue(x.MapSceneId, out var text) ? text : x.RoomReferenceText);
+        if (value.Rows is null || value.RoomReferences is null || value.Rows.Any(x => x is null || x.MapPieceId == Guid.Empty || x.ZoneInGameId is null || x.PieceName is null || x.ObjectId is null) || value.Rows.Select(x => x.MapPieceId).Distinct().Count() != value.Rows.Count || value.RoomReferences.Any(x => x is null)) throw new JsonException();
+        var next = value.Rows.ToDictionary(x => x.MapPieceId, x => dirty.TryGetValue(x.MapPieceId, out var text) ? text : x.RoomReferenceText);
         links = value; drafts.Clear(); foreach (var item in next) drafts.Add(item.Key, item.Value);
     }
-    private List<LandingLinkRow> FilteredRows => links?.Rows.Where(row => string.IsNullOrWhiteSpace(search) || $"{row.ZoneInGameId} {row.CacheKey} {row.ChunkIndexes} {row.RoomReferenceText} {row.ResolutionStatus} {row.LinkedRoomFriendlyName}".Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)).ToList() ?? [];
-    private string? DraftFor(LandingLinkRow row) => drafts.GetValueOrDefault(row.MapSceneId, row.RoomReferenceText);
+    private List<LandingLinkRow> FilteredRows => links?.Rows.Where(row => string.IsNullOrWhiteSpace(search) || $"{row.ZoneInGameId} {row.PieceName} {row.ObjectId} {row.RoomReferenceText} {row.ResolutionStatus} {row.LinkedRoomFriendlyName}".Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)).ToList() ?? [];
+    private string? DraftFor(LandingLinkRow row) => drafts.GetValueOrDefault(row.MapPieceId, row.RoomReferenceText);
     private void SetDraft(Guid id, string? value) { if (Access.CanAuthor && Current && !pending && !ErrorOpen() && links is not null && drafts.ContainsKey(id)) drafts[id] = value; }
     private Task ApplyAsync() => RunAsync("links", "map-links/apply", new ApplyLandingLinks(drafts.Select(x => new LandingLinkDraft(x.Key, x.Value)).ToArray()));
     private Task MergeAsync() => RunAsync("merge", "map-links/merge", new { });
@@ -145,7 +145,7 @@
                 if (action == "merge")
                 {
                     durableMerge = true;
-                    mergeResult = result.MergedCount == 1 ? "merged 1 map scene" : $"merged {result.MergedCount} map scenes";
+                    mergeResult = result.MergedCount == 1 ? "merged 1 map piece" : $"merged {result.MergedCount} map pieces";
                 }
                 else
                 {

@@ -1,29 +1,94 @@
 @page "/tools/map-manifest"
 @layout ToolsLayout
 @rendermode InteractiveServer
+@implements IDisposable
+@inject MapBundleService Bundles
+@inject DiagnosticState Diagnostics
+@inject ILogger<MapManifestTool> Logger
 
-<PageTitle>Map manifest | Silksong Logic Manager</PageTitle>
+<PageTitle>Map bundle | Silksong Logic Manager</PageTitle>
 
 <DiagnosticErrorBoundary>
     <ChildContent>
         <main class="map-manifest-tool map-wireframe-workspace tools-body">
-        <MapManifestWorkbench>
-            <ChildContent Context="manifest">
-                    <header class="map-wireframe-header">
-                        <h1 class="tool-title">map manifest</h1>
-                        @manifest.ProcessingIndicator
-                    </header>
-                    <div class="map-manifest-upload">
-                        <div class="map-controls-start">@manifest.Picker</div>
-                        @manifest.Status
-                    </div>
-            </ChildContent>
-        </MapManifestWorkbench>
+            <header class="map-wireframe-header">
+                <h1 class="tool-title">map bundle</h1>
+                @if (busy)
+                {
+                    <span class="map-processing tool-progress" aria-live="assertive"><i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> validating and installing map bundle…</span>
+                }
+            </header>
+            <div class="map-manifest-upload">
+                <div class="map-controls-start">
+                    <InputFile @key="pickerGeneration" id="map-manifest-input" class="map-manifest-input" OnChange="UploadAsync"
+                               accept="application/zip,.zip" disabled="@(!CanAuthor || busy)" />
+                    <label class="map-manifest-picker tool-action @(!CanAuthor || busy ? "disabled" : "")" for="map-manifest-input"><i class="fa-solid fa-file-arrow-up" aria-hidden="true"></i> install map bundle</label>
+                </div>
+                @if (message is not null)
+                {
+                    @if (failed) { <span class="map-manifest-error" role="alert">@message</span> }
+                    else { <span class="map-manifest-result tool-result" role="status">@message</span> }
+                }
+            </div>
         </main>
     </ChildContent>
     <ErrorContent>
-        <div class="diagnostic-boundary-fallback" role="alert">Map manifest could not be displayed.<pre>@context.ToString()</pre></div>
+        <div class="diagnostic-boundary-fallback" role="alert">Map bundle tool could not be displayed.<pre>@context.ToString()</pre></div>
     </ErrorContent>
 </DiagnosticErrorBoundary>
 
 <DiagnosticModal />
+
+@code {
+    [CascadingParameter] public Silksong_Rando_Logic_Manager.Authentication.ExecutionIdentity? Identity { get; set; }
+    private bool CanAuthor => Identity?.CanAuthor == true;
+    private readonly CancellationTokenSource lifetime = new();
+    private bool disposed, busy, failed;
+    private int pickerGeneration;
+    private string? message;
+
+    private async Task UploadAsync(InputFileChangeEventArgs args)
+    {
+        if (disposed || !CanAuthor || busy) return;
+        busy = true;
+        failed = false;
+        message = null;
+        var token = lifetime.Token;
+        try
+        {
+            if (args.File.Size > MapBundleReader.ArchiveLimit)
+                throw new MapBundleValidationException("Select an area map ZIP no larger than 36 MiB.");
+            await using var stream = args.File.OpenReadStream(MapBundleReader.ArchiveLimit, token);
+            var result = await Bundles.InstallAsync(stream, token);
+            if (disposed) return;
+            message = $"Installed the area map with {result.ZoneCount} zones and {result.PieceCount} pieces. Refresh Home or Room to see the new map.";
+            if (result.Warning is not null) Diagnostics.Show(result.Warning);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (MapBundleValidationException error)
+        {
+            if (error.InnerException is not null) Logger.LogInformation(error, "Map bundle validation rejected an upload.");
+            if (!disposed) { message = error.Message; failed = true; }
+        }
+        catch (Silksong_Rando_Logic_Manager.Authentication.AccessDeniedException denial)
+        {
+            if (!disposed) { message = denial.Message; failed = true; }
+        }
+        catch (Exception error)
+        {
+            Logger.LogError(error, "Map bundle upload did not return a confirmed result.");
+            if (!disposed)
+            {
+                failed = true;
+                message = "The map installation could not be confirmed. Refresh the map before trying again.";
+            }
+        }
+        finally { busy = false; pickerGeneration++; }
+    }
+    public void Dispose()
+    {
+        disposed = true;
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}

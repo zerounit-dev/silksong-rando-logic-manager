@@ -1,6 +1,6 @@
 // Tab-side transport/lifecycle only. The caller keeps its own feature admission,
 // drafts, session and immutable command receipts; none are persisted or reset here.
-import { captureFailure, normalizeFailure, unavailable, LocalDiagnosticError } from './cacheDiagnostics.mjs';
+import { captureFailure, captureWorkerEvent, normalizeFailure, unavailable, LocalDiagnosticError } from './cacheDiagnostics.mjs';
 import { namedRead, clock, record } from './localLoadTiming.mjs';
 let active = null, sequence = 0, disposed = false, callback = null;
 let releaseRejected = false;
@@ -43,8 +43,9 @@ function connect() {
     active = client;
     const ownerFailure = (event, failure) => {
         if (active !== client) return;
-        const diagnostic = failure ?? captureFailure(event?.error, 'Tab', event?.type === 'messageerror' ? 'messageerror' : 'initialize');
-        try { client.port.postMessage({ type: 'owner-failed', generation, failure: diagnostic }); } catch { }
+        const diagnostic = failure ?? captureWorkerEvent(event, event?.type === 'messageerror' ? 'messageerror' : 'initialize');
+        try { client.port.postMessage({ type: 'owner-failed', generation, failure: normalizeFailure(diagnostic, false) }); } catch { }
+        // Original lifecycle text follows only requests already owned by this tab.
         retire(diagnostic);
     };
     let ownerLoaded = false;
@@ -118,7 +119,12 @@ export async function request(value) {
     if (installer && !(value.currentRuntimeInstallation === true && ['prepare-install', 'install'].includes(value.operation)))
         throw new Error('Ordinary cache access is unavailable during explicit installation.');
     try { const observed = await requestRaw(value); if (releaseRejected || disposed) throw new ReleaseRejected(); return { success: true, ...observed, failure: null }; }
-    catch (error) { if (releaseRejected || error instanceof ReleaseRejected) throw error; const failure = captureFailure(error, 'Tab', 'request', value); return { success: false, requestId: failure.requestId ?? 0, result: null, failure }; }
+    catch (error) {
+        if (releaseRejected || error instanceof ReleaseRejected) throw error;
+        const failure = captureFailure(error, 'Tab', 'request', value);
+        return { success: false, requestId: failure.requestId ?? 0, result: null,
+            failure: normalizeFailure(failure, false), originalJavaScript: failure.originalJavaScript };
+    }
 }
 // Real browser task boundary, not a resolved Promise/.NET Task.Yield microtask.
 export function yieldTask() { return new Promise(resolve => setTimeout(resolve, 0)); }
@@ -130,14 +136,19 @@ async function visibleAgain() {
     if (disposed || releaseRejected || installer || document.visibilityState !== 'visible' || !callback) return;
     const target = callback;
     let client;
+    let notifyingManaged = false;
     try {
         client = connect();
         const observed = await requestRaw({ operation: 'state' });
-        if (!disposed && !releaseRejected && callback === target && active === client && document.visibilityState === 'visible')
+        if (!disposed && !releaseRejected && callback === target && active === client && document.visibilityState === 'visible') {
+            notifyingManaged = true;
             await target.invokeMethodAsync('LocalCacheVisible', observed);
+        }
     } catch (error) {
-        if (!disposed && !releaseRejected && callback === target && (!client || active === client) && document.visibilityState === 'visible')
-            await target.invokeMethodAsync('LocalCacheUnavailable', captureFailure(error, 'Tab', 'visibility', { operation: 'state' }));
+        if (!disposed && !releaseRejected && callback === target && (!client || active === client) && document.visibilityState === 'visible') {
+            const failure = captureFailure(error, 'Tab', 'visibility', { operation: 'state' }, null, !notifyingManaged);
+            await target.invokeMethodAsync('LocalCacheUnavailable', normalizeFailure(failure, false), failure.originalJavaScript ?? null);
+        }
     }
 }
 function pageHide() { retire(); }

@@ -12,7 +12,8 @@ public sealed record LocalCacheState(string StateId, LogicCacheCheckpoint Checkp
 public sealed record CacheRequest(LocalCacheState? From);
 public sealed record ReceivedCacheResult<T>(T Result, LogicCacheChanges Cache, CacheRequest Request);
 public sealed record LocalCacheReply<T>(long RequestId, T Result);
-internal sealed record LocalCacheResponse<T>(bool Success, long RequestId, T Result, DiagnosticSnapshot? Failure, long? BrokerRequestId = null);
+internal sealed record LocalCacheResponse<T>(bool Success, long RequestId, T Result, DiagnosticSnapshot? Failure,
+    long? BrokerRequestId = null, string? OriginalJavaScript = null);
 public sealed record LocalRoomInventory(Guid Id, string CacheFlagUtc, int CompletionStatus);
 public sealed record LocalCacheInventory(LocalCacheState State, IReadOnlyList<LocalRoomInventory> Rooms);
 public sealed record CacheTableCount(string Table, string Rows);
@@ -127,7 +128,8 @@ public sealed class LogicBrowserCache(IJSRuntime js, HttpClient http, SessionAcc
                 LocalLoadWork.Request(roundTrip, reply.RequestId, reply.BrokerRequestId, reply.Success);
                 roundTrip.End(reply.Success ? TimingOutcome.Returned : TimingOutcome.FailedOrRetired);
             }
-            if (!reply.Success) throw new LocalCacheFailure(ErrorDiagnostics.RequestContext(ErrorDiagnostics.FromLocal(reply.Failure), operation, query));
+            if (!reply.Success) throw new LocalCacheFailure(ErrorDiagnostics.RequestContext(
+                ErrorDiagnostics.FromLocal(reply.Failure, reply.OriginalJavaScript), operation, query));
             return new(reply.RequestId, reply.Result);
         }
         catch (OperationCanceledException) { throw; }
@@ -535,9 +537,9 @@ public sealed class LogicBrowserCache(IJSRuntime js, HttpClient http, SessionAcc
         await NotifyAsync(observed.Result);
     }
     [JSInvokable]
-    public void LocalCacheUnavailable(DiagnosticSnapshot? failure)
+    public void LocalCacheUnavailable(DiagnosticSnapshot? failure, string? originalJavaScript)
     {
-        if (!disposed && !runtime.Retired) Failed?.Invoke(new LocalCacheFailure(ErrorDiagnostics.FromLocal(failure)));
+        if (!disposed && !runtime.Retired) Failed?.Invoke(new LocalCacheFailure(ErrorDiagnostics.FromLocal(failure, originalJavaScript)));
     }
     [JSInvokable]
     public void LocalCacheReleaseRejected() => runtime.Retire();

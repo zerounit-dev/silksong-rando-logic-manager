@@ -47,7 +47,7 @@ public sealed partial class SceneDumpParser
 
             ValidateSameLoad(load, ready, separatelySelected: second is not null);
             using var stream = Open((ready ?? load).Bytes);
-            var review = ParseForWorkbench(stream);
+            var review = ParseCore(stream, readPlacement: true, captureSyntaxValidated: true);
             if (ready is not null)
                 priorSpawnerHierarchy = Correlate(load, ready);
             return review;

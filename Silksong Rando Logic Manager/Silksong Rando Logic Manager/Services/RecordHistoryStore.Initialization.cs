@@ -8,6 +8,24 @@ namespace Silksong_Rando_Logic_Manager.Services;
 internal sealed partial class RecordHistoryStore
 {
     private const string ExplanationTable = nameof(LogicCacheTable.RequirementExplanations);
+    private const string PieceTable = nameof(LogicCacheTable.MapPieces);
+    private bool preservePriorMapMirrors;
+    // Exact predecessor mirror columns, in their original SQLite order. In
+    // particular ScaleXPercent followed ScaleYPercent in the live table ALTER
+    // history and is LAST in the projection. Retired mirrors are never appended.
+    private static readonly IReadOnlyList<LogicCacheSql.TableSchema> PriorMapMirrors = Array.AsReadOnly(new[]
+    {
+        HistoricalTable("Maps", "Id:T InGameId:T FriendlyName:T SortOrder:I MapUnitMinX:R MapUnitMinY:R MapUnitMaxX:R MapUnitMaxY:R"),
+        HistoricalTable("MapZones", "Id:T MapId:T InGameId:T FriendlyName:T MapUnitMinX:R MapUnitMinY:R MapUnitMaxX:R MapUnitMaxY:R"),
+        HistoricalTable("MapScenes", "Id:T MapZoneId:T InGameId:T FriendlyName:T RoomReferenceText:T"),
+        HistoricalTable("MapChunks", "Id:T MapSceneId:T CacheIndex:I InitialState:T MapUnitMinX:R MapUnitMinY:R MapUnitMaxX:R MapUnitMaxY:R MapUnitZ:R"),
+        HistoricalTable("MapOverlays", "Id:T MapId:T FriendlyName:T ImageAssetKey:T ScaleYPercent:R LeftOffsetPercent:R BottomOffsetPercent:R SortOrder:I ScaleXPercent:R")
+    });
+
+    private static LogicCacheSql.TableSchema HistoricalTable(string name, string fields) =>
+        new(name, fields.Split(' ').Select((field, i) =>
+            new LogicCacheSql.Column(i, field[..^2], field[^1] switch { 'T' => "TEXT", 'I' => "INTEGER", _ => "REAL" },
+                false, null, 0)).ToArray(), []);
     // These DDL statements are recognition-only evidence of the one replaced store.
     // No legacy data is converted or read by normal history consumers.
     private static readonly IReadOnlyDictionary<string, string> LegacyDdl = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -32,6 +50,7 @@ internal sealed partial class RecordHistoryStore
             var legacy = false;
             var allColumn = false;
             var priorRefined = false;
+            var priorWithExplanations = false;
             if (File.Exists(path))
             {
                 // Probe read-only and dispose ALL SQLite handles before filesystem cutover.
@@ -60,10 +79,14 @@ internal sealed partial class RecordHistoryStore
                 {
                     allColumn = SameDdl(objects, AllColumnDdl());
                     priorRefined = SameMirrorDdl(objects, PriorRefinedDdl());
-                    if (!allColumn && !priorRefined) await CheckMirrorsAsync(probe, snapshot);
+                    priorWithExplanations = SameMirrorDdl(objects, PriorRefinedDdl(withExplanations: true));
+                    preservePriorMapMirrors = allColumn || priorRefined || priorWithExplanations ||
+                        SameMirrorDdl(objects, MirrorDdl(schema!.Concat(PriorMapMirrors)));
+                    if (!allColumn && !priorRefined && !priorWithExplanations) await CheckMirrorsAsync(probe, snapshot);
                 }
             }
-            if (allColumn || priorRefined) await ExtendMirrorsAsync(allColumn);
+            if (allColumn || priorRefined || priorWithExplanations)
+                await ExtendMirrorsAsync(allColumn, priorWithExplanations);
             if (legacy) PreserveLegacyGroup();
             if (!File.Exists(path))
             {
@@ -83,13 +106,18 @@ internal sealed partial class RecordHistoryStore
         catch (Exception exception) { LogFailure(exception, "initialization"); }
     }
 
-    private Dictionary<string, string> MirrorDdl() => MirrorDdl(schema ?? throw new InvalidOperationException("Missing retained schema."));
+    private Dictionary<string, string> MirrorDdl() => MirrorDdl(
+        (schema ?? throw new InvalidOperationException("Missing retained schema."))
+        .Concat(preservePriorMapMirrors ? PriorMapMirrors : []));
 
     private Dictionary<string, string> AllColumnDdl() => MirrorDdl(
         (schema ?? throw new InvalidOperationException("Missing retained schema."))
-            .Where(t => t.Name != ExplanationTable).Select(t => projections![t.Name].Source));
+            .Where(t => t.Name is not (ExplanationTable or PieceTable)).Select(t => projections![t.Name].Source)
+            .Concat(PriorMapMirrors.Select(x => x.Name != "MapScenes" ? x :
+                x with { Columns = x.Columns.Append(new(x.Columns.Count, "ResolvedRoomId", "TEXT", false, null, 0)).ToArray() })));
 
-    private Dictionary<string, string> PriorRefinedDdl() => MirrorDdl(schema!.Where(t => t.Name != ExplanationTable));
+    private Dictionary<string, string> PriorRefinedDdl(bool withExplanations = false) => MirrorDdl(
+        schema!.Where(t => t.Name != PieceTable && (withExplanations || t.Name != ExplanationTable)).Concat(PriorMapMirrors));
 
     private static Dictionary<string, string> MirrorDdl(IEnumerable<LogicCacheSql.TableSchema> tables)
     {
@@ -110,7 +138,7 @@ internal sealed partial class RecordHistoryStore
             throw new InvalidDataException("Unsupported history schema; no automatic repair or replacement is allowed.");
     }
 
-    private async Task ExtendMirrorsAsync(bool allColumn)
+    private async Task ExtendMirrorsAsync(bool allColumn, bool withExplanations)
     {
         await using var connection = Connection(false);
         await connection.OpenAsync(CancellationToken.None);
@@ -119,13 +147,16 @@ internal sealed partial class RecordHistoryStore
         // do not rebuild/reinsert, requalify, deduplicate or prune existing versions.
         await using var transaction = connection.BeginTransaction();
         var objects = await ObjectsAsync(connection, transaction);
-        if (allColumn ? !SameDdl(objects, AllColumnDdl()) : !SameMirrorDdl(objects, PriorRefinedDdl()))
+        if (allColumn ? !SameDdl(objects, AllColumnDdl()) : !SameMirrorDdl(objects, PriorRefinedDdl(withExplanations)))
             throw new InvalidDataException("Prior history schema changed before extension.");
         if (allColumn)
-            foreach (var table in schema!.Where(t => t.Name != ExplanationTable))
+        {
+            foreach (var table in schema!.Where(t => t.Name is not (ExplanationTable or PieceTable)))
             foreach (var column in RetentionByTable[table.Name].Excluded.Split(' ', StringSplitOptions.RemoveEmptyEntries))
                 await ExecuteAsync(connection, transaction, $"ALTER TABLE {Quote(Mirror(table.Name))} DROP COLUMN {Quote(column)}");
-        foreach (var sql in MirrorDdl(schema!.Where(t => t.Name == ExplanationTable)).Values)
+            await ExecuteAsync(connection, transaction, "ALTER TABLE \"MapScenesHistory\" DROP COLUMN \"ResolvedRoomId\"");
+        }
+        foreach (var sql in MirrorDdl(schema!.Where(t => t.Name == PieceTable || !withExplanations && t.Name == ExplanationTable)).Values)
             await ExecuteAsync(connection, transaction, sql);
         await CheckMirrorsAsync(connection, transaction);
         await transaction.CommitAsync(CancellationToken.None);

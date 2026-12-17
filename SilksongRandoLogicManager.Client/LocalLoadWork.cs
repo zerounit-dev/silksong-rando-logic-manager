@@ -9,7 +9,7 @@ namespace SilksongRandoLogicManager.Client;
 internal sealed class LocalLoadWork
 {
     private long rows, yields;
-    private long rooms, groups, transitions, connections, checks, vocabulary, maps, zones, scenes, chunks, overlays;
+    private long rooms, groups, transitions, connections, checks, vocabulary, maps, zones, pieces, artwork;
     private double yieldMilliseconds;
     internal void Row(LogicCacheTable table)
     {
@@ -29,9 +29,8 @@ internal sealed class LocalLoadWork
             case LogicCacheTable.RequirementSouls: vocabulary++; break;
             case LogicCacheTable.Maps: maps++; break;
             case LogicCacheTable.MapZones: zones++; break;
-            case LogicCacheTable.MapScenes: scenes++; break;
-            case LogicCacheTable.MapChunks: chunks++; break;
-            case LogicCacheTable.MapOverlays: overlays++; break;
+            case LogicCacheTable.MapPieces: pieces++; break;
+            case LogicCacheTable.MapArtwork: artwork++; break;
         }
     }
     internal YieldWait MeasureYield() => new(this);
@@ -42,20 +41,20 @@ internal sealed class LocalLoadWork
         try { Console.WriteLine($"[v3-local-load] span={stage.Id} tab-request={(success ? Math.Max(0, requestId) : 0)} tab-mapping-available={success && requestId > 0} broker-request={Math.Max(0, brokerRequestId ?? 0)} broker-mapping-available={brokerRequestId is > 0} success={success}"); }
         catch { }
     }
-    internal static void Geometry(OperationTiming stage, Silksong_Rando_Logic_Manager.Services.MapProjectionObservation counts)
+    internal static void Geometry(OperationTiming stage, MapProjectionObservation counts)
     {
-        try { Console.WriteLine(FormattableString.Invariant($"[v3-local-load] span={stage.Id} chunks={counts.Chunks} x-boundaries={counts.XBoundaries} y-boundaries={counts.YBoundaries} slabs={counts.Slabs} coverage-set-updates={counts.CoverageSetUpdates} profile-node-visits={counts.ProfileNodeVisits} winning-runs={counts.WinningRuns} owners={counts.Owners} sparse-segments={counts.SparseSegments}")); }
+        try { Console.WriteLine(FormattableString.Invariant($"[v3-local-load] span={stage.Id} pieces={counts.Pieces} vertices={counts.Vertices} bounds-candidates={counts.CandidatePairs} differences={counts.Differences} owners={counts.Owners}")); }
         catch { }
     }
     internal void Report(OperationTiming stage, bool reused = false, long items = 0)
     {
         try
         {
-            Console.WriteLine($"[v3-local-load] span={stage.Id} prepared-named-rows={rows} rooms={rooms} groups={groups} transitions={transitions} connections={connections} checks={checks} vocabulary={vocabulary} maps={maps} zones={zones} scenes={scenes} chunks={chunks} overlays={overlays} items={items} result-reused={reused} yields={yields} inclusive-yield-wall-ms={yieldMilliseconds.ToString("F1", CultureInfo.InvariantCulture)}");
+            Console.WriteLine($"[v3-local-load] span={stage.Id} prepared-named-rows={rows} rooms={rooms} groups={groups} transitions={transitions} connections={connections} checks={checks} vocabulary={vocabulary} maps={maps} zones={zones} pieces={pieces} artwork={artwork} items={items} result-reused={reused} yields={yields} inclusive-yield-wall-ms={yieldMilliseconds.ToString("F1", CultureInfo.InvariantCulture)}");
         }
         catch { }
         rows = yields = 0; yieldMilliseconds = 0;
-        rooms = groups = transitions = connections = checks = vocabulary = maps = zones = scenes = chunks = overlays = 0;
+        rooms = groups = transitions = connections = checks = vocabulary = maps = zones = pieces = artwork = 0;
     }
     internal readonly struct YieldWait : IDisposable
     {

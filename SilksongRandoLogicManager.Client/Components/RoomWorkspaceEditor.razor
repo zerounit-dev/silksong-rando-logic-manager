@@ -32,7 +32,7 @@ else
     var renderDepartureBlocked = DepartureBlocked;
     var showRetry = workspace.IsAdmitted && (roomResponseObservationFailed || workspace.AcceptanceFailed || workspace.Queue.RecoveryRequired || workspace.Queue.ProjectionPending || keyboardUnsentFailure);
     var showEntryRetry = EntryRefreshFailed;
-    var showMapRetry = mapReloadFailed && !Archived && !roomLinksOpen;
+    var showMapRetry = (mapReloadFailed || roomArtworkFailed && roomMap.Surface is not null) && !Archived && !roomLinksOpen;
 <article class="room-document" aria-label="Room editor" inert="@HistoryBackgroundInert">
     <section class="room-sticky-context" aria-label="Room document workspace">
         <header class="document-header">
@@ -91,11 +91,11 @@ else
                     <div class="room-context-zone-pane" aria-label="Area map pane">
                         @if (roomMap.Surface is { } map)
                         {
-                            <AreaMapSurface @ref="areaMap" View="map" Compact="true" HostGeneration="mapGeneration" KeyboardActivation="true" LinkedRoomActivated="DepartLinkedRoom" MapLinkRequested="OpenRoomLinksAsync" />
+                            <AreaMapSurface @ref="areaMap" View="map" Compact="true" HostGeneration="mapGeneration" ArtworkRefresh="roomArtworkRefresh" ArtworkObserved="ObserveRoomArtwork" KeyboardActivation="true" LinkedRoomActivated="DepartLinkedRoom" MapLinkRequested="OpenRoomLinksAsync" />
                         }
                         else
                         {
-                            <div class="room-map-context-empty"><span>@(roomMap.State == RoomMapContextState.NoImportedMap ? "No imported map frames yet." : "The imported map has no available chunk geometry.")</span><button type="button" disabled="@renderDepartureBlocked" @onclick="() => OpenRoomLinksAsync(new(null, null))">edit map links</button></div>
+                            <div class="room-map-context-empty"><span>@(roomMap.State == RoomMapContextState.NoImportedMap ? "No area map bundle has been installed." : "The installed area map is unavailable.")</span><button type="button" disabled="@renderDepartureBlocked" @onclick="() => OpenRoomLinksAsync(new(null, null))">edit map links</button></div>
                         }
                     </div>
                     <div class="room-context-divider" aria-hidden="true"></div>

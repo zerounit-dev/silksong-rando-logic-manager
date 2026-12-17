@@ -117,7 +117,7 @@ public sealed record RoomConnectionAnnotationConflictEvidence(RoomConnectionAnno
 public sealed record RoomReloadRequiredEvidence(Guid? EntityId) : RoomHeadEvidence;
 public enum RoomReferenceTargetField
 {
-    TransitionDestinationRoom, MapSceneRoom, TransitionSourceSubroom,
+    TransitionDestinationRoom, MapPieceRoom, TransitionSourceSubroom,
     ConnectionSourceSubroom, ConnectionDestinationSubroom, CheckSubroom
 }
 public sealed record RoomReferenceTarget(Guid RoomId, Guid EntityId, RoomReferenceTargetField Field,

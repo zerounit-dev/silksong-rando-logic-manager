@@ -10,10 +10,9 @@ internal sealed record LocalVocabularySource<T>([property: JsonRequired] IReadOn
     [property: JsonRequired] IReadOnlyList<T> Crests, [property: JsonRequired] IReadOnlyList<T> Methods,
     [property: JsonRequired] IReadOnlyList<T> Items, [property: JsonRequired] IReadOnlyList<T> Countables,
     [property: JsonRequired] IReadOnlyList<T> Souls);
-internal sealed record LocalOverlaySource(Guid Id, Guid MapId, string ImageAssetKey, int SortOrder,
-    double ScaleXPercent, double ScaleYPercent, double LeftOffsetPercent, double BottomOffsetPercent);
+internal sealed record LocalArtworkSource(Guid Id, string ImageSha256);
 internal sealed record LocalMapsSource(ImmutableArray<MapDataMap> Maps, ImmutableArray<MapDataZone> Zones,
-    ImmutableArray<MapDataScene> Scenes, ImmutableArray<MapDataChunk> Chunks, ImmutableArray<LocalOverlaySource> Overlays);
+    ImmutableArray<MapDataPiece> Pieces, ImmutableArray<LocalArtworkSource> Artwork);
 internal sealed record LocalRoomHeaderSource(RoomDocumentObservation Observation, RoomRowObservation Row,
     RoomHeaderValues Values, Guid? RoomGroupId, int SortOrder, RoomStatus CompletionStatus,
     RoomSceneImageBaseline SceneImage);

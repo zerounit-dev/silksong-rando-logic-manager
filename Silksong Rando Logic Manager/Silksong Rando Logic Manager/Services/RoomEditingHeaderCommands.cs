@@ -89,7 +89,7 @@ internal sealed class RoomEditingHeaderCommands(IDbContextFactory<LogicDbContext
 
             var referenceChanged = merge.Values.ReferenceId != current.ReferenceId;
             var transitionTargets = new List<RoomTransition>();
-            var sceneTargets = new List<MapScene>();
+            var pieceTargets = new List<MapPiece>();
             if (proposalChoice is not null)
             {
                 var captured = entry.Blocked?.Evidence as Wire.RoomReferenceProposalEvidence
@@ -116,15 +116,15 @@ internal sealed class RoomEditingHeaderCommands(IDbContextFactory<LogicDbContext
                             }
                             transitionTargets.Add(row);
                         }
-                        else if (target.Field == Wire.RoomReferenceTargetField.MapSceneRoom)
+                        else if (target.Field == Wire.RoomReferenceTargetField.MapPieceRoom)
                         {
-                            var row = await db.MapScenes.SingleOrDefaultAsync(x => x.Id == target.EntityId);
+                            var row = await db.MapPieces.SingleOrDefaultAsync(x => x.Id == target.EntityId);
                             if (row is null || row.RoomReferenceText != target.ExpectedText)
                             {
                                 Stale(entry, item, captured);
                                 return null;
                             }
-                            sceneTargets.Add(row);
+                            pieceTargets.Add(row);
                         }
                         else throw new RoomTrackingProtocolException("Unexpected room-reference target field.");
                     }
@@ -136,18 +136,18 @@ internal sealed class RoomEditingHeaderCommands(IDbContextFactory<LogicDbContext
                     .Where(x => !x.IsArchived && x.ResolvedDestinationRoomId == roomId)
                     .Select(x => new Wire.RoomReferenceTarget(x.RoomId, x.Id,
                         Wire.RoomReferenceTargetField.TransitionDestinationRoom, x.UpdatedUtc, x.DestinationRoomReferenceText)).ToListAsync();
-                var scenes = await db.MapScenes.AsNoTracking().Where(x => x.ResolvedRoomId == roomId)
+                var pieces = await db.MapPieces.AsNoTracking().Where(x => x.ResolvedRoomId == roomId)
                     .Select(x => new Wire.RoomReferenceTarget(roomId, x.Id,
-                        Wire.RoomReferenceTargetField.MapSceneRoom, null, x.RoomReferenceText)).ToListAsync();
+                        Wire.RoomReferenceTargetField.MapPieceRoom, null, x.RoomReferenceText)).ToListAsync();
                 Block(entry, item, Wire.RoomBlockedDisposition.ProposalAwaitingChoice,
                     "Review the captured references before saving the room reference.",
                     new Wire.RoomReferenceProposalEvidence(Wire.RoomReferenceSourceKind.Room, roomId,
-                        merge.Values.FriendlyName, merge.Values.ReferenceId, transitions.Concat(scenes).ToImmutableArray()));
+                        merge.Values.FriendlyName, merge.Values.ReferenceId, transitions.Concat(pieces).ToImmutableArray()));
                 return null;
             }
 
             var anyTargetChange = transitionTargets.Any(x => x.DestinationRoomReferenceText != merge.Values.ReferenceId)
-                || sceneTargets.Any(x => x.RoomReferenceText != merge.Values.ReferenceId);
+                || pieceTargets.Any(x => x.RoomReferenceText != merge.Values.ReferenceId);
             if (merge.Values == current && !anyTargetChange)
             {
                 await tx.FinalizeAsync(CancellationToken.None);
@@ -200,7 +200,7 @@ internal sealed class RoomEditingHeaderCommands(IDbContextFactory<LogicDbContext
                     row.DestinationRoomReferenceText = merge.Values.ReferenceId;
                     row.UpdatedUtc = NextUpdatedUtc(row.UpdatedUtc);
                 }
-            foreach (var row in sceneTargets) row.RoomReferenceText = merge.Values.ReferenceId;
+            foreach (var row in pieceTargets) row.RoomReferenceText = merge.Values.ReferenceId;
             // Header/proposal timestamps keep the existing monotonic header seam.
             // Subsequent resolver-only ID writes must not touch authored timestamps.
             // CacheFlagUtc remains database-owned and still advances for real writes.

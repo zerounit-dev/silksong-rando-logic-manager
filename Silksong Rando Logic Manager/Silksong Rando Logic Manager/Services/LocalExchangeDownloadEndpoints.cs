@@ -20,11 +20,10 @@ public static class LocalExchangeDownloadEndpoints
     }
 
     public static async Task<Results<ProblemHttpResult, FileContentHttpResult>> DownloadCompleteAsync(
-        bool includeAreaMap,
         DistributedExportService exports,
         CancellationToken cancellationToken = default)
     {
-        var outcome = await exports.ExportCompleteAsync(includeAreaMap, cancellationToken);
+        var outcome = await exports.ExportCompleteAsync(cancellationToken);
         return outcome switch
         {
             CompleteExported exported => Download(exported.Export),

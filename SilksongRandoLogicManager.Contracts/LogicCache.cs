@@ -8,7 +8,7 @@ namespace SilksongRandoLogicManager.Contracts;
 public enum LogicCacheTable
 {
     RoomGroups, Rooms, Subrooms, RoomTransitions, SubroomConnections, CheckLocations,
-    Maps, MapZones, MapScenes, MapChunks, MapOverlays,
+    Maps, MapZones, MapPieces, MapArtwork,
     RequirementPredicates, RequirementItems, RequirementCrests, RequirementMethods,
     RequirementCountables, RequirementSouls, RequirementExplanations
 }

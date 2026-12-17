@@ -184,7 +184,7 @@
         using (var classifyTiming = OperationTiming.Start("scene.classify"))
         { new SceneClassificationService().Apply(parsed); classifyTiming.End(); }
         using (var policyTiming = OperationTiming.Start("scene.review-policy"))
-        { parser.ResolveWorkbenchChecks(parsed); parser.ResolveWorkbenchSpawners(parsed); SceneFillerVisibility.Apply(parsed); policyTiming.End(); }
+        { parser.ResolveWorkbenchCandidates(parsed); SceneFillerVisibility.Apply(parsed); policyTiming.End(); }
         timing.End(Current(id) ? TimingOutcome.Complete : TimingOutcome.Retired);
         return parsed;
     }

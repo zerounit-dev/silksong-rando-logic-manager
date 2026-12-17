@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using SilksongRandoLogicManager.Contracts;
+using Silksong_Rando_Logic_Manager.Data.Migrations;
 
 namespace Silksong_Rando_Logic_Manager.Services;
 
@@ -51,7 +52,13 @@ internal static class LogicCacheSql
             command.Transaction = transaction;
             command.CommandText = "SELECT name FROM main.sqlite_schema WHERE type = 'table' AND substr(name, 1, 7) <> 'sqlite_' ORDER BY name COLLATE BINARY";
             await using var reader = await command.ExecuteReaderAsync(token);
-            while (await reader.ReadAsync(token)) names.Add(reader.GetString(0));
+            while (await reader.ReadAsync(token))
+            {
+                var name = reader.GetString(0);
+                // Single-use predecessor identity evidence is server-private and
+                // must not affect the browser checkpoint when consumed.
+                if (name != BakeAreaMap.IdentityTable) names.Add(name);
+            }
         }
 
         var tables = new List<TableSchema>();

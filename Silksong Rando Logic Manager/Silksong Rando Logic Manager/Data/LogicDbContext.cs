@@ -16,9 +16,8 @@ public sealed class LogicDbContext(DbContextOptions<LogicDbContext> options) : D
     public DbSet<CheckLocation> CheckLocations => Set<CheckLocation>();
     public DbSet<Map> Maps => Set<Map>();
     public DbSet<MapZone> MapZones => Set<MapZone>();
-    public DbSet<MapScene> MapScenes => Set<MapScene>();
-    public DbSet<MapChunk> MapChunks => Set<MapChunk>();
-    public DbSet<MapOverlay> MapOverlays => Set<MapOverlay>();
+    public DbSet<MapPiece> MapPieces => Set<MapPiece>();
+    internal DbSet<MapArtwork> MapArtwork => Set<MapArtwork>();
     public DbSet<RequirementPredicate> RequirementPredicates => Set<RequirementPredicate>();
     public DbSet<RequirementItem> RequirementItems => Set<RequirementItem>();
     public DbSet<RequirementCrest> RequirementCrests => Set<RequirementCrest>();
@@ -63,9 +62,12 @@ public sealed class LogicDbContext(DbContextOptions<LogicDbContext> options) : D
         ConfigureCheckLocation(modelBuilder.Entity<CheckLocation>());
         ConfigureMap(modelBuilder.Entity<Map>());
         ConfigureMapZone(modelBuilder.Entity<MapZone>());
-        ConfigureMapScene(modelBuilder.Entity<MapScene>());
-        ConfigureMapChunk(modelBuilder.Entity<MapChunk>());
-        ConfigureMapOverlay(modelBuilder.Entity<MapOverlay>());
+        ConfigureMapPiece(modelBuilder.Entity<MapPiece>());
+        var artwork = modelBuilder.Entity<MapArtwork>();
+        artwork.ToTable("MapArtwork");
+        artwork.HasKey(x => x.Id);
+        artwork.Property(x => x.Id).ValueGeneratedNever();
+        artwork.HasOne<Map>().WithOne().HasForeignKey<MapArtwork>(x => x.Id).OnDelete(DeleteBehavior.Restrict);
         ConfigureRequirementPredicate(modelBuilder.Entity<RequirementPredicate>());
         ConfigureRequirementItem(modelBuilder.Entity<RequirementItem>());
         ConfigureRequirementCrest(modelBuilder.Entity<RequirementCrest>());
@@ -193,8 +195,6 @@ public sealed class LogicDbContext(DbContextOptions<LogicDbContext> options) : D
     private static void ConfigureMap(EntityTypeBuilder<Map> entity)
     {
         entity.HasKey(x => x.Id);
-        entity.Property(x => x.InGameId).IsRequired().UseCollation("NOCASE");
-        entity.HasIndex(x => x.InGameId).IsUnique();
     }
 
     private static void ConfigureMapZone(EntityTypeBuilder<MapZone> entity)
@@ -205,32 +205,13 @@ public sealed class LogicDbContext(DbContextOptions<LogicDbContext> options) : D
         entity.HasIndex(x => new { x.MapId, x.InGameId }).IsUnique();
     }
 
-    private static void ConfigureMapScene(EntityTypeBuilder<MapScene> entity)
+    private static void ConfigureMapPiece(EntityTypeBuilder<MapPiece> entity)
     {
         entity.HasKey(x => x.Id);
-        entity.Property(x => x.InGameId).IsRequired().UseCollation("NOCASE");
-        entity.HasOne(x => x.MapZone).WithMany(x => x.Scenes).HasForeignKey(x => x.MapZoneId).OnDelete(DeleteBehavior.Restrict);
+        entity.Property(x => x.InGameId).IsRequired().UseCollation("BINARY");
+        entity.HasOne(x => x.MapZone).WithMany(x => x.Pieces).HasForeignKey(x => x.MapZoneId).OnDelete(DeleteBehavior.Restrict);
         entity.HasOne(x => x.ResolvedRoom).WithMany().HasForeignKey(x => x.ResolvedRoomId).OnDelete(DeleteBehavior.Restrict);
-        entity.HasIndex(x => new { x.MapZoneId, x.InGameId }).IsUnique();
-    }
-
-    private static void ConfigureMapChunk(EntityTypeBuilder<MapChunk> entity)
-    {
-        entity.HasKey(x => x.Id);
-        entity.HasOne(x => x.MapScene).WithMany(x => x.Chunks).HasForeignKey(x => x.MapSceneId).OnDelete(DeleteBehavior.Restrict);
-        entity.HasIndex(x => new { x.MapSceneId, x.CacheIndex }).IsUnique();
-    }
-
-    private static void ConfigureMapOverlay(EntityTypeBuilder<MapOverlay> entity)
-    {
-        entity.HasKey(x => x.Id);
-        entity.Property(x => x.FriendlyName).IsRequired();
-        entity.Property(x => x.ImageAssetKey).IsRequired();
-        entity.Property(x => x.ScaleXPercent).HasDefaultValue(100d);
-        entity.Property(x => x.ScaleYPercent).HasDefaultValue(100d);
-        entity.Property(x => x.LeftOffsetPercent).HasDefaultValue(0d);
-        entity.Property(x => x.BottomOffsetPercent).HasDefaultValue(0d);
-        entity.HasOne(x => x.Map).WithMany(x => x.Overlays).HasForeignKey(x => x.MapId).OnDelete(DeleteBehavior.Restrict);
+        entity.HasIndex(x => x.InGameId).IsUnique();
     }
 
     private static void ConfigureRequirementPredicate(EntityTypeBuilder<RequirementPredicate> entity)

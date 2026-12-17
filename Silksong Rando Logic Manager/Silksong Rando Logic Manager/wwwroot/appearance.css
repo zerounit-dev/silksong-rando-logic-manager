@@ -340,7 +340,7 @@
 /* Preserve readable disabled labels without adding a Hero-only border style. */
 :root:is([data-logic-palette="Hero"], [data-logic-palette="Custom"]) :is(
     .catalogue-modal-footer .catalogue-modal-action, .tools-body .tool-action,
-    .tools-body .tool-actions > button, .tools-body .map-reconciliation-toolbar button,
+    .tools-body .tool-actions > button,
     .accounts-tools button, dialog button, .credential button, .room-audit button,
     .client-update-actions button, .cache-actions button
 ):is(:disabled, .disabled, [aria-disabled="true"]),

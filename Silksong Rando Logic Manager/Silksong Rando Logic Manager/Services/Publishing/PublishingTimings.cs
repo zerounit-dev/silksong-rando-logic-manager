@@ -52,7 +52,6 @@ public sealed record PublishingTiming(Guid Operation, long Sequence, string Stag
     public double? ProjectionMs { get; init; }
     public double? RoomLoadMs { get; init; }
     public double? GroupLoadMs { get; init; }
-    public double? AreaMapLoadMs { get; init; }
     public double? JsonSerializationMs { get; init; }
     public long? Attempts { get; init; }
     public long? Labels { get; init; }
@@ -75,7 +74,7 @@ internal enum PublishingMetric
     AtomicPrepare, Write, Flush, Close, Recheck, Move, LifecycleWait, PublicationWait, Backup,
     CaptureCopy, CaptureFlush, CaptureValidation, Load, Validation, Hashing, Inventory, Review,
     Save, Cleanup, Authorization, GateWait, GitOpen, BeforeRead, AfterRead, ResponseBuild, Projection,
-    RoomLoad, GroupLoad, AreaMapLoad, JsonSerialization
+    RoomLoad, GroupLoad, JsonSerialization
 }
 
 public sealed class PublishingTimings
@@ -196,7 +195,7 @@ internal sealed class PublishingTimingScope : IDisposable
             SaveMs = M(PublishingMetric.Save), CleanupMs = M(PublishingMetric.Cleanup), AuthorizationMs = M(PublishingMetric.Authorization), GateWaitMs = M(PublishingMetric.GateWait),
             GitOpenMs = M(PublishingMetric.GitOpen), BeforeReadMs = M(PublishingMetric.BeforeRead), AfterReadMs = M(PublishingMetric.AfterRead), ResponseBuildMs = M(PublishingMetric.ResponseBuild), ProjectionMs = M(PublishingMetric.Projection),
             RoomLoadMs = M(PublishingMetric.RoomLoad), GroupLoadMs = M(PublishingMetric.GroupLoad),
-            AreaMapLoadMs = M(PublishingMetric.AreaMapLoad), JsonSerializationMs = M(PublishingMetric.JsonSerialization),
+            JsonSerializationMs = M(PublishingMetric.JsonSerialization),
             Attempts = Attempts, Labels = Labels, Candidates = Candidates, Files = Files, Bytes = Bytes, InputBytes = InputBytes, OutputBytes = OutputBytes,
             BeforeLines = BeforeLines, AfterLines = AfterLines, FailedSpans = FailedSpans, SkipReason = SkipReason
         };

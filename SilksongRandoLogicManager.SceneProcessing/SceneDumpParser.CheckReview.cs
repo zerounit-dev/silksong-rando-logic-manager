@@ -2,18 +2,22 @@ namespace Silksong_Rando_Logic_Manager.Services;
 
 public sealed partial class SceneDumpParser
 {
-    public void ResolveWorkbenchChecks(SceneDumpReview review)
+    public void ResolveWorkbenchCandidates(SceneDumpReview review)
     {
         var components = checkComponents;
         var fsms = checkFsms;
         var componentsClaims = checkComponentClaims;
         var ownerClaims = checkOwnerClaims;
+        var identities = placementIdentities;
         checkComponents = null;
         checkFsms = null;
         checkComponentClaims = null;
         checkOwnerClaims = null;
+        // The placement resolver reads the original actor population and names.
+        // Keep the shared identity facts alive locally for Check ownership joins.
+        ResolveWorkbenchSpawners(review);
         if (components is null || fsms is null || componentsClaims is null || ownerClaims is null) return;
-        new CheckReview(review, components, fsms, placementIdentities, componentsClaims, ownerClaims).Apply();
+        new CheckReview(review, components, fsms, identities, componentsClaims, ownerClaims).Apply();
     }
 
     private sealed partial class CheckReview(SceneDumpReview review, Dictionary<SceneDumpComponent, CheckFields> facts,
@@ -37,20 +41,29 @@ public sealed partial class SceneDumpParser
                 .ToLookup(pair => pair.name, pair => pair.n, StringComparer.Ordinal);
             unknownOwnerNames = ownerClaims.Keys.Where(n => ownerClaims[n].Names.Count == 0 || ownerClaims[n].Names.Any(name => !ReadableIdentity(name))).ToArray();
 
+            HashSet<Guid> saltsporeActors = [];
             foreach (var node in nodes)
             {
+                if (AdmitSaltspore(node)) saltsporeActors.Add(node.Id);
                 ReadNative(node);
                 ReadGrant(node);
                 ReadBlockade(node);
             }
-            ReadReleaseAndCopies();
+            var marked = ReadTrextantMarkers();
+            ReadReleaseAndCopies(marked);
             ReadControls();
             ReadRestTravelAndLore();
+            foreach (var node in marked)
+                if (node.Classification == SceneDumpClassification.Other && !Has(node, "Remasker") &&
+                    !findings[node].Any(finding => finding.Independent))
+                    ReadMarkedClearance(node);
 
             foreach (var node in nodes)
             {
                 node.CandidateReasons.Clear();
-                if (node.IsEnemyActorCandidate)
+                if (saltsporeActors.Contains(node.Id))
+                    node.CandidateReasons.Add(SaltsporeReason);
+                else if (node.IsEnemyActorCandidate)
                     node.CandidateReasons.Add("Direct enemy actor structure (spawn placement unverified)");
                 var evidence = findings.GetValueOrDefault(node);
                 if (evidence is not null)

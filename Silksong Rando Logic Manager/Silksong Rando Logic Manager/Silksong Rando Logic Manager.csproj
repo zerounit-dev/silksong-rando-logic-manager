@@ -22,8 +22,6 @@
 
   <ItemGroup>
     <None Remove="Storage\scene-source\room-map-hd.png" />
-    <Compile Remove="Services\MapOverlayPlacementService.cs" />
-    <Compile Remove="Services\MapOverlayAssetCatalog.cs" />
   </ItemGroup>
 
   <ItemGroup>
@@ -98,7 +96,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="10.0.10" />
+    <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="10.0.16" />
     <None Remove="data\authentication.json;data\accounts.db*;data\authentication\**;Data\authentication.json;Data\accounts.db*;Data\authentication\**" />
   </ItemGroup>
 

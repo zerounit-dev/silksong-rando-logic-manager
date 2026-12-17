@@ -5,7 +5,6 @@ namespace Silksong_Rando_Logic_Manager.Services;
 public sealed record DistributedImportPackage(
     int ExportVersion,
     bool? IsPartialRoomDump,
-    DistributedAreaMapSnapshot? AreaMap,
     DistributedRoomGroupingSnapshot? RoomGroupings,
     IReadOnlyList<DistributedRoomDocument> Rooms)
 {
@@ -18,7 +17,6 @@ public sealed record DistributedImportFilePackage(string FileName, DistributedIm
 public sealed record DistributedImportPackageSummary(
     int ExportVersion,
     bool? IsPartialRoomDump,
-    int MapCount,
     int GroupCount,
     int RoomCount,
     int SubroomCount,
@@ -97,31 +95,23 @@ public abstract record DistributedImportOutcome
 }
 public sealed record DistributedImportPrepared(DistributedImportPackageSummary Summary) : DistributedImportOutcome;
 public sealed record DistributedImportRoomPrepared(DistributedRoomComparison Comparison) : DistributedImportOutcome;
-public sealed record DistributedImportStartRequest(DistributedImportPackage Package, bool ApplyAreaMap, bool ApplyRoomGroupings);
+public sealed record DistributedImportStartRequest(DistributedImportPackage Package, bool ApplyRoomGroupings);
 // This is caller-owned, transient orchestration state. It is deliberately not an
 // import session and contains no EF state.
 public sealed record DistributedImportOrchestrationState(
     DistributedImportPackage Package,
     bool HasStarted,
-    bool AreaMapStageCompleted,
     bool RoomGroupingStageCompleted,
     DistributedImportProgress Progress,
-    DistributedImportStageOutcome AreaMapOutcome,
     DistributedImportStageOutcome RoomGroupingOutcome,
     IReadOnlySet<Guid> PendingRoomIds,
     IReadOnlySet<Guid> DecidedRoomIds,
-    IReadOnlyList<Guid>? ReviewRoomIds = null)
-{
-    public DistributedImportOrchestrationState(DistributedImportPackage package, bool hasStarted, bool areaMapStageCompleted, bool roomGroupingStageCompleted)
-        : this(package, hasStarted, areaMapStageCompleted, roomGroupingStageCompleted,
-            new("unstarted", 0, 0, null), new("area-map", false, false, null),
-            new("room-groupings", false, false, null), new HashSet<Guid>(), new HashSet<Guid>(), []) { }
-}
+    IReadOnlyList<Guid>? ReviewRoomIds = null);
 public sealed record DistributedImportStageOutcome(string Stage, bool Applied, bool Skipped, string? Detail)
 {
     public string? HistoryWarning { get; init; }
 }
-public sealed record DistributedImportStarted(DistributedImportOrchestrationState State, DistributedImportStageOutcome AreaMap, DistributedImportStageOutcome RoomGroupings) : DistributedImportOutcome;
+public sealed record DistributedImportStarted(DistributedImportOrchestrationState State) : DistributedImportOutcome;
 public sealed record DistributedImportRoomSkipped(Guid RoomId, DistributedImportOrchestrationState State, DistributedRoomComparison? Comparison = null) : DistributedImportOutcome;
 public sealed record DistributedImportRoomKept(Guid RoomId, DistributedImportOrchestrationState State) : DistributedImportOutcome;
 public sealed record DistributedImportRoomApplied(Guid RoomId, DistributedImportOrchestrationState State) : DistributedImportOutcome

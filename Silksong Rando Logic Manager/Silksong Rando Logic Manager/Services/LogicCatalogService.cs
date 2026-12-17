@@ -57,10 +57,10 @@ public sealed partial class LogicCatalogService(IDbContextFactory<LogicDbContext
             .Where(group => group.ResolvedMapZoneId != null)
             .Select(group => new RoomGroupZoneMatch(group.Id, group.ResolvedMapZoneId!.Value))
             .ToListAsync(cancellationToken);
-        var mapScenes = await db.MapScenes
-            .Select(scene => new MapSceneZoneMatch(scene.MapZoneId, scene.InGameId))
+        var mapPieces = await db.MapPieces
+            .Select(piece => new MapPieceZoneMatch(piece.MapZoneId, piece.PieceName))
             .ToListAsync(cancellationToken);
-        return TryAssignRoomGroupFromMapZone(room, groups, mapScenes);
+        return TryAssignRoomGroupFromMapZone(room, groups, mapPieces);
     }
 
     internal async Task<CatalogCreateOutcome<Subroom>> CreateSubroomWithOutcomeAsync(Guid roomId, Subroom draft,
@@ -324,11 +324,11 @@ public sealed partial class LogicCatalogService(IDbContextFactory<LogicDbContext
         return string.IsNullOrWhiteSpace(compact) ? "room" : compact;
     }
 
-    private static bool TryAssignRoomGroupFromMapZone(Room room, IEnumerable<RoomGroupZoneMatch> groups, IEnumerable<MapSceneZoneMatch> mapScenes)
+    private static bool TryAssignRoomGroupFromMapZone(Room room, IEnumerable<RoomGroupZoneMatch> groups, IEnumerable<MapPieceZoneMatch> mapPieces)
     {
-        var zoneIds = mapScenes
-            .Where(scene => string.Equals(room.InGameId!.Trim(), scene.InGameId.Trim(), StringComparison.OrdinalIgnoreCase))
-            .Select(scene => scene.MapZoneId)
+        var zoneIds = mapPieces
+            .Where(piece => string.Equals(room.InGameId!.Trim(), piece.PieceName.Trim(), StringComparison.OrdinalIgnoreCase))
+            .Select(piece => piece.MapZoneId)
             .Distinct()
             .ToList();
         if (zoneIds.Count != 1) return false;
@@ -343,7 +343,7 @@ public sealed partial class LogicCatalogService(IDbContextFactory<LogicDbContext
 }
 
 internal sealed record RoomGroupZoneMatch(Guid Id, Guid MapZoneId);
-internal sealed record MapSceneZoneMatch(Guid MapZoneId, string InGameId);
+internal sealed record MapPieceZoneMatch(Guid MapZoneId, string PieceName);
 
 public sealed record GroupEditorView(Guid Id, string FriendlyName, string? ZoneReferenceText, bool IsVirtual, DateTime UpdatedUtc);
 public sealed record RoomGroupEditorBaseline(Guid Id, string FriendlyName, string? ZoneReferenceText, bool IsVirtual, DateTime UpdatedUtc);

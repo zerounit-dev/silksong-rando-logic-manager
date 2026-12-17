@@ -216,9 +216,9 @@ public sealed partial class LogicCatalogService
         await new LogicReferenceResolver(db).ResolveAsync();
         var groups = await db.RoomGroups.Where(x => x.ResolvedMapZoneId != null)
             .Select(x => new RoomGroupZoneMatch(x.Id, x.ResolvedMapZoneId!.Value)).ToListAsync();
-        var scenes = await db.MapScenes.Select(x => new MapSceneZoneMatch(x.MapZoneId, x.InGameId)).ToListAsync();
+        var pieces = await db.MapPieces.Select(x => new MapPieceZoneMatch(x.MapZoneId, x.PieceName)).ToListAsync();
         var rooms = await db.Rooms.Where(x => !x.IsArchived && x.RoomGroupId == null && x.InGameId != null).ToListAsync();
-        var count = rooms.Count(room => TryAssignRoomGroupFromMapZone(room, groups, scenes));
+        var count = rooms.Count(room => TryAssignRoomGroupFromMapZone(room, groups, pieces));
         if (count > 0) await db.SaveChangesAsync();
         return count;
     }

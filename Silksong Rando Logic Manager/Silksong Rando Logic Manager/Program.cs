@@ -78,12 +78,9 @@ builder.Services.AddScoped<TransitionInverseSetupService>();
 builder.Services.AddSingleton<SceneReviewProjectionService>();
 builder.Services.AddScoped<SceneDumpParser>();
 builder.Services.AddSingleton<SceneClassificationService>();
-builder.Services.AddSingleton<MapManifestParser>();
-builder.Services.AddScoped<MapManifestService>();
 builder.Services.AddScoped<MapLinkService>();
-builder.Services.AddScoped<MapOverlayService>();
-builder.Services.AddSingleton<MapOverlayAssetCatalog>();
-builder.Services.AddSingleton<MapOverlayPlacementService>();
+builder.Services.AddScoped<MapBundleService>();
+builder.Services.AddSingleton<MapArtworkFiles>();
 builder.Services.AddSingleton<SceneImageFileService>();
 builder.Services.AddScoped<SceneImageCaptureService>();
 builder.Services.AddScoped<RoomImageOperationsService>();
@@ -167,6 +164,7 @@ app.MapPublishingReview();
 app.MapFallbackToFile("{*path:nonfile:clientUi}", "index.html");
 
 app.MapStaticAssets();
+app.MapGet(MapArtworkFiles.Route, MapArtworkFiles.DownloadAsync).RequireAuthorization(AccessPolicies.Normal);
 app.MapGet("/data/scenes/{roomId:guid}.webp", async (Guid roomId, SceneImageFileService sceneImages, HttpContext context) =>
 {
     context.Response.RegisterForDispose(await sceneImages.AcquireLifecycleAsync(context.RequestAborted));

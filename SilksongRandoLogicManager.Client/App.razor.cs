@@ -616,17 +616,19 @@ public partial class App
     private async Task FailAsync(Exception exception, bool mutation, bool initialLoading = false)
     {
         Console.Error.WriteLine(exception);
-        if (Runtime.Retired) return;
         if (errorOpen || disposed || Runtime.Retired) return;
+        var diagnostic = ErrorDiagnostics.Capture(exception);
+        if (initialLoading)
+        {
+            // Retain the bounded startup log. The original text goes only to
+            // the existing dialog; managed-only startup remains console/inline.
+            Console.Error.WriteLine(ErrorDiagnostics.Render(diagnostic));
+            if (diagnostic.OriginalJavaScript is null) return;
+        }
         errorMessage = mutation ? "The mutation outcome could not be confirmed. Review current data before taking another action."
             : exception is SessionAccessException denied ? denied.Denial.Message : exception is ReadFailure failure ? failure.Message : "An unexpected error occurred. Consult the logs when contacting the developer.";
         errorTrace = ErrorDiagnostics.Trace((exception as ReadFailure)?.Trace);
-        errorDetails = ErrorDiagnostics.Render(ErrorDiagnostics.Capture(exception));
-        if (initialLoading)
-        {
-            Console.Error.WriteLine(errorDetails);
-            return; // Keep the bounded diagnostic in console output, not a general dialog.
-        }
+        errorDetails = diagnostic.OriginalJavaScript ?? ErrorDiagnostics.Render(diagnostic);
         errorInstance = new object();
         errorCopyPending = false; errorCopyFeedback = null;
         errorFallbackFocusPending = module is null || errorNativeUnavailable;
@@ -665,6 +667,7 @@ public partial class App
         if (!disposed)
         {
             errorOpen = false;
+            errorDetails = "Diagnostic metadata unavailable.";
             await DrainRoomRefreshAsync();
         }
     }

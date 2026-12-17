@@ -27,7 +27,7 @@ custom roots, transition and build/publication exclusion declarations.
 The current V3 interface is at `/` (normally `http://localhost:5000/`). The retained
 server interface is at `/v2/`; its room, catalogue and scene pages are respectively
 `/v2/rooms/{id}`, `/v2/requirements` and `/v2/scene-import`. The authoritative room
-import and map-manifest tools remain `/tools/room-import` and `/tools/map-manifest`.
+import and map bundle tools remain `/tools/room-import` and `/tools/map-manifest`.
 The former `/v3/` UI URLs are removed without redirects. API, image and download
 URLs are unchanged.
 
@@ -189,7 +189,7 @@ needs research.
 
 - **Room name** is the reader-facing room name.
 - **Reference ID** is the room's required key. Use it when linking transitions
-  and area-map scenes to this room.
+  and area-map pieces to this room.
 - **Game ID** is the optional raw in-game scene identifier.
 - **Contributors** is optional freeform credit text.
 - **Comments** are room-wide Markdown documentation. Click the comments area to
@@ -260,18 +260,20 @@ subrooms, directed connections, and checks.
 
 ## Link the Room to the Area Map
 
-Map links require imported map data. If the landing map has no map scenes to
-edit, import the shared map manifest before attempting to link rooms.
+Map links require an installed area map. Open **map bundle** and select the
+`area-map.zip` exported by the Map Utility's **Export Logic Manager bundle**
+command. Upload the ZIP unchanged. After installation, refresh the map to see
+the new artwork and navigation. The bundle is separate from room JSON.
 
 1. On the landing map, select `edit map links`. You can also use `edit map
    links` from a room's map context or right-click a map shape.
-2. Find the map scene by its zone and cache key.
+2. Find the map piece by its zone and name. Use the object ID when names repeat.
 3. Enter the target room's **Reference ID** in the **room reference** field.
 4. Select `apply`.
 5. Confirm that the link state is resolved.
 
 Only a uniquely resolved, active room becomes a clickable linked map shape.
-`merge map scenes into rooms` is a convenience for blank links only; it matches
+`merge map pieces into rooms` is a convenience for blank links only; it matches
 conservatively and leaves ambiguous or existing links unchanged.
 
 ## Capture a Scene Image
@@ -288,7 +290,7 @@ nor source assets. Map links are optional.
 3. Enter all four bounds and adjust **pixels/unit X/Y**, **pixel offset X/Y**, and
    **Use scene image**. Cyan minimum edges can be dragged; maxima are numeric-only.
    `reset recommendation` uses scales 6.35 and recommends pixel offsets from optional
-   calibrated map context or the fixed source center. Ctrl+drag positions the image;
+   fixed source center. Ctrl+drag positions the image;
    numeric scale edits and Ctrl+wheel leave pixel offsets fixed. Editing bounds
    never recenters the image. Offsets are in original 20500 x 15000 source pixels,
    with X rightward and Y upward from the source bottom-left, not preview pixels.

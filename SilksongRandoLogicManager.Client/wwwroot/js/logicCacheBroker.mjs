@@ -11,14 +11,15 @@ function fail(request, message, failure = unavailable('Broker', 'retirement', re
             applicationVersion, generation: request.client.generation, error: message, failure: normalizeFailure(failure), brokerRequestId: namedRead(request.body) ? request.id : undefined });
     } catch { /* A dead requester must not strand other requests or owner cleanup. */ }
 }
-function retireOwner(message, failure) {
+function retireOwner(message, failure, originatingRequest = null) {
     const old = owner;
     owner = null;
     for (const client of clients) client.preparedOwner = null;
     if (old) {
         try { old.port.close(); } catch { }
+        const sharedFailure = failure && normalizeFailure(failure, false);
         for (const request of [...pending.values()])
-            if (request.owner === old) fail(request, message, failure);
+            if (request.owner === old) fail(request, message, request === originatingRequest ? failure : sharedFailure);
         // Routing retirement alone cannot close the dedicated worker's DB/lock.
         // Notify only its hosting generation, after invalidation and request failure.
         try { old.client.port.postMessage({ type: 'retire-owner', applicationVersion,
@@ -32,7 +33,7 @@ function dispatch(request) {
     }
     request.owner = owner;
     try { owner.port.postMessage({ ...request.body, id: request.id, applicationVersion }); }
-    catch (error) { retireOwner('The local database owner became unavailable. No authoring work was repeated.', captureFailure(error, 'Broker', 'postMessage', request.body, request.localId)); }
+    catch (error) { retireOwner('The local database owner became unavailable. No authoring work was repeated.', captureFailure(error, 'Broker', 'postMessage', request.body, request.localId), request); }
 }
 function retire(client, failure) {
     client.preparedOwner = null;
@@ -61,13 +62,15 @@ self.onconnect = event => {
         if (client.generation === null || body.generation !== client.generation) return;
         switch (body.type) {
             case 'retire': retire(client); break;
-            case 'owner-failed':
-                if (owner?.client === client) retireOwner('The local database owner failed.', normalizeFailure(body.failure));
+            case 'owner-failed': {
+                const failure = normalizeFailure(body.failure, false);
+                if (owner?.client === client) retireOwner('The local database owner failed.', failure);
                 // Initial open can fail before any owner is installed. Waiting
                 // requests must fail honestly rather than depend on a heartbeat.
                 if (!owner) for (const request of [...pending.values()])
-                    fail(request, 'The local database could not be opened.', normalizeFailure(body.failure));
+                    fail(request, 'The local database could not be opened.', failure);
                 break;
+            }
             case 'owner': {
                 if (!event.ports[0]) return;
                 retireOwner('The local database owner changed. An obsolete cache request was not repeated.');

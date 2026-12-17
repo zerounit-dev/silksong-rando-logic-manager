@@ -383,8 +383,9 @@ self.onmessage = event => {
             ownerPort.postMessage({ id: request.id, applicationVersion, result, workerSummary: summary });
         }, error => {
             const summary = observed ? workerSummary({ executionMs: clock() - started, queueMs: queue, ...counts }) : undefined;
-            ownerPort.postMessage({ id: request.id, applicationVersion, releaseRejected: error instanceof ReleaseRejected, error: 'The local confirmed-cache operation failed. Retry only an explicit read or Refresh; authoring work was not replayed.',
-                failure: captureFailure(error, 'Owner', 'request', request, request.id), workerSummary: summary });
+            const releaseRejected = error instanceof ReleaseRejected;
+            ownerPort.postMessage({ id: request.id, applicationVersion, releaseRejected, error: 'The local confirmed-cache operation failed. Retry only an explicit read or Refresh; authoring work was not replayed.',
+                failure: captureFailure(error, 'Owner', 'request', request, request.id, !releaseRejected), workerSummary: summary });
         });
     };
     ownerPort.onmessageerror = () => {

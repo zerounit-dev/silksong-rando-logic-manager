@@ -92,24 +92,14 @@ internal static class LocalLogicMaterializer
     internal static async Task<MapDataSnapshot> MapsAsync(LocalMapsSource read, MapDataSnapshot? previous,
         Func<Task> yield, CancellationToken token, LocalLoadWork? observation = null)
     {
-        var maps = await PrepareAsync(read.Maps, LogicCacheTable.Maps, r => r, yield, token, observation);
+        var artwork = await PrepareAsync(read.Artwork, LogicCacheTable.MapArtwork, r => r, yield, token, observation);
+        var images = artwork.ToDictionary(x => x.Id, x => x.ImageSha256);
+        var maps = await PrepareAsync(read.Maps, LogicCacheTable.Maps,
+            r => r with { ImageSha256 = images.GetValueOrDefault(r.Id) }, yield, token, observation);
         var zones = await PrepareAsync(read.Zones, LogicCacheTable.MapZones, r => r, yield, token, observation);
-        var scenes = await PrepareAsync(read.Scenes, LogicCacheTable.MapScenes, r => r, yield, token, observation);
-        var chunks = await PrepareAsync(read.Chunks, LogicCacheTable.MapChunks, r => r, yield, token, observation);
-        var assets = new MapOverlayAssetCatalog();
-        var overlays = await PrepareAsync(read.Overlays, LogicCacheTable.MapOverlays, r =>
-        {
-            var key = r.ImageAssetKey;
-            var asset = assets.TryGet(key, out var known) ? new MapDataAsset(known.Url, known.AspectRatio) : null;
-            return (Order: r.SortOrder, View: new MapDataOverlay(r.Id, r.MapId, key, asset,
-                r.ScaleXPercent, r.ScaleYPercent, r.LeftOffsetPercent, r.BottomOffsetPercent));
-        }, yield, token, observation);
-        // First persisted row by SortOrder, BEFORE validating its key/placement.
-        // Do not add an Id tie-break or fall through to a later usable overlay.
-        var first = overlays.GroupBy(x => x.View.MapId).Select(g => g.OrderBy(x => x.Order).First().View).ToImmutableArray();
+        var pieces = await PrepareAsync(read.Pieces, LogicCacheTable.MapPieces, r => r, yield, token, observation);
         if (previous is not null && previous.Maps.SequenceEqual(maps) && previous.Zones.SequenceEqual(zones) &&
-            previous.Scenes.SequenceEqual(scenes) && previous.Chunks.SequenceEqual(chunks) && previous.FirstOverlays.SequenceEqual(first)) return previous;
-        return new(Reuse(maps, previous?.Maps), Reuse(zones, previous?.Zones), Reuse(scenes, previous?.Scenes),
-            Reuse(chunks, previous?.Chunks), Reuse(first, previous?.FirstOverlays));
+            previous.Pieces.SequenceEqual(pieces)) return previous;
+        return new(Reuse(maps, previous?.Maps), Reuse(zones, previous?.Zones), Reuse(pieces, previous?.Pieces));
     }
 }

@@ -213,7 +213,7 @@ public partial class App
     {
         "RoomGroups" => "Room groups", "Rooms" => "Rooms", "Subrooms" => "Subrooms",
         "RoomTransitions" => "Room transitions", "SubroomConnections" => "Subroom connections", "CheckLocations" => "Check locations",
-        "Maps" => "Maps", "MapZones" => "Map zones", "MapScenes" => "Map scenes", "MapChunks" => "Map chunks", "MapOverlays" => "Map overlays",
+        "Maps" => "Maps", "MapZones" => "Map zones", "MapPieces" => "Map pieces", "MapArtwork" => "Map artwork identity",
         "RequirementPredicates" => "Requirement predicates", "RequirementItems" => "Requirement items", "RequirementCrests" => "Requirement crests",
         "RequirementMethods" => "Requirement methods", "RequirementCountables" => "Requirement countables", "RequirementSouls" => "Requirement souls",
         "RequirementExplanations" => "Requirement explanations",

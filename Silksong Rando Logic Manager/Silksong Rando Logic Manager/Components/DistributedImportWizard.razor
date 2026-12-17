@@ -19,11 +19,10 @@
                 var package = view.Package!;
                 <div class="distributed-import-summary">
                     <span>@(view.FileNames.Count == 1 ? view.FileNames[0] : $"{view.FileNames.Count} selected files") · exchange version @summary.ExportVersion · @(view.FileNames.Count > 1 ? "combined partial room batch" : summary.IsPartialRoomDump == true ? "partial room package" : summary.IsPartialRoomDump == false ? "complete room catalogue" : "snapshot package")</span>
-                    <span>maps: @summary.MapCount · groups: @summary.GroupCount · rooms: @summary.RoomCount · subrooms: @summary.SubroomCount · transitions: @summary.TransitionCount · connections: @summary.ConnectionCount · checks: @summary.CheckCount</span>
+                    <span>groups: @summary.GroupCount · rooms: @summary.RoomCount · subrooms: @summary.SubroomCount · transitions: @summary.TransitionCount · connections: @summary.ConnectionCount · checks: @summary.CheckCount</span>
                     @if (!view.Started)
                     {
                         <div class="distributed-import-options">
-                            @if (package.AreaMap is not null) { <label><input type="checkbox" disabled="@busy" @bind="view.ApplyAreaMap" /> apply area map</label> }
                             @if (package.RoomGroupings is not null && package.IsPartialRoomDump != true) { <label><input type="checkbox" disabled="@busy" @bind="view.ApplyGroups" /> apply room groups</label> }
                             @if (package.RoomGroupings is not null && package.IsPartialRoomDump == true) { <span>Room groups in this partial package will not be imported.</span> }
                         </div>
@@ -33,7 +32,7 @@
                     @if (view.State is { } state)
                     {
                         <div class="distributed-import-stage"><strong>@state.Progress.Stage: @state.Progress.Completed / @state.Progress.Total</strong><span>@state.Progress.Detail</span></div>
-                        <div class="distributed-import-stage"><span>area map: @(state.AreaMapOutcome.Applied ? "applied" : "skipped")</span><span>room groups: @(state.RoomGroupingOutcome.Applied ? "applied" : "skipped")</span></div>
+                        <div class="distributed-import-stage"><span>room groups: @(state.RoomGroupingOutcome.Applied ? "applied" : "skipped")</span></div>
                     }
                     @if (CurrentRoomStatus is { } roomStatus)
                     {
@@ -249,7 +248,7 @@
         try
         {
             var current = view!;
-            var outcome = await Importer.StartAsync(new(current.Package!, current.ApplyAreaMap, current.ApplyGroups), prior);
+            var outcome = await Importer.StartAsync(new(current.Package!, current.ApplyGroups), prior);
             if (outcome is DistributedImportStarted started) { current.State = started.State; current.Started = true; current.Failure = null; await LoadCurrentAsync(); }
             else if (outcome is DistributedImportFailed failed) { current.Failure = failed; current.State = failed.State; current.Failed++; }
             else if (outcome is DistributedImportRejected rejected) current.ParseErrors = rejected.Errors.ToList();
@@ -259,7 +258,7 @@
         finally
         {
             busy = false;
-            ShowHistoryWarning(view?.State?.AreaMapOutcome.HistoryWarning ?? view?.State?.RoomGroupingOutcome.HistoryWarning);
+            ShowHistoryWarning(view?.State?.RoomGroupingOutcome.HistoryWarning);
         }
     }
     private async Task LoadCurrentAsync(bool advanceIdentical = true)
@@ -566,7 +565,6 @@
         public DistributedImportPackage? Package { get; } = package;
         public DistributedImportPackageSummary? Summary { get; } = summary;
         public List<string> ParseErrors { get; set; } = errors.ToList();
-        public bool ApplyAreaMap { get; set; } = true;
         public bool ApplyGroups { get; set; }
         public bool Started { get; set; }
         public bool Completed { get; set; }

@@ -42,13 +42,13 @@ export function mount(host) {
         resource.url = null; resources.delete(resource);
     };
     return {
-        async download(includeAreaMap, workspace) {
+        async download(workspace) {
             if (disposed || flight || !workspace) throw new Error("Export owner unavailable.");
             flight = true; controller = new AbortController();
             let response = null, blob = null, resource = null;
             try {
                 freeze(true);
-                response = await fetch(`/exports/complete?includeAreaMap=${includeAreaMap ? "true" : "false"}`, {
+                response = await fetch("/exports/complete", {
                     method: "GET", credentials: "same-origin", cache: "no-store", signal: controller.signal,
                     redirect: "error", headers: applicationHeaders(workspace)
                 });

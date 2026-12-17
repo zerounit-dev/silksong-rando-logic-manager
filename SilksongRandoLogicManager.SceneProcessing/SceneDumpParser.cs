@@ -17,7 +17,7 @@ public sealed partial class SceneDumpParser
 
     public SceneDumpReview ParseForWorkbench(Stream stream) => ParseCore(stream, true);
 
-    private SceneDumpReview ParseCore(Stream stream, bool readPlacement)
+    private SceneDumpReview ParseCore(Stream stream, bool readPlacement, bool captureSyntaxValidated = false)
     {
         priorSpawnerHierarchy = null;
         ArgumentNullException.ThrowIfNull(stream);
@@ -36,7 +36,7 @@ public sealed partial class SceneDumpParser
 
         using var limited = new ByteLimitedStream(stream, MaximumBytes);
         using var text = new StreamReader(limited, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 8192, leaveOpen: true);
-        json = new SceneJsonReader(text);
+        json = new SceneJsonReader(text, observeSaltsporeSyntax: readPlacement && !captureSyntaxValidated);
 
         json.Expect('{');
         string sceneName = string.Empty;
@@ -339,6 +339,7 @@ public sealed partial class SceneDumpParser
 
     private SceneDumpObject ParseObject(string context)
     {
+        json.BeginSaltsporeOwner();
         json.Expect('{');
         var name = string.Empty;
         string? tag = null;
@@ -359,13 +360,15 @@ public sealed partial class SceneDumpParser
         List<int?>? checkLocators = checkOwnerClaims is null ? null : [];
         List<SceneDumpComponent>? checkOwners = checkOwnerClaims is null ? null : [];
         bool checkUnknownComponents = false, validCheckOwner = true, uniqueComponentArray = true;
+        string? checkScene = null;
 
         while (!json.TryConsume('}'))
         {
             var property = json.ReadPropertyName();
             json.Expect(':');
             fleaActor?.Observe(property);
-            if (!members.Add(property))
+            var firstMember = members.Add(property);
+            if (!firstMember)
             {
                 exportError = true;
                 if (property == "components") uniqueComponentArray = false;
@@ -406,7 +409,19 @@ public sealed partial class SceneDumpParser
                     checkUnknownComponents |= !componentsReliable;
                     break;
                 case "children":
+                    var childArrayOwner = json.SuspendSaltsporeChildren();
                     children = ParseObjects($"{context}.children", out childrenReliable);
+                    json.ResumeSaltsporeChildren(childArrayOwner);
+                    break;
+                case "scene" when checkOwnerClaims is not null:
+                    var sceneShape = new WorldDataEvidence();
+                    string? scene = null;
+                    WorldMembers(sceneShape, member =>
+                    {
+                        if (member == "name") scene = WorldText(sceneShape);
+                        else json.SkipValue();
+                    });
+                    checkScene = firstMember && !sceneShape.Invalid && !sceneShape.HasExportError ? scene : null;
                     break;
                 case "error":
                     exportError = true;
@@ -421,6 +436,7 @@ public sealed partial class SceneDumpParser
 
             json.TryConsume(',');
         }
+        var readableSaltsporeOwner = json.EndSaltsporeOwner();
 
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -444,7 +460,8 @@ public sealed partial class SceneDumpParser
                 instanceId is int and not 0 && !string.IsNullOrWhiteSpace(name) && !IsMissingEvidence(name), placementPoint));
         if (checkOwnerClaims is not null)
             checkOwnerClaims.Add(node, new(checkNames!, checkLocators!, checkOwners!,
-                checkUnknownComponents || !members.Contains("components"), uniqueComponentArray, validCheckOwner));
+                checkUnknownComponents || !members.Contains("components"), uniqueComponentArray, validCheckOwner, checkScene,
+                readableSaltsporeOwner));
         return node;
     }
 
@@ -732,7 +749,7 @@ public sealed partial class SceneDumpParser
                 if (isComponentDataRoot && property == "journalRecord")
                 {
                     if (json.Peek() == 'n') json.SkipValue();
-                    else AddJournal(evidence.DirectJournal, ParseReference());
+                    else AddJournal(evidence.DirectJournal, ParseReference(capture: checkChild));
                 }
                 else if (isComponentDataRoot && property == "isPartOfSendToTarget")
                 {
@@ -771,6 +788,11 @@ public sealed partial class SceneDumpParser
                     if (persistenceScope == PersistenceCaptureScope.ItemData) evidence.PersistenceId = id;
                     if (checkChild is not null && !IsMissingEvidence(id)) checkChild.Text = id;
                 }
+                else if (check is { IsSaltsporeReference: true } && property == "instanceId" &&
+                    checkChild is not null && json.Peek() is ('-' or >= '0' and <= '9'))
+                {
+                    checkChild.Number = SaltsporeLocator(json.ReadSkippedScalar());
+                }
                 else
                 {
                     var childValid = ScanComponentData(evidence, insideItemData || property == "itemData", false, $"{context}.{property}",
@@ -798,6 +820,7 @@ public sealed partial class SceneDumpParser
         if (json.TryConsume('['))
         {
             if (isComponentDataRoot) evidence.Filler.DataPresent = true;
+            if (check is not null) check.Array = true;
             var valid = shape is null || shape.Kind == FillerValueKind.Array;
             var count = 0;
             while (!json.TryConsume(']'))
@@ -1097,6 +1120,7 @@ public sealed partial class SceneDumpParser
                     var readableName = names.Count == 1 && ReadableIdentity(stateName);
                     unknownCheckStateName |= names.Count == 0 || names.Any(n => !ReadableIdentity(n));
                     var fact = new CheckState(stateName ?? "", activation.CheckTransitions ?? new CheckEdges { Unknown = true }, checkActions!,
+                        activation.CheckActionTypes,
                         readableName && !stateHeader.Invalid && activation.ValidCheckActions && stateFields.Contains("$type"));
                     checkStateClaims!.Add(fact);
                     foreach (var claimed in names.OfType<string>().Where(ReadableIdentity).Distinct(StringComparer.Ordinal))
@@ -1228,9 +1252,13 @@ public sealed partial class SceneDumpParser
             }
         }, actionHeader, journalBoundary);
         if (checkActions is not null)
+        {
             activation.ValidCheckActions = DecodeCheckActions(checkActions, activationPools, placementFields, badPlacementFields, names, enabled, starts,
                 parameterNames, parameterTypes, positions, strings, events, checkObjects!, checkEnums, checkVariables!,
                 arraySizes, arrayTypes, checkTemplates, checkPrefabs);
+            if (activation.ValidCheckActions)
+                activation.CheckActionTypes = names.Select((name, index) => enabled[index] == true ? name : null).ToArray();
+        }
         if (!actionHeader.Invalid)
             DecodeDocumentaryReads(reads, actionFields, names, enabled, starts, parameterNames, parameterTypes, positions,
                 strings, booleanVariables, !variablePool.Invalid && !variablePool.HasExportError);
@@ -1382,6 +1410,7 @@ public sealed partial class SceneDumpParser
     private SceneReference ParseReference(FleaItemBinding? flea = null, CheckFields? capture = null)
     {
         string? type = null, name = null;
+        var exactLocator = capture is { IsSaltsporeReference: true };
         if (capture is not null)
         {
             capture.Object = json.Peek() == '{';
@@ -1402,7 +1431,13 @@ public sealed partial class SceneDumpParser
                 flea?.ReferenceName.Observe(name, FleaItemName);
                 if (observed is not null && !IsMissingEvidence(name)) observed.Text = name;
             }
-            else if (property == "instanceId" && observed is not null) observed.Number = json.ReadNullableInt();
+            else if (property == "instanceId" && observed is not null)
+            {
+                if (!exactLocator) observed.Number = json.ReadNullableInt();
+                else if (json.Peek() is '-' or >= '0' and <= '9')
+                    observed.Number = SaltsporeLocator(json.ReadSkippedScalar());
+                else json.SkipValue();
+            }
             else json.SkipValue();
         }, flea?.ReferenceFields);
         return new(type, name);
@@ -1414,6 +1449,10 @@ public sealed partial class SceneDumpParser
             evidence.Names.Add(reference.Name);
         else evidence.Malformed = true;
     }
+
+    private static int? SaltsporeLocator(string token) =>
+        int.TryParse(token, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var id) &&
+        id != 0 && id.ToString(CultureInfo.InvariantCulture) == token ? id : null;
 
     private void ParseMembers(Action<string> read, FleaFields? fields = null, JournalBoundary? journal = null)
     {
@@ -1621,8 +1660,9 @@ public sealed class SceneDumpParseException(string message) : Exception(message)
 
 public sealed class SceneDumpTooLargeException(long maximumBytes) : Exception($"Scene dump exceeds the {maximumBytes / (1024 * 1024)} MiB limit.");
 
-internal sealed class SceneJsonReader(TextReader reader)
+internal sealed partial class SceneJsonReader(TextReader reader, bool observeSaltsporeSyntax = false)
 {
+    private readonly bool observeSaltsporeBoundary = observeSaltsporeSyntax;
     private bool observeSkippedScalar;
     private bool cleanSkippedScalarBoundary;
 
@@ -1640,6 +1680,7 @@ internal sealed class SceneJsonReader(TextReader reader)
         }
 
         reader.Read();
+        saltsporeSyntax?.Punctuation(expected);
         return true;
     }
 
@@ -1707,6 +1748,7 @@ internal sealed class SceneJsonReader(TextReader reader)
         }
 
         var raw = token.ToString();
+        saltsporeSyntax?.Scalar(raw);
         if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var value)) return null;
 
         // An integral double may be a rounded fractional or oversized token.
@@ -1736,6 +1778,7 @@ internal sealed class SceneJsonReader(TextReader reader)
                 return;
             case '{':
                 reader.Read();
+                saltsporeSyntax?.Punctuation('{');
                 while (!TryConsume('}'))
                 {
                     _ = ReadPropertyName();
@@ -1746,6 +1789,7 @@ internal sealed class SceneJsonReader(TextReader reader)
                 return;
             case '[':
                 reader.Read();
+                saltsporeSyntax?.Punctuation('[');
                 while (!TryConsume(']'))
                 {
                     SkipValue();
@@ -1779,7 +1823,9 @@ internal sealed class SceneJsonReader(TextReader reader)
         var token = new StringBuilder();
         while (reader.Peek() is var next && next >= 0 && !char.IsWhiteSpace((char)next) && !",]}".Contains((char)next))
             token.Append((char)reader.Read());
-        return token.ToString();
+        var raw = token.ToString();
+        saltsporeSyntax?.Scalar(raw);
+        return raw;
     }
 
     // Keep the legacy skipped-token extent; journal evidence can additionally
@@ -1795,13 +1841,16 @@ internal sealed class SceneJsonReader(TextReader reader)
         } : null;
         var expected = literal ?? observedLiteral;
         var matched = 0;
+        var scalar = new SaltsporeScalar();
         while (reader.Peek() is var next && next >= 0 && !char.IsWhiteSpace((char)next) && !",]}".Contains((char)next))
         {
             reader.Read();
+            if (saltsporeSyntax is not null) scalar.Observe((char)next);
             if (observeSkippedScalar && next is '"' or '{' or '[' or ':') cleanSkippedScalarBoundary = false;
             if (expected is not null)
                 matched = matched >= 0 && matched < expected.Length && next == expected[matched] ? matched + 1 : -1;
         }
+        saltsporeSyntax?.Scalar(scalar);
         if (observedLiteral is not null && matched != observedLiteral.Length) cleanSkippedScalarBoundary = false;
         return literal is not null && matched == literal.Length;
     }
@@ -1826,9 +1875,14 @@ internal sealed class SceneJsonReader(TextReader reader)
         {
             var next = reader.Read();
             if (next < 0) throw Error("Unterminated string.");
-            if (next == '"') return value.ToString();
+            if (next == '"')
+            {
+                saltsporeSyntax?.String();
+                return value.ToString();
+            }
             if (next != '\\')
             {
+                if (next < 0x20) saltsporeSyntax?.Reject();
                 value.Append((char)next);
                 continue;
             }
@@ -1857,6 +1911,7 @@ internal sealed class SceneJsonReader(TextReader reader)
         {
             var next = reader.Read();
             if (next < 0) throw Error("Incomplete unicode escape.");
+            if (saltsporeSyntax is { } syntax && !Uri.IsHexDigit((char)next)) syntax.Reject();
             hex[index] = (char)next;
         }
 
@@ -1876,6 +1931,7 @@ internal sealed class SceneJsonReader(TextReader reader)
             }
         }
 
+        saltsporeSyntax?.Scalar(literal);
         return true;
     }
 
@@ -1883,6 +1939,7 @@ internal sealed class SceneJsonReader(TextReader reader)
     {
         while (reader.Peek() is var next && next >= 0 && char.IsWhiteSpace((char)next))
         {
+            if (next is not (' ' or '\t' or '\r' or '\n')) saltsporeSyntax?.Reject();
             reader.Read();
         }
     }

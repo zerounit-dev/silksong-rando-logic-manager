@@ -47,9 +47,9 @@ export function mount(body, actions, message, callback, version) {
             if (stopped || !body.isConnected) return;
             window.openSceneUploadPicker("distributed-import-input");
         },
-        async download(includeAreaMap, workspace) {
+        async download(workspace) {
             requireOwner();
-            try { return await downloadOwner.download(includeAreaMap, workspace); }
+            try { return await downloadOwner.download(workspace); }
             catch (error) { if (stopped) return { kind: "disposed" }; throw error; }
         },
         dispose() {

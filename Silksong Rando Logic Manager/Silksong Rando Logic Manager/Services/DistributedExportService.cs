@@ -12,19 +12,19 @@ public sealed class DistributedExportService(IDbContextFactory<LogicDbContext> d
 {
     private static readonly JsonSerializerOptions JsonOptions = CreateJsonOptions();
 
-    public async Task<CompleteExportOutcome> ExportCompleteAsync(bool includeAreaMap, CancellationToken cancellationToken = default)
+    public async Task<CompleteExportOutcome> ExportCompleteAsync(CancellationToken cancellationToken = default)
     {
         using var publication = await publications.AcquireAsync(cancellationToken);
         await access.RequireAsync(token: cancellationToken);
-        return await ExportCompleteAsync(dbContextFactory, timeProvider, includeAreaMap, publication, cancellationToken);
+        return await ExportCompleteAsync(dbContextFactory, timeProvider, publication, cancellationToken);
     }
 
     internal static Task<CompleteExportOutcome> ExportPreparedAsync(PublishingSnapshotFactory contexts,
-        TimeProvider timeProvider, bool includeAreaMap, PublishingTimingScope timing, CancellationToken cancellationToken = default) =>
-        ExportCompleteAsync(contexts, timeProvider, includeAreaMap, null, cancellationToken, timing);
+        TimeProvider timeProvider, PublishingTimingScope timing, CancellationToken cancellationToken = default) =>
+        ExportCompleteAsync(contexts, timeProvider, null, cancellationToken, timing);
 
     private static async Task<CompleteExportOutcome> ExportCompleteAsync(IDbContextFactory<LogicDbContext> dbContextFactory,
-        TimeProvider timeProvider, bool includeAreaMap, SharedPublicationCoordinator.Admission? publication,
+        TimeProvider timeProvider, SharedPublicationCoordinator.Admission? publication,
         CancellationToken cancellationToken, PublishingTimingScope? preparedTiming = null)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
@@ -35,8 +35,7 @@ public sealed class DistributedExportService(IDbContextFactory<LogicDbContext> d
         var groups = await MeasureAsync(PublishingMetric.GroupLoad,
             () => db.RoomGroups.AsNoTracking().OrderBy(x => x.SortOrder).ThenBy(x => x.Id).Select(x => new DistributedRoomGroup(x.Id, x.FriendlyName, x.ZoneReferenceText, x.IsVirtual, x.SortOrder, x.CreatedUtc, x.UpdatedUtc)).ToListAsync(cancellationToken));
         if (InvalidLocationType(rooms) is { } invalid) return new CompleteExportInvalidLocationType(invalid);
-        var envelope = new Version6RoomExportEnvelope(6, false, rooms, new DistributedRoomGroupingSnapshot(groups),
-            includeAreaMap ? await MeasureAsync(PublishingMetric.AreaMapLoad, () => LoadAreaMapAsync(db, cancellationToken)) : null);
+        var envelope = new Version6RoomExportEnvelope(6, false, rooms, new DistributedRoomGroupingSnapshot(groups));
         publication?.Dispose();
         return new CompleteExported(Serialize(envelope, $"silksong-logic-{Timestamp(timeProvider)}.json", preparedTiming));
 
@@ -54,7 +53,7 @@ public sealed class DistributedExportService(IDbContextFactory<LogicDbContext> d
         if (room is null) return new CurrentRoomMissing(roomId);
         if (InvalidLocationType(rooms) is { } invalid) return new CurrentRoomExportInvalidLocationType(invalid);
         var groups = room.RoomGroupId is Guid groupId ? await db.RoomGroups.AsNoTracking().Where(x => x.Id == groupId).Select(x => new DistributedRoomGroup(x.Id, x.FriendlyName, x.ZoneReferenceText, x.IsVirtual, x.SortOrder, x.CreatedUtc, x.UpdatedUtc)).ToListAsync(cancellationToken) : [];
-        var envelope = new Version6RoomExportEnvelope(6, true, rooms, new DistributedRoomGroupingSnapshot(groups), null);
+        var envelope = new Version6RoomExportEnvelope(6, true, rooms, new DistributedRoomGroupingSnapshot(groups));
         publication.Dispose();
         var prefix = string.IsNullOrWhiteSpace(room.ReferenceId) ? "empty-room" : room.ReferenceId;
         return new CurrentRoomExported(Serialize(envelope, $"{prefix}-{Timestamp(timeProvider)}.json"));
@@ -75,7 +74,7 @@ public sealed class DistributedExportService(IDbContextFactory<LogicDbContext> d
 
         var rooms = await LoadRoomsAsync(db, null, id, cancellationToken);
         if (InvalidLocationType(rooms) is { } invalid) return new ZoneExportInvalidLocationType(invalid);
-        var envelope = new Version6RoomExportEnvelope(6, true, rooms, new DistributedRoomGroupingSnapshot([group]), null);
+        var envelope = new Version6RoomExportEnvelope(6, true, rooms, new DistributedRoomGroupingSnapshot([group]));
         publication.Dispose();
         return new ZoneExported(Serialize(envelope, $"zone-{id:D}-{Timestamp(timeProvider)}.json"));
     }
@@ -95,21 +94,6 @@ public sealed class DistributedExportService(IDbContextFactory<LogicDbContext> d
             x.Transitions.OrderBy(y => y.SortOrder).ThenBy(y => y.Id).Select(y => new DistributedTransition(y.Id, y.Alias, y.FriendlyName, y.InGameId, y.InGamePositionX, y.InGamePositionY, y.InGamePositionZ, y.LocalPositionX, y.LocalPositionY, y.LocalPositionZ, y.AnnotationSceneUnitX, y.AnnotationSceneUnitY, y.EnableAnnotation, y.SourceSubroomReferenceText, y.DestinationRoomReferenceText, y.DestinationTransitionAliasText, y.Requirements, y.Notes, y.SortOrder, y.IsTodo, y.IsVerified, y.IsArchived, y.ArchivedUtc, y.CreatedUtc, y.UpdatedUtc, y.IsUnsafeArrival)).ToList(),
             x.Connections.OrderBy(y => y.SortOrder).ThenBy(y => y.Id).Select(y => new DistributedConnection(y.Id, y.Alias, y.FriendlyName, y.SourceSubroomReferenceText, y.DestinationSubroomReferenceText, y.Requirements, y.Notes, y.EnableAnnotation, y.SceneUnitX, y.SceneUnitY, y.SortOrder, y.IsTodo, y.IsVerified, y.IsArchived, y.ArchivedUtc, y.CreatedUtc, y.UpdatedUtc)).ToList(),
             x.CheckLocations.OrderBy(y => y.SortOrder).ThenBy(y => y.Id).Select(y => new DistributedCheck(y.Id, y.FriendlyName, y.InGameId, y.InGamePositionX, y.InGamePositionY, y.InGamePositionZ, y.LocalPositionX, y.LocalPositionY, y.LocalPositionZ, y.AnnotationSceneUnitX, y.AnnotationSceneUnitY, y.SubroomReferenceText, y.Requirements, y.Notes, y.LocationType, y.EnableAnnotation, y.SortOrder, y.IsTodo, y.IsVerified, y.IsArchived, y.ArchivedUtc, y.CreatedUtc, y.UpdatedUtc)).ToList())).ToListAsync(cancellationToken);
-    }
-
-    private static async Task<DistributedAreaMapSnapshot> LoadAreaMapAsync(LogicDbContext db, CancellationToken cancellationToken)
-    {
-        var maps = await db.Maps.AsNoTracking().OrderBy(x => x.SortOrder).ThenBy(x => x.Id).Select(x => new DistributedMap(
-            x.Id, x.InGameId, x.FriendlyName, x.SortOrder, x.MapUnitMinX, x.MapUnitMinY, x.MapUnitMaxX, x.MapUnitMaxY,
-            x.Overlays.OrderBy(y => y.SortOrder).ThenBy(y => y.Id).Select(y => new DistributedMapOverlay(
-                y.Id, y.FriendlyName, y.ImageAssetKey, y.ScaleXPercent, y.ScaleYPercent, y.LeftOffsetPercent, y.BottomOffsetPercent, y.SortOrder)).ToList(),
-            x.Zones.OrderBy(y => y.InGameId).ThenBy(y => y.Id).Select(y => new DistributedMapZone(
-                y.Id, y.InGameId, y.FriendlyName, y.MapUnitMinX, y.MapUnitMinY, y.MapUnitMaxX, y.MapUnitMaxY,
-                y.Scenes.OrderBy(z => z.InGameId).ThenBy(z => z.Id).Select(z => new DistributedMapScene(
-                    z.Id, z.InGameId, z.FriendlyName, z.RoomReferenceText,
-                    z.Chunks.OrderBy(a => a.CacheIndex).ThenBy(a => a.Id).Select(a => new DistributedMapChunk(
-                        a.Id, a.CacheIndex, a.InitialState, a.MapUnitMinX, a.MapUnitMinY, a.MapUnitMaxX, a.MapUnitMaxY, a.MapUnitZ)).ToList())).ToList())).ToList())).ToListAsync(cancellationToken);
-        return new DistributedAreaMapSnapshot(maps);
     }
 
     private static DistributedExportInvalidLocationType? InvalidLocationType(IEnumerable<DistributedRoomDocument> rooms)

@@ -5,7 +5,7 @@ public sealed record SceneSpawnerCandidate(Guid Id, Guid SourceObjectId, string 
 
 public sealed partial class SceneDumpParser
 {
-    public void ResolveWorkbenchSpawners(SceneDumpReview review)
+    private void ResolveWorkbenchSpawners(SceneDumpReview review)
     {
         var facts = placement;
         var identities = placementIdentities;

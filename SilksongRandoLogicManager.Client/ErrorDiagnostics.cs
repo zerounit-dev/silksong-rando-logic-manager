@@ -10,7 +10,12 @@ public sealed record DiagnosticFrame(string Source, string? Method, int? Line = 
 public sealed record DiagnosticCause(string Type, string? Method, ImmutableArray<DiagnosticFrame> Frames,
     int? SqliteCode = null, int? HttpStatus = null, string? Code = null, string? Trace = null, bool Unavailable = false);
 public sealed record DiagnosticSnapshot(int Version, string Origin, string Stage, string Operation, string Query,
-    long? RequestId, ImmutableArray<DiagnosticCause> Causes, bool Truncated = false);
+    long? RequestId, ImmutableArray<DiagnosticCause> Causes, bool Truncated = false)
+{
+    // Browser-only payload, excluded from record printing and JSON serialization.
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal string? OriginalJavaScript { get; init; }
+}
 internal interface IDiagnosticFailure { DiagnosticSnapshot Diagnostic { get; } }
 internal sealed class LocalCacheFailure(DiagnosticSnapshot diagnostic, Exception? inner = null)
     : Exception("The local confirmed-cache operation failed. Authoring work was not replayed.", inner), IDiagnosticFailure
@@ -76,12 +81,18 @@ internal static class ErrorDiagnostics
                     Codes.Contains(cause.Code ?? "") ? cause.Code : null, Trace(cause.Trace), cause.Unavailable || frames.Count == 0));
             }
             return new(1, Token(Origins, snapshot.Origin), Token(Stages, snapshot.Stage), Token(Operations, snapshot.Operation), Token(Queries, snapshot.Query),
-                snapshot.RequestId is >= 0 and <= 9007199254740991 ? snapshot.RequestId : null, causes.ToImmutable(), truncated);
+                snapshot.RequestId is >= 0 and <= 9007199254740991 ? snapshot.RequestId : null, causes.ToImmutable(), truncated)
+                { OriginalJavaScript = snapshot.OriginalJavaScript };
         }
         catch { return Unavailable(); }
     }
-    internal static DiagnosticSnapshot FromLocal(DiagnosticSnapshot? snapshot) => snapshot is null ? Unavailable() :
-        Validate(snapshot with { Origin = snapshot.Origin is "Owner" or "Broker" or "Tab" ? snapshot.Origin : "Unknown" });
+    internal static DiagnosticSnapshot FromLocal(DiagnosticSnapshot? snapshot, string? originalJavaScript)
+    {
+        if (snapshot is null) return Unavailable();
+        var browserOrigin = snapshot.Origin is "Owner" or "Broker" or "Tab";
+        return Validate(snapshot with { Origin = browserOrigin ? snapshot.Origin : "Unknown",
+            OriginalJavaScript = browserOrigin && originalJavaScript is { Length: > 0 } ? originalJavaScript : null });
+    }
     internal static DiagnosticSnapshot RequestContext(DiagnosticSnapshot snapshot, string operation, string query) =>
         Validate(snapshot with { Operation = snapshot.Operation == "Unknown" ? Token(Operations, operation) : snapshot.Operation,
             Query = snapshot.Query == "Unknown" ? Token(Queries, query) : snapshot.Query });

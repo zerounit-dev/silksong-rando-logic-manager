@@ -24,7 +24,7 @@ public sealed class DistributedImportApplicationService(IDbContextFactory<LogicD
         await GuardAsync(ct);
         var errors = await ValidateAgainstDatabaseAsync(package, ct);
         return errors.Count == 0 ? new DistributedImportPrepared(new(package.ExportVersion, package.IsPartialRoomDump,
-            package.AreaMap?.Maps.Count ?? 0, package.RoomGroupings?.Groups.Count ?? 0, package.Rooms.Count,
+            package.RoomGroupings?.Groups.Count ?? 0, package.Rooms.Count,
             package.Rooms.Sum(x => x.Subrooms.Count), package.Rooms.Sum(x => x.Transitions.Count),
             package.Rooms.Sum(x => x.Connections.Count), package.Rooms.Sum(x => x.Checks.Count))) : new DistributedImportRejected(errors);
     }
@@ -40,13 +40,11 @@ public sealed class DistributedImportApplicationService(IDbContextFactory<LogicD
         var errors = await ValidateAgainstDatabaseAsync(request.Package, ct);
         if (errors.Count != 0) return new DistributedImportRejected(errors);
         if (priorState is { RoomGroupingStageCompleted: true, ReviewRoomIds: not null })
-            return new DistributedImportStarted(priorState, priorState.AreaMapOutcome, priorState.RoomGroupingOutcome);
+            return new DistributedImportStarted(priorState);
 
-        var map = priorState?.AreaMapStageCompleted == true ? priorState.AreaMapOutcome
-            : request.Package.AreaMap is null ? new("area-map", false, true, "No area-map snapshot was supplied.")
-            : request.ApplyAreaMap ? await ApplyMapAsync(request.Package.AreaMap, ct) : new("area-map", false, true, "Area-map snapshot was not selected.");
-        var stateAfterMap = NewState(request.Package, true, !Failed(map, out var mapError), false, new("room-groupings", 0, 1, "Waiting for room-grouping stage."), map, new("room-groupings", false, false, null), new HashSet<Guid>(), new HashSet<Guid>(), []);
-        if (!stateAfterMap.AreaMapStageCompleted) return new DistributedImportFailed("area-map", mapError, stateAfterMap);
+        var starting = priorState ?? new DistributedImportOrchestrationState(request.Package, true, false,
+            new("room-groupings", 0, 1, "Waiting for room-grouping stage."),
+            new("room-groupings", false, false, null), new HashSet<Guid>(), new HashSet<Guid>(), []);
 
         try
         {
@@ -54,22 +52,22 @@ public sealed class DistributedImportApplicationService(IDbContextFactory<LogicD
                 : request.Package.RoomGroupings is null ? new("room-groupings", false, true, "No room-grouping snapshot was supplied.")
                 : request.Package.IsPartialRoomDump == true ? new("room-groupings", false, true, "Partial-package group context is nonmutating.")
                 : request.ApplyRoomGroupings ? await ApplyGroupsAsync(request.Package.RoomGroupings, request.Package.ExportVersion, ct) : new("room-groupings", false, true, "Room-grouping snapshot was not selected.");
-            if (Failed(groups, out var groupError)) return new DistributedImportFailed("room-groupings", groupError, stateAfterMap);
+            if (Failed(groups, out var groupError)) return new DistributedImportFailed("room-groupings", groupError, starting);
 
             // Publish completed mutation stages before any queue-preparation read.
-            var state = stateAfterMap with { RoomGroupingStageCompleted = true, RoomGroupingOutcome = groups,
+            var state = starting with { RoomGroupingStageCompleted = true, RoomGroupingOutcome = groups,
                 Progress = new("room preparation", 0, request.Package.Rooms.Count, "Preparing the review queue."), ReviewRoomIds = null };
-            return new DistributedImportStarted(state, map, groups);
+            return new DistributedImportStarted(state);
         }
-        catch (Exception exception) { throw new DistributedImportInterruptedException(stateAfterMap, exception); }
+        catch (Exception exception) { throw new DistributedImportInterruptedException(starting, exception); }
     }
 
     public async Task<DistributedImportOutcome> PrepareRoomsAsync(DistributedImportOrchestrationState state, CancellationToken ct = default)
     {
         await GuardAsync(ct);
         if (!ReadyForRooms(state, out var rejected)) return rejected;
-        if (state.ReviewRoomIds is not null) return new DistributedImportStarted(state, state.AreaMapOutcome, state.RoomGroupingOutcome);
-        return new DistributedImportStarted(await CreateReadyStateAsync(state.Package, state.AreaMapOutcome, state.RoomGroupingOutcome, ct), state.AreaMapOutcome, state.RoomGroupingOutcome);
+        if (state.ReviewRoomIds is not null) return new DistributedImportStarted(state);
+        return new DistributedImportStarted(await CreateReadyStateAsync(state.Package, state.RoomGroupingOutcome, ct));
     }
 
     public async Task<DistributedImportOutcome> PrepareRoomAsync(DistributedImportOrchestrationState state, Guid roomId, CancellationToken ct = default)
@@ -269,58 +267,6 @@ public sealed class DistributedImportApplicationService(IDbContextFactory<LogicD
         catch (DbUpdateException ex) { return new("room-groupings", false, false, "failed:" + ex.Message); }
     }
 
-    private async Task<DistributedImportStageOutcome> ApplyMapAsync(DistributedAreaMapSnapshot snapshot, CancellationToken ct)
-    {
-        try
-        {
-            using var publication = await publications.AcquireAsync(ct);
-            var historyActor = await GuardAsync(ct);
-            await using var db = await contexts.CreateDbContextAsync(ct); await using var tx = await LogicWriteScope.BeginAsync(db, publication, historyActor, ct);
-            var maps = await db.Maps.ToDictionaryAsync(x => x.Id, ct); var zones = await db.MapZones.ToDictionaryAsync(x => x.Id, ct); var scenes = await db.MapScenes.ToDictionaryAsync(x => x.Id, ct);
-            var chunks = await db.MapChunks.ToDictionaryAsync(x => x.Id, ct); var overlays = await db.MapOverlays.ToDictionaryAsync(x => x.Id, ct);
-            var mapIds = snapshot.Maps.Select(x => x.Id).ToHashSet(); var zoneIds = snapshot.Maps.SelectMany(x => x.Zones).Select(x => x.Id).ToHashSet();
-            var sceneIds = snapshot.Maps.SelectMany(x => x.Zones).SelectMany(x => x.Scenes).Select(x => x.Id).ToHashSet();
-            var chunkIds = snapshot.Maps.SelectMany(x => x.Zones).SelectMany(x => x.Scenes).SelectMany(x => x.Chunks).Select(x => x.Id).ToHashSet(); var overlayIds = snapshot.Maps.SelectMany(x => x.Overlays).Select(x => x.Id).ToHashSet();
-            // Remove local-only rows first (and child-first) so a matching GUID can
-            // safely take an incoming structural identity that a removed row held.
-            var removedZones = zones.Keys.Where(x => !zoneIds.Contains(x)).ToHashSet();
-            if (removedZones.Count != 0) foreach (var group in await db.RoomGroups.Where(x => x.ResolvedMapZoneId != null && removedZones.Contains(x.ResolvedMapZoneId.Value)).ToListAsync(ct)) group.ResolvedMapZoneId = null;
-            db.MapChunks.RemoveRange(chunks.Values.Where(x => !chunkIds.Contains(x.Id)));
-            db.MapScenes.RemoveRange(scenes.Values.Where(x => !sceneIds.Contains(x.Id)));
-            db.MapZones.RemoveRange(zones.Values.Where(x => !zoneIds.Contains(x.Id)));
-            db.MapOverlays.RemoveRange(overlays.Values.Where(x => !overlayIds.Contains(x.Id)));
-            db.Maps.RemoveRange(maps.Values.Where(x => !mapIds.Contains(x.Id)));
-            using (db.SuppressAuditMetadata()) await db.SaveChangesAsync(ct);
-
-            // SQLite enforces each structural unique index for each individual
-            // UPDATE. Stage every retained identity first, then write the valid
-            // complete snapshot values. This permits GUID-stable swaps and parent
-            // moves without depending on EF's update ordering.
-            StageStructuralIdentities(maps, zones, scenes, chunks, mapIds, zoneIds, sceneIds, chunkIds, snapshot);
-            using (db.SuppressAuditMetadata()) await db.SaveChangesAsync(ct);
-            foreach (var source in snapshot.Maps)
-            {
-                if (!maps.TryGetValue(source.Id, out var map)) { map = new Map { Id = source.Id }; db.Maps.Add(map); } CopyMap(map, source);
-                foreach (var sourceOverlay in source.Overlays) { if (!overlays.TryGetValue(sourceOverlay.Id, out var overlay)) { overlay = new MapOverlay { Id = sourceOverlay.Id }; db.MapOverlays.Add(overlay); } CopyOverlay(overlay, sourceOverlay, source.Id); }
-                foreach (var sourceZone in source.Zones)
-                {
-                    if (!zones.TryGetValue(sourceZone.Id, out var zone)) { zone = new MapZone { Id = sourceZone.Id }; db.MapZones.Add(zone); } CopyZone(zone, sourceZone, source.Id);
-                    foreach (var sourceScene in sourceZone.Scenes)
-                    {
-                        if (!scenes.TryGetValue(sourceScene.Id, out var scene)) { scene = new MapScene { Id = sourceScene.Id }; db.MapScenes.Add(scene); } CopyScene(scene, sourceScene, sourceZone.Id);
-                        foreach (var sourceChunk in sourceScene.Chunks) { if (!chunks.TryGetValue(sourceChunk.Id, out var chunk)) { chunk = new MapChunk { Id = sourceChunk.Id }; db.MapChunks.Add(chunk); } CopyChunk(chunk, sourceChunk, sourceScene.Id); }
-                    }
-                }
-            }
-            using (db.SuppressAuditMetadata()) { await db.SaveChangesAsync(ct); await new LogicReferenceResolver(db).ResolveAsync(ct); }
-            await tx.FinalizeAsync(ct);
-            var prepared = publication.PrepareAdvance(tx.FinalEffects.RoomFactsChanged, false);
-            var history = await tx.CommitAsync(() => publication.PublishCommitted(prepared), ct);
-            return new("area-map", true, false, null) { HistoryWarning = history.Warning };
-        }
-        catch (DbUpdateException ex) { return new("area-map", false, false, "failed:" + ex.Message); }
-    }
-
     private static void CopyRoom(Room r, DistributedRoomDocument x, Guid? group) { r.RoomGroupId=group; r.ReferenceId=x.ReferenceId; r.FriendlyName=x.FriendlyName; r.InGameId=x.InGameId; r.Contributors=x.Contributors; r.Comments=x.Comments; r.SceneMinX=x.SceneMinX; r.SceneMinY=x.SceneMinY; r.SceneMaxX=x.SceneMaxX; r.SceneMaxY=x.SceneMaxY; r.SceneImagePixelsPerUnitX=x.SceneImagePixelsPerUnitX; r.SceneImagePixelsPerUnitY=x.SceneImagePixelsPerUnitY; r.SceneImagePixelOffsetX=x.SceneImagePixelOffsetX; r.SceneImagePixelOffsetY=x.SceneImagePixelOffsetY; r.UseSceneImage=x.UseSceneImage; r.SortOrder=x.SortOrder; r.IsArchived=x.IsArchived; r.ArchivedUtc=x.ArchivedUtc; r.CreatedUtc=x.CreatedUtc; r.UpdatedUtc=x.UpdatedUtc; }
     private static bool CaptureStateDiffers(Room current, DistributedRoomDocument incoming) =>
         current.SceneMinX != incoming.SceneMinX || current.SceneMinY != incoming.SceneMinY ||
@@ -330,52 +276,6 @@ public sealed class DistributedImportApplicationService(IDbContextFactory<LogicD
         current.SceneImagePixelOffsetX != incoming.SceneImagePixelOffsetX || current.SceneImagePixelOffsetY != incoming.SceneImagePixelOffsetY ||
         incoming.UseSceneImage && current.UseSceneImage != incoming.UseSceneImage || current.UseUploadedSceneImage != incoming.UseUploadedSceneImage ||
         current.SceneImageOriginalHash != incoming.SceneImageOriginalHash || current.SceneImageCropHash != incoming.SceneImageCropHash;
-    private static void CopyMap(Map r, DistributedMap x) { r.InGameId=x.InGameId; r.FriendlyName=x.FriendlyName; r.SortOrder=x.SortOrder; r.MapUnitMinX=x.MapUnitMinX; r.MapUnitMinY=x.MapUnitMinY; r.MapUnitMaxX=x.MapUnitMaxX; r.MapUnitMaxY=x.MapUnitMaxY; }
-    private static void CopyOverlay(MapOverlay r, DistributedMapOverlay x, Guid parent) { r.MapId=parent; r.FriendlyName=x.FriendlyName; r.ImageAssetKey=x.ImageAssetKey; r.ScaleXPercent=x.ScaleXPercent; r.ScaleYPercent=x.ScaleYPercent; r.LeftOffsetPercent=x.LeftOffsetPercent; r.BottomOffsetPercent=x.BottomOffsetPercent; r.SortOrder=x.SortOrder; }
-    private static void CopyZone(MapZone r, DistributedMapZone x, Guid parent) { r.MapId=parent; r.InGameId=x.InGameId; r.FriendlyName=x.FriendlyName; r.MapUnitMinX=x.MapUnitMinX; r.MapUnitMinY=x.MapUnitMinY; r.MapUnitMaxX=x.MapUnitMaxX; r.MapUnitMaxY=x.MapUnitMaxY; }
-    private static void CopyScene(MapScene r, DistributedMapScene x, Guid parent) { r.MapZoneId=parent; r.InGameId=x.InGameId; r.FriendlyName=x.FriendlyName; r.RoomReferenceText=x.RoomReferenceText; }
-    private static void CopyChunk(MapChunk r, DistributedMapChunk x, Guid parent) { r.MapSceneId=parent; r.CacheIndex=x.CacheIndex; r.InitialState=x.InitialState; r.MapUnitMinX=x.MapUnitMinX; r.MapUnitMinY=x.MapUnitMinY; r.MapUnitMaxX=x.MapUnitMaxX; r.MapUnitMaxY=x.MapUnitMaxY; r.MapUnitZ=x.MapUnitZ; }
-
-    private static void StageStructuralIdentities(
-        IReadOnlyDictionary<Guid, Map> maps,
-        IReadOnlyDictionary<Guid, MapZone> zones,
-        IReadOnlyDictionary<Guid, MapScene> scenes,
-        IReadOnlyDictionary<Guid, MapChunk> chunks,
-        IReadOnlySet<Guid> mapIds,
-        IReadOnlySet<Guid> zoneIds,
-        IReadOnlySet<Guid> sceneIds,
-        IReadOnlySet<Guid> chunkIds,
-        DistributedAreaMapSnapshot snapshot)
-    {
-        var reservedText = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var map in snapshot.Maps)
-        {
-            reservedText.Add(map.InGameId);
-            foreach (var zone in map.Zones)
-            {
-                reservedText.Add(zone.InGameId);
-                foreach (var scene in zone.Scenes) reservedText.Add(scene.InGameId);
-            }
-        }
-        string StageText(string prefix, Guid id)
-        {
-            var candidate = $"__exchange_stage_{prefix}_{id:N}";
-            while (!reservedText.Add(candidate)) candidate += "_";
-            return candidate;
-        }
-        foreach (var row in maps.Values.Where(x => mapIds.Contains(x.Id))) row.InGameId = StageText("map", row.Id);
-        foreach (var row in zones.Values.Where(x => zoneIds.Contains(x.Id))) row.InGameId = StageText("zone", row.Id);
-        foreach (var row in scenes.Values.Where(x => sceneIds.Contains(x.Id))) row.InGameId = StageText("scene", row.Id);
-        var reservedCacheIndexes = snapshot.Maps.SelectMany(x => x.Zones).SelectMany(x => x.Scenes).SelectMany(x => x.Chunks).Select(x => x.CacheIndex).ToHashSet();
-        var candidateIndex = int.MinValue;
-        foreach (var row in chunks.Values.Where(x => chunkIds.Contains(x.Id)).OrderBy(x => x.Id))
-        {
-            while (!reservedCacheIndexes.Add(candidateIndex)) candidateIndex = checked(candidateIndex + 1);
-            row.CacheIndex = candidateIndex;
-            candidateIndex = checked(candidateIndex + 1);
-        }
-    }
-
     private static async Task ReplaceChildrenAsync(LogicDbContext db, Guid roomId, DistributedRoomDocument incoming, DateTime now, CancellationToken ct)
     {
         var subs=await db.Subrooms.Where(x=>x.RoomId==roomId).ToDictionaryAsync(x=>x.Id,ct); foreach(var x in incoming.Subrooms){ if(!subs.TryGetValue(x.Id,out var r)){r=new Subroom{Id=x.Id,RoomId=roomId};db.Subrooms.Add(r);} r.ReferenceId=x.ReferenceId;r.FriendlyName=x.FriendlyName;r.Notes=x.Notes;r.SceneUnitX=x.SceneUnitX;r.SceneUnitY=x.SceneUnitY;r.SceneUnitWidth=x.SceneUnitWidth;r.SceneUnitHeight=x.SceneUnitHeight;r.EnableAnnotation=x.EnableAnnotation;r.SortOrder=x.SortOrder;r.IsArchived=x.IsArchived;r.ArchivedUtc=x.ArchivedUtc;r.CreatedUtc=x.CreatedUtc;r.UpdatedUtc=x.UpdatedUtc;} ArchiveMissing(subs, incoming.Subrooms.Select(x=>x.Id), now);
@@ -502,7 +402,7 @@ public sealed class DistributedImportApplicationService(IDbContextFactory<LogicD
     private static bool IsAdmitted(DistributedRoomComparisonKind kind, DistributedRoomDecisionIntent intent) => kind switch { DistributedRoomComparisonKind.New => intent is SkipIncomingRoom or ImportIncomingRoom, DistributedRoomComparisonKind.Changed => intent is KeepMasterRoom or ImportChangedRoom, _ => false };
     private static bool Failed(DistributedImportStageOutcome value, out string error) { error=value.Detail?["failed:".Length..] ?? string.Empty; return value.Detail?.StartsWith("failed:", StringComparison.Ordinal)==true; }
 
-    private async Task<DistributedImportOrchestrationState> CreateReadyStateAsync(DistributedImportPackage package, DistributedImportStageOutcome map, DistributedImportStageOutcome groups, CancellationToken ct)
+    private async Task<DistributedImportOrchestrationState> CreateReadyStateAsync(DistributedImportPackage package, DistributedImportStageOutcome groups, CancellationToken ct)
     {
         var comparisons = new List<(DistributedRoomDocument Room, DistributedRoomComparisonKind Kind)>();
         foreach (var room in package.Rooms)
@@ -520,7 +420,9 @@ public sealed class DistributedImportApplicationService(IDbContextFactory<LogicD
             .Select(x => x.Room.Id)
             .ToArray();
         var pending = reviewRoomIds.ToHashSet();
-        return NewState(package, true, true, true, new("rooms", package.Rooms.Count - pending.Count, package.Rooms.Count, "Awaiting explicit decisions for new or changed rooms."), map, groups, pending, package.Rooms.Select(x => x.Id).Where(id => !pending.Contains(id)).ToHashSet(), reviewRoomIds);
+        return new(package, true, true, new("rooms", package.Rooms.Count - pending.Count, package.Rooms.Count,
+            "Awaiting explicit decisions for new or changed rooms."), groups, pending,
+            package.Rooms.Select(x => x.Id).Where(id => !pending.Contains(id)).ToHashSet(), reviewRoomIds);
     }
 
     private static DistributedImportOrchestrationState Decide(DistributedImportOrchestrationState state, Guid roomId)
@@ -530,17 +432,24 @@ public sealed class DistributedImportApplicationService(IDbContextFactory<LogicD
         return state with { PendingRoomIds = pending, DecidedRoomIds = decided, Progress = new("rooms", state.Package.Rooms.Count - pending.Count, state.Package.Rooms.Count, pending.Count == 0 ? "All room decisions are complete." : "Awaiting explicit room decisions.") };
     }
 
-    private static DistributedImportOrchestrationState NewState(DistributedImportPackage package, bool started, bool mapDone, bool groupDone, DistributedImportProgress progress, DistributedImportStageOutcome map, DistributedImportStageOutcome groups, IReadOnlySet<Guid> pending, IReadOnlySet<Guid> decided, IReadOnlyList<Guid> reviewRoomIds) => new(package, started, mapDone, groupDone, progress, map, groups, pending, decided, reviewRoomIds);
-
     private async Task<List<string>> ValidateAgainstDatabaseAsync(DistributedImportPackage package, CancellationToken ct)
     {
-        await using var db=await contexts.CreateDbContextAsync(ct); var errors=new List<string>(); var types=new Dictionary<Guid,string>(); void Add(Guid id,string type){ if(types.TryGetValue(id,out var prior)&&prior!=type) errors.Add($"GUID {id} is reused for {prior} and {type} entities."); else types[id]=type; }
-        foreach(var room in package.Rooms){Add(room.Id,"room");foreach(var x in room.Subrooms)Add(x.Id,"subroom");foreach(var x in room.Transitions)Add(x.Id,"transition");foreach(var x in room.Connections)Add(x.Id,"connection");foreach(var x in room.Checks){Add(x.Id,"check");if(package.ExportVersion>=3&&x.LocationType is not null&&!CheckLocationTypeCatalogue.IsRecognized(x.LocationType))errors.Add($"Check {x.Id} in room {room.Id} has an unrecognized location type.");}} foreach(var x in package.RoomGroupings?.Groups??[])Add(x.Id,"group"); foreach(var x in package.AreaMap?.Maps??[]){Add(x.Id,"map");foreach(var y in x.Overlays)Add(y.Id,"overlay");foreach(var y in x.Zones){Add(y.Id,"zone");foreach(var z in y.Scenes){Add(z.Id,"scene");foreach(var q in z.Chunks)Add(q.Id,"chunk");}}}
-        var all=types.Keys.ToHashSet(); var tables=new[]{("room",await db.Rooms.Select(x=>x.Id).ToArrayAsync(ct)),("subroom",await db.Subrooms.Select(x=>x.Id).ToArrayAsync(ct)),("transition",await db.RoomTransitions.Select(x=>x.Id).ToArrayAsync(ct)),("connection",await db.SubroomConnections.Select(x=>x.Id).ToArrayAsync(ct)),("check",await db.CheckLocations.Select(x=>x.Id).ToArrayAsync(ct)),("group",await db.RoomGroups.Select(x=>x.Id).ToArrayAsync(ct)),("map",await db.Maps.Select(x=>x.Id).ToArrayAsync(ct)),("zone",await db.MapZones.Select(x=>x.Id).ToArrayAsync(ct)),("scene",await db.MapScenes.Select(x=>x.Id).ToArrayAsync(ct)),("chunk",await db.MapChunks.Select(x=>x.Id).ToArrayAsync(ct)),("overlay",await db.MapOverlays.Select(x=>x.Id).ToArrayAsync(ct))}; foreach(var(type,ids) in tables)foreach(var id in ids.Where(all.Contains))if(types[id]!=type)errors.Add($"GUID {id} is reused for local {type} and incoming {types[id]} entities.");
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        await db.Database.OpenConnectionAsync(ct);
+        // Active and first-cutover map identities are alternatives. Validate both
+        // in one read snapshot so activation cannot move an ID between the two
+        // checks or remove the identity table between its probe and select.
+        await using var snapshot = ((Microsoft.Data.Sqlite.SqliteConnection)db.Database.GetDbConnection()).BeginTransaction(deferred: true);
+        await using var enlisted = await db.Database.UseTransactionAsync(snapshot, ct);
+        var errors=new List<string>(); var types=new Dictionary<Guid,string>(); void Add(Guid id,string type){ if(types.TryGetValue(id,out var prior)&&prior!=type) errors.Add($"GUID {id} is reused for {prior} and {type} entities."); else types[id]=type; }
+        foreach(var room in package.Rooms){Add(room.Id,"room");foreach(var x in room.Subrooms)Add(x.Id,"subroom");foreach(var x in room.Transitions)Add(x.Id,"transition");foreach(var x in room.Connections)Add(x.Id,"connection");foreach(var x in room.Checks){Add(x.Id,"check");if(package.ExportVersion>=3&&x.LocationType is not null&&!CheckLocationTypeCatalogue.IsRecognized(x.LocationType))errors.Add($"Check {x.Id} in room {room.Id} has an unrecognized location type.");}} foreach(var x in package.RoomGroupings?.Groups??[])Add(x.Id,"group");
+        var all=types.Keys.ToHashSet(); var tables=new[]{("room",await db.Rooms.Select(x=>x.Id).ToArrayAsync(ct)),("subroom",await db.Subrooms.Select(x=>x.Id).ToArrayAsync(ct)),("transition",await db.RoomTransitions.Select(x=>x.Id).ToArrayAsync(ct)),("connection",await db.SubroomConnections.Select(x=>x.Id).ToArrayAsync(ct)),("check",await db.CheckLocations.Select(x=>x.Id).ToArrayAsync(ct)),("group",await db.RoomGroups.Select(x=>x.Id).ToArrayAsync(ct)),("map",await db.Maps.Select(x=>x.Id).ToArrayAsync(ct)),("zone",await db.MapZones.Select(x=>x.Id).ToArrayAsync(ct)),("piece",await db.MapPieces.Select(x=>x.Id).ToArrayAsync(ct))}; foreach(var(type,ids) in tables)foreach(var id in ids.Where(all.Contains))if(types[id]!=type)errors.Add($"GUID {id} is reused for local {type} and incoming {types[id]} entities.");
         // Explanations are not exchanged. Protect their IDs under the same
         // existing cross-type admission rule without adding a merge/omission action.
         if (all.Count != 0)
         {
+            foreach (var id in (await MapCutoverIdentities.ReservedIdsAsync(db, ct)).Where(all.Contains).Distinct())
+                errors.Add($"GUID {id} is reused for a pending local map identity and incoming {types[id]} entities.");
             var explanationIds = await db.RequirementExplanations.Where(x => all.Contains(x.Id)).Select(x => x.Id).ToArrayAsync(ct);
             foreach (var id in explanationIds) errors.Add($"GUID {id} is reused for local explanation and incoming {types[id]} entities.");
         }

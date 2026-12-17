@@ -24,8 +24,10 @@ internal sealed partial class RecordHistoryStore
         if (query.Capability == "diff" && (query.First is null || query.Second is null || !query.First.SameRecordAs(query.Second)))
             throw new ArgumentException("History diff requires two versions of the same original record.");
         var name = query.First?.TableName ?? query.TableName;
-        var table = schema?.SingleOrDefault(x => x.Name == name);
-        if (!RetentionByTable.ContainsKey(name ?? "")) return new { Status = "UnknownTable" };
+        var table = schema?.SingleOrDefault(x => x.Name == name)
+            ?? (preservePriorMapMirrors ? PriorMapMirrors.SingleOrDefault(x => x.Name == name) : null);
+        if (table is null && (!RetentionByTable.TryGetValue(name ?? "", out var retention) || retention.Retained.Length == 0))
+            return new { Status = "UnknownTable" };
         try
         {
             if (!available || table is null) throw new InvalidOperationException("Record history is unavailable after initialization.");

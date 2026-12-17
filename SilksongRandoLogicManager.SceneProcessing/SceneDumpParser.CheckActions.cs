@@ -7,10 +7,13 @@ public sealed partial class SceneDumpParser
     private sealed record CheckEventTarget(string Kind, FsmOwner Owner, string? Fsm);
     private sealed record CheckTemplate(string Name, string? Cost, SceneWorldReference? Reward);
     private sealed record CheckPayoutPrefabs(bool Rosaries, bool Shards);
+    private sealed record TrackerEnumBranch(string Event, CheckEnum Selector);
     private sealed record CheckAction(int Order, string Kind, Dictionary<string, object> Operands)
     {
+        public TrackerSlot[]? TrackerWrites { get; init; }
         public T? Get<T>(string field) where T : class => Operands.GetValueOrDefault(field) as T;
         public string? Text(string field) => Get<SceneLiteralString>(field) is { IsVariable: false } value ? value.Value : null;
+        public string? TrackerEvent(string field) => Get<string>("tracker:" + field);
         public bool IsFalse(string field) => Operands.GetValueOrDefault(field) is 0 ||
             Get<FsmValue<bool?>>(field) is { Variable: false, Value: false };
     }
@@ -20,6 +23,7 @@ public sealed partial class SceneDumpParser
     {
         private readonly Dictionary<string, string?> claims = new(StringComparer.Ordinal);
         public bool Unknown { get; set; }
+        public bool Empty => !Unknown && claims.Count == 0;
         public bool Only(string evt) => !Unknown && claims.Count == 1 && Destination(evt) is not null;
         public bool Claims(string evt) => Unknown || claims.ContainsKey(evt);
         public IEnumerable<string> ReadableEvents => Unknown ? [] : claims.Keys;
@@ -30,7 +34,8 @@ public sealed partial class SceneDumpParser
         }
     }
 
-    private sealed record CheckState(string Name, CheckEdges Transitions, IReadOnlyList<CheckAction> Actions, bool Valid)
+    private sealed record CheckState(string Name, CheckEdges Transitions, IReadOnlyList<CheckAction> Actions,
+        IReadOnlyList<string?> ActionTypes, bool Valid)
     {
         public CheckAction? One(string action) => SingleCheck(Actions.Where(a => a.Kind == action));
     }
@@ -92,12 +97,34 @@ public sealed partial class SceneDumpParser
         ["SetStringValue"] = ["stringVariable", "stringValue", "everyFrame"],
         ["EnumCompare"] = ["enumVariable", "compareTo", "equalEvent", "notEqualEvent", "everyFrame"],
         ["BoolTest"] = ["boolVariable", "isTrue", "isFalse", "everyFrame"],
+        ["StringCompare"] = ["stringVariable", "compareTo", "equalEvent", "notEqualEvent", "everyFrame"],
+        ["GameObjectIsNull"] = ["gameObject", "isNull", "isNotNull", "everyFrame"],
+        ["EnumSwitch"] = [],
+        ["NextFrameEvent"] = ["sendEvent"],
+        ["WaitForHeroInPosition"] = ["sendEvent", "skipIfAlreadyPositioned"],
+        ["SetParent"] = ["gameObject", "parent"],
+        ["GetPosition"] = ["everyFrame"],
+        ["SetIntValue"] = ["everyFrame"],
+        ["PreBuildTK2DSprites"] = ["gameObject"],
+        ["FadeNestedFadeGroup"] = ["Target"],
+        ["PlayAudioEvent"] = [],
+        ["DoCameraShake"] = ["Delay"],
+        ["Tk2dPlayFrame"] = [],
+        ["SetPositionToObject"] = ["gameObject", "targetObject", "everyFrame"],
+        ["PlayParticleEmitterChildren"] = [],
+        ["SendMessage"] = ["gameObject"],
+        ["SpawnObjectFromGlobalPool"] = ["gameObject", "spawnPoint"],
+        ["PlayRandomAudioClipTableV2"] = [],
+        ["IntCompare"] = ["integer1", "integer2", "lessThan", "equal", "greaterThan", "everyFrame"],
+        ["IntAdd"] = ["intVariable", "add", "everyFrame"],
+        ["AddTreasureTrackerItemProxy"] = ["Target"],
+        ["DisableTreasureTrackerItemProxy"] = ["Target"],
         ["Wait"] = ["finishEvent"],
         ["PlayerDataBoolTest"] = ["boolName", "isTrue", "isFalse"],
         ["ListenForCast"] = ["eventTarget", "wasPressed"],
         ["SetBoolValue"] = ["boolVariable", "boolValue", "everyFrame"],
         ["CheckHeroPerformanceRegion"] = ["Target", "None", "ActiveInner", "ActiveOuter"],
-        ["CheckAlertRangeByName"] = ["sendEvent", "outOfRangeEvent", "eventTarget"],
+        ["CheckAlertRangeByName"] = ["sendEvent", "outOfRangeEvent", "eventTarget", "alertRangeName", "everyFrame"],
         ["PlayerDataVariableTest"] = ["VariableName", "ExpectedValue", "IsExpectedEvent", "IsNotExpectedEvent"],
         ["SetCollectablePickupItem"] = ["Target", "Item"],
         ["SavedItemCanGetMore"] = ["Item", "CanGet", "CannotGet"],
@@ -126,7 +153,7 @@ public sealed partial class SceneDumpParser
         ["Trigger2dEventLayer"] = ["trigger", "collideLayer", "sendEvent"],
         ["CreateObject"] = ["gameObject", "spawnPoint", "storeObject"],
         ["CallMethodProper"] = ["gameObject", "behaviour", "methodName", "EveryFrame"],
-        ["ReceivedDamage"] = ["Target", "sendEvent"],
+        ["ReceivedDamage"] = ["Target", "sendEvent", "ignoreNail", "collideTag"],
         ["HitEvent"] = [],
         ["CheckDamage"] = [],
         ["CheckDamageV2"] = [],
@@ -279,7 +306,7 @@ public sealed partial class SceneDumpParser
             const string prefix = "HutongGames.PlayMaker.Actions.";
             if (enabled[i] != true || actions[i] is not { } full) continue;
             var kind = full.StartsWith(prefix, StringComparison.Ordinal) ? full[prefix.Length..] :
-                full is "SendEventToRegister" or "CheckAlertRangeByName" ? full :
+                full is "SendEventToRegister" or "CheckAlertRangeByName" or "WaitForHeroInPosition" or "PlayAudioEvent" ? full :
                 full == "QuestPlaymakerActions.GetQuestReward" ? "GetQuestReward" : "";
             if (!CheckActionFields.TryGetValue(kind, out var used)) continue;
             var from = starts[i]!.Value;
@@ -354,7 +381,54 @@ public sealed partial class SceneDumpParser
                     _ => null
                 };
                 if (value is not null) values.Add(field, value);
+
+                // A separate Trextant fact; no ordinary Check reader sees a
+                // newly inferred PlayerDataBoolTest event (including shrines).
+                // For compact zero-width events require a neighboring complete
+                // packed event in the same slice at this exact byte boundary.
+                if (types[found] == "FsmEvent" && kind is "BoolTest" or "StringCompare" or "PlayerDataBoolTest" or
+                    "GameObjectIsNull" or "NextFrameEvent" or "WaitForHeroInPosition" or "ReceivedDamage" or "IntCompare")
+                {
+                    bool PackedNeighbor(int index, bool preceding) =>
+                        index >= from && index < end && types[index] == "FsmEvent" &&
+                        pools.Sizes[index] is int count and > 0 and <= 512 &&
+                        positions[index] is int start && start >= 0 && start <= pools.Bytes.Count - count &&
+                        (preceding ? start + count == pos : start == pos) &&
+                        pools.Bytes.Skip(start).Take(count).All(b => b is >= 32 and <= 126);
+                    var compactBoundary = size == 0 && Present("byteData") &&
+                        (PackedNeighbor(found - 1, true) || PackedNeighbor(found + 1, false));
+                    var trackerEvent = size is > 0 ? value as string : compactBoundary
+                        ? Present("stringParams") && events.Count == 0 ? "" : null
+                        : Pool("stringParams", events);
+                    if (trackerEvent is not null) values.Add("tracker:" + field, trackerEvent);
+                }
             }
+            // The supported setup fork has one serialized enum case and one
+            // paired event. Only prove it when the whole slice has that shape.
+            if (kind == "EnumSwitch" && end - from == 6 &&
+                Present("arrayParamSizes") && Present("arrayParamTypes") && Present("fsmEnumParams") && Present("byteData") &&
+                names[from] == "enumVariable" && types[from] == "FsmEnum" && pools.Sizes[from] == 0 &&
+                positions[from] is int input && input >= 0 && input < enums.Count &&
+                enums[input] is { Variable: true } selector &&
+                OneElement(from + 1, "compareTo", "HutongGames.PlayMaker.FsmEnum") &&
+                types[from + 2] == "FsmEnum" && pools.Sizes[from + 2] == 0 &&
+                positions[from + 2] is int match && match >= 0 && match < enums.Count &&
+                enums[match] is { Variable: false } option && option.EnumType == selector.EnumType &&
+                OneElement(from + 3, "sendEvent", "HutongGames.PlayMaker.FsmEvent") &&
+                types[from + 4] == "FsmEvent" && positions[from + 4] is int eventOffset && eventOffset >= 0 &&
+                pools.Sizes[from + 4] is int eventLength and > 0 and <= 512 && eventOffset <= pools.Bytes.Count - eventLength &&
+                names[from + 5] == "everyFrame" && types[from + 5] == "Boolean" && pools.Sizes[from + 5] == 1 &&
+                positions[from + 5] is int flag && flag >= 0 && flag < pools.Bytes.Count && pools.Bytes[flag] == 0 &&
+                pools.Bytes.Skip(eventOffset).Take(eventLength).All(b => b is >= 32 and <= 126))
+                values.Add("trackerBranch", new TrackerEnumBranch(new string(
+                    pools.Bytes.Skip(eventOffset).Take(eventLength).Select(b => (char)b!.Value).ToArray()), selector));
+
+            bool OneElement(int index, string field, string elementType) =>
+                names[index] == field && names[index + 1] == "" && types[index] == "Array" &&
+                pools.Sizes[index] == 0 && positions[index] is int slot && slot >= 0 &&
+                slot < arraySizes.Count && slot < arrayTypes.Count &&
+                arraySizes[slot] == 1 && arrayTypes[slot] == elementType;
+
             if (kind == "CallMethodProper" && Present("fsmVarParams") && Present("arrayParamSizes") && Present("arrayParamTypes"))
             {
                 var parameter = -1;
@@ -367,7 +441,10 @@ public sealed partial class SceneDumpParser
                     positions[parameter + 1] is int first && first >= 0 && first < variables.Count && variables[first] is bool argument)
                     values.Add("firstBool", argument);
             }
-            result.Add(new(i, kind, values));
+            result.Add(new(i, kind, values)
+            {
+                TrackerWrites = ReadTrackerWrites(kind, from, end, Present, names, types, positions, pools)
+            });
         }
         return true;
     }

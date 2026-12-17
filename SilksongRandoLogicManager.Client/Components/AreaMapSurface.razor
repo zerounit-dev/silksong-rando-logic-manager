@@ -3,30 +3,32 @@
 @inject IJSRuntime JS
 @inject ConfirmedCatalogue Catalogue
 
-<div class="area-map-surface @(Compact ? "area-map-surface-compact" : "area-map-surface-full")">
+<div @ref="surfaceElement" class="area-map-surface @(Compact ? "area-map-surface-compact" : "area-map-surface-full")">
+    @if (artwork == ArtworkState.Unavailable)
+    {
+        <p class="map-empty" role="status">The installed area map artwork is unavailable.</p>
+    }
     <svg id="@Surface.Context.SvgId" @key="Surface.Context.SvgId" @ref="svgElement" class="map-wireframe @(Compact ? "room-context-wireframe" : "")"
          viewBox="@InitialViewBox" data-base-viewbox="@NavigationBoundsViewBox" data-initial-viewbox="@InitialViewBox"
-         data-map-view-version="@(Surface.Context.IsRoomContext ? "3" : null)" data-map-key="@Surface.Context.ViewportKey"
-         data-has-overlay="@((Surface.Decoration.Overlay is not null).ToString().ToLowerInvariant())"
+         data-map-view-version="baked-v1" data-map-key="@Surface.Context.ViewportKey"
+         data-has-overlay="true"
          data-map-keyboard="@(KeyboardActivation ? "true" : null)"
-         role="img" aria-label="@(Compact ? "Room zone map" : "Imported map wireframe")">
-        @if (Surface.Decoration.Overlay is { } overlay)
-        {
-            <image class="map-overlay-image" href="@overlay.ImageUrl" x="@Number(overlay.Placement.X)" y="@Number(overlay.Placement.Y)"
-                   width="@Number(overlay.Placement.Width)" height="@Number(overlay.Placement.Height)" preserveAspectRatio="none" />
-        }
-        <g transform="@MapUnitToSvgTransform">
+         role="img" aria-label="@(Compact ? "Room zone map" : "Imported area map")">
+        <image @key="artworkSerial" @ref="artworkElement" class="map-overlay-image" data-map-artwork-request="@artworkSerial" x="0" y="0"
+               width="@Number(Surface.Geometry.MapBounds.Width)" height="@Number(Surface.Geometry.MapBounds.Height)" preserveAspectRatio="none" />
+        <defs><clipPath id="@ClipId"><rect x="0" y="0" width="@Number(Surface.Geometry.MapBounds.Width)" height="@Number(Surface.Geometry.MapBounds.Height)" /></clipPath></defs>
+        <g transform="@MapUnitToSvgTransform" clip-path="@($"url(#{ClipId})")">
             @foreach (var owner in Surface.Geometry.Owners)
             {
                 var decoration = Decoration(owner);
                 if (decoration is not null)
                 {
                     var linked = owner.ActiveResolvedRoomId is not null;
-                    <path @key="(owner.ActiveResolvedRoomId, owner.UnlinkedChunkId)" class="chunk-frame @(linked ? "linked-owner" : "unlinked")"
+                    <path @key="(owner.ActiveResolvedRoomId, owner.UnlinkedPieceId)" class="chunk-frame @(linked ? "linked-owner" : "unlinked")"
                           data-map-status="@(linked ? CanonicalStatus(owner.ActiveResolvedRoomId!.Value) : null)"
-                          data-map-owner="@(linked ? "linked" : "unlinked")" d="@owner.SvgPathData" tabindex="0"
+                          data-map-owner="@(linked ? "linked" : "unlinked")" d="@owner.SvgPathData" fill-rule="evenodd" tabindex="0"
                           aria-label="@decoration.Label" @onclick="() => ActivateAsync(owner.ActiveResolvedRoomId)"
-                          @oncontextmenu:preventDefault="true" @oncontextmenu="() => EditAsync(owner.ActiveResolvedRoomId, decoration.MapSceneId)">
+                          @oncontextmenu:preventDefault="true" @oncontextmenu="() => EditAsync(owner.ActiveResolvedRoomId, decoration.MapPieceId)">
                         <title>@decoration.Label</title>
                     </path>
                 }
@@ -35,7 +37,7 @@
             {
                 @foreach (var owner in Surface.Geometry.Owners.Where(x => x.ActiveResolvedRoomId == currentRoomId))
                 {
-                    <path class="current-room-frame" d="@owner.SvgPathData" aria-hidden="true" />
+                    <path class="current-room-frame" d="@owner.SvgPathData" fill-rule="evenodd" aria-hidden="true" />
                 }
             }
         </g>
@@ -46,10 +48,7 @@
         <div class="room-map-context-map-actions">
             <div><button type="button" @onclick="() => EditAsync(null, null)"><i class="fa-solid fa-link" aria-hidden="true"></i> edit map links</button></div>
             <div>
-                @if (Surface.Decoration.Overlay is not null)
-                {
-                    <button type="button" class="map-image-toggle-compact" data-map-command="image" title="hide map image" aria-label="hide map image" aria-pressed="true"><i class="fa-solid fa-image" aria-hidden="true"></i></button>
-                }
+                <button type="button" class="map-image-toggle-compact" data-map-command="image" title="hide map image" aria-label="hide map image" aria-pressed="true" disabled="@(artwork != ArtworkState.Available)"><i class="fa-solid fa-image" aria-hidden="true"></i></button>
                 <button type="button" data-map-command="linked"><i class="fa-solid fa-eye" aria-hidden="true"></i> linked</button>
                 <button type="button" data-map-command="unlinked"><i class="fa-solid fa-eye" aria-hidden="true"></i> unlinked</button>
                 <button type="button" data-map-command="reset"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> reset view</button>
@@ -61,7 +60,7 @@
         <div class="map-manifest-upload">
             <div class="map-controls-start">@LeadingControls</div>
             <div class="map-controls-end">
-                @if (Surface.Decoration.Overlay is not null) { <button type="button" class="map-manifest-picker" data-map-command="image"><i class="fa-solid fa-image" aria-hidden="true"></i> image</button> }
+                <button type="button" class="map-manifest-picker" data-map-command="image" disabled="@(artwork != ArtworkState.Available)"><i class="fa-solid fa-image" aria-hidden="true"></i> image</button>
                 <button type="button" class="map-manifest-picker" data-map-command="linked"><i class="fa-solid fa-eye" aria-hidden="true"></i> linked</button>
                 <button type="button" class="map-manifest-picker" data-map-command="unlinked"><i class="fa-solid fa-eye" aria-hidden="true"></i> unlinked</button>
                 <button type="button" class="map-manifest-picker" data-map-command="reset"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> reset view</button>
@@ -78,14 +77,17 @@
     [Parameter] public bool KeyboardActivation { get; set; }
     [Parameter] public EventCallback<LinkedMapRoomIntent> LinkedRoomActivated { get; set; }
     [Parameter] public long HostGeneration { get; set; }
+    [Parameter] public long ArtworkRefresh { get; set; }
     [Parameter] public EventCallback<MapLinkContextIntent> MapLinkRequested { get; set; }
+    [Parameter] public EventCallback<bool> ArtworkObserved { get; set; }
     [Parameter] public RenderFragment? LeadingControls { get; set; }
     [Parameter] public RenderFragment? TrailingControls { get; set; }
     [Parameter] public RenderFragment? ControlStatus { get; set; }
 
     private AreaMapSurfaceView Surface = null!;
     private AreaMapSurfaceView? lastParentView;
-    private ElementReference svgElement;
+    private ElementReference surfaceElement, svgElement, artworkElement;
+    private DotNetObjectReference<AreaMapSurface>? artworkObserver;
     private bool disposed, presentationRetired, browserDirty = true;
     private readonly List<Task> initializationFlights = [];
     private Task? retirementFlight;
@@ -93,7 +95,23 @@
     private string NavigationBoundsViewBox => Bounds(Surface.Geometry.MapBounds);
     private string InitialViewBox => Bounds(Surface.Context.InitialBounds);
     private string PrepaintMarkerKey => $"area-map-prepaint:{Surface.Context.SvgId}";
-    private string MapUnitToSvgTransform => $"translate(0 {Number(Surface.Geometry.MapBounds.Y * 2 + Surface.Geometry.MapBounds.Height)}) scale(1 -1)";
+    private string MapUnitToSvgTransform => $"translate(0 {Number(Surface.Geometry.MapBounds.Height)}) scale(1 -1)";
+    private string ClipId => $"{Surface.Context.SvgId}-artwork-frame";
+    private string ArtworkUrl => $"/data/area-map.png?v={artworkRequest.Hash}";
+    private (string Hash, string SvgId, long Refresh) artworkRequest;
+    private long artworkSerial;
+    private enum ArtworkState { Pending, Available, Unavailable }
+    private ArtworkState artwork;
+
+    [JSInvokable]
+    public Task CompleteArtworkAsync(long request, bool available) => InvokeAsync(() =>
+    {
+        if (disposed || presentationRetired || request != artworkSerial) return Task.CompletedTask;
+        artwork = available ? ArtworkState.Available : ArtworkState.Unavailable;
+        var observed = ArtworkObserved.InvokeAsync(available);
+        StateHasChanged();
+        return observed;
+    });
 
     protected override void OnInitialized() => Catalogue.Changed += CatalogueChanged;
     protected override void OnParametersSet()
@@ -109,8 +127,15 @@
         if (disposed || presentationRetired) return;
         var next = Catalogue.CurrentMapSurface(baseline);
         browserDirty |= Surface is null || !ReferenceEquals(Surface.Geometry, next.Geometry)
-            || Surface.Context != next.Context || Compact != lastCompact || KeyboardActivation != lastKeyboard
-            || (Surface.Decoration.Overlay is null) != (next.Decoration.Overlay is null);
+            || Surface.Context != next.Context || Compact != lastCompact || KeyboardActivation != lastKeyboard;
+        var request = (next.Decoration.ImageSha256, next.Context.SvgId, ArtworkRefresh);
+        if (artworkRequest != request)
+        {
+            artworkRequest = request;
+            artworkSerial++;
+            artwork = ArtworkState.Pending;
+            browserDirty = true;
+        }
         lastCompact = Compact; lastKeyboard = KeyboardActivation;
         Surface = next;
     }
@@ -139,18 +164,20 @@
         try
         {
             browserInitializationAttempted = true;
-            await JS.InvokeVoidAsync("mapNavigation.initialize", renderedSvg);
-            if (disposed || presentationRetired) { await JS.InvokeVoidAsync("mapNavigation.dispose", renderedSvg); return; }
+            artworkObserver ??= DotNetObjectReference.Create(this);
+            await JS.InvokeVoidAsync("mapNavigation.initialize", renderedSvg, surfaceElement, artworkElement,
+                artworkSerial, ArtworkUrl, artworkObserver);
+            if (disposed || presentationRetired) { await JS.InvokeVoidAsync("mapNavigation.dispose", renderedSvg, surfaceElement); return; }
             browserInitialized = true;
         }
         catch (JSDisconnectedException) { }
         catch (ObjectDisposedException) when (disposed || presentationRetired) { }
     }
     private AreaMapOwnerDecoration? Decoration(MapRenderProjectionOwner owner) => owner.ActiveResolvedRoomId is { } room
-        ? Surface.Decoration.Linked[room] : owner.UnlinkedChunkId is { } chunk ? Surface.Decoration.Unlinked[chunk] : null;
+        ? Surface.Decoration.Linked[room] : owner.UnlinkedPieceId is { } piece ? Surface.Decoration.Unlinked[piece] : null;
     private string CanonicalStatus(Guid room) => Surface.Decoration.Linked[room].Status.ToString().ToLowerInvariant();
     private Task ActivateAsync(Guid? roomId) => !disposed && !presentationRetired && roomId is { } id ? LinkedRoomActivated.InvokeAsync(new(Surface.Context.CurrentRoomId, HostGeneration, id)) : Task.CompletedTask;
-    private Task EditAsync(Guid? roomId, Guid? sceneId) => !disposed && !presentationRetired ? MapLinkRequested.InvokeAsync(new(roomId, sceneId)) : Task.CompletedTask;
+    private Task EditAsync(Guid? roomId, Guid? pieceId) => !disposed && !presentationRetired ? MapLinkRequested.InvokeAsync(new(roomId, pieceId)) : Task.CompletedTask;
     private static string Bounds(MapSvgBounds bounds) => $"{Number(bounds.X)} {Number(bounds.Y)} {Number(bounds.Width)} {Number(bounds.Height)}";
     private static string Number(double value) => value.ToString("G17", CultureInfo.InvariantCulture);
 
@@ -166,13 +193,17 @@
         try { await Task.WhenAll(initializationFlights.ToArray()); }
         finally
         {
-            if (browserInitialized || browserInitializationAttempted)
+            try
             {
-                browserInitialized = browserInitializationAttempted = false;
-                try { await JS.InvokeVoidAsync("mapNavigation.dispose", renderedSvg); }
-                catch (JSDisconnectedException) { }
-                catch (ObjectDisposedException) { }
+                if (browserInitialized || browserInitializationAttempted)
+                {
+                    browserInitialized = browserInitializationAttempted = false;
+                    try { await JS.InvokeVoidAsync("mapNavigation.dispose", renderedSvg, surfaceElement); }
+                    catch (JSDisconnectedException) { }
+                    catch (ObjectDisposedException) { }
+                }
             }
+            finally { artworkObserver?.Dispose(); artworkObserver = null; }
         }
     }
     public async ValueTask DisposeAsync()
@@ -181,6 +212,6 @@
         disposed = true;
         await RetirePresentationAsync();
     }
-    public sealed record MapLinkContextIntent(Guid? ResolvedRoomId, Guid? MapSceneId);
+    public sealed record MapLinkContextIntent(Guid? ResolvedRoomId, Guid? MapPieceId);
     public sealed record LinkedMapRoomIntent(Guid? SourceRoomId, long HostGeneration, Guid TargetRoomId);
 }

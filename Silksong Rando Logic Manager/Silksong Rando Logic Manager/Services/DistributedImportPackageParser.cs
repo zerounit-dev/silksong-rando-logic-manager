@@ -25,12 +25,10 @@ public sealed class DistributedImportPackageParser
             else if (root.Has("isPartialRoomDump")) throw new PackageFormatException("$.isPartialRoomDump requires $.rooms.");
 
             var identities = new IdentityRegistry();
-            var areaMap = root.Optional("areaMap") is JsonElement map ? ReadAreaMap(map, "$.areaMap", identities) : null;
             var groupings = root.Optional("roomGroupings") is JsonElement groups ? ReadGroups(groups, "$.roomGroupings", identities, version) : null;
             var rooms = hasRooms ? root.Array("rooms").Select((x, i) => ReadRoom(x, $"$.rooms[{i}]", identities, version)).ToArray() : [];
-            ValidateStructuralMapIdentities(areaMap);
             ValidatePartialRoomScope(partial, groupings, rooms);
-            var package = new DistributedImportPackage(version, partial, areaMap, groupings, rooms);
+            var package = new DistributedImportPackage(version, partial, groupings, rooms);
             return new DistributedImportPackageValidated(package, Summarize(package));
         }
         catch (JsonException error) { return new DistributedImportPackageRejected([$"Invalid JSON: {error.Message}"]); }
@@ -70,7 +68,6 @@ public sealed class DistributedImportPackageParser
             var package = file.Package;
             if (package.ExportVersion != version) errors.Add($"{files[0].FileName}, {file.FileName}: export versions must match.");
             if (package.IsPartialRoomDump != true || package.Rooms.Count == 0) errors.Add($"{file.FileName}: multi-file selection requires a partial package containing rooms.");
-            if (package.AreaMap is not null) errors.Add($"{file.FileName}: an areaMap snapshot is not allowed in a multi-file selection, even when empty.");
             foreach (var group in package.RoomGroupings?.Groups ?? [])
             {
                 Add(group.Id, "room group", null, file.FileName);
@@ -91,7 +88,7 @@ public sealed class DistributedImportPackageParser
             }
         }
         if (errors.Count != 0) return new DistributedImportPackageRejected(errors);
-        var combined = new DistributedImportPackage(version, true, null, new(groups.Values.ToArray()), rooms.ToArray())
+        var combined = new DistributedImportPackage(version, true, new(groups.Values.ToArray()), rooms.ToArray())
         {
             SourceFileNames = sources.ToDictionary(x => x.Key, x => (IReadOnlyList<string>)x.Value.ToArray())
         };
@@ -111,65 +108,10 @@ public sealed class DistributedImportPackageParser
     }
 
     private static DistributedImportPackageSummary Summarize(DistributedImportPackage package) => new(
-        package.ExportVersion, package.IsPartialRoomDump, package.AreaMap?.Maps.Count ?? 0, package.RoomGroupings?.Groups.Count ?? 0,
+        package.ExportVersion, package.IsPartialRoomDump, package.RoomGroupings?.Groups.Count ?? 0,
         package.Rooms.Count, package.Rooms.Sum(x => x.Subrooms.Count), package.Rooms.Sum(x => x.Transitions.Count),
         package.Rooms.Sum(x => x.Connections.Count), package.Rooms.Sum(x => x.Checks.Count));
 
-    // These are imported structural identities, not authored-data duplicate diagnostics.
-    // Check the complete snapshot before it can reach any selected map transaction.
-    private static void ValidateStructuralMapIdentities(DistributedAreaMapSnapshot? snapshot)
-    {
-        if (snapshot is null) return;
-        var maps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var zones = new HashSet<(Guid Parent, string Id)>();
-        var scenes = new HashSet<(Guid Parent, string Id)>();
-        var chunks = new HashSet<(Guid Parent, int Index)>();
-        foreach (var map in snapshot.Maps)
-        {
-            if (!maps.Add(map.InGameId)) throw new PackageFormatException($"$.areaMap.maps has duplicate map structural identity '{map.InGameId}'.");
-            foreach (var zone in map.Zones)
-            {
-                if (!zones.Add((map.Id, zone.InGameId.ToUpperInvariant()))) throw new PackageFormatException($"$.areaMap.maps has duplicate zone structural identity '{zone.InGameId}' under map {map.Id}.");
-                foreach (var scene in zone.Scenes)
-                {
-                    if (!scenes.Add((zone.Id, scene.InGameId.ToUpperInvariant()))) throw new PackageFormatException($"$.areaMap.maps has duplicate scene structural identity '{scene.InGameId}' under zone {zone.Id}.");
-                    foreach (var chunk in scene.Chunks)
-                        if (!chunks.Add((scene.Id, chunk.CacheIndex))) throw new PackageFormatException($"$.areaMap.maps has duplicate chunk structural identity '{chunk.CacheIndex}' under scene {scene.Id}.");
-                }
-            }
-        }
-    }
-
-    private static DistributedAreaMapSnapshot ReadAreaMap(JsonElement value, string path, IdentityRegistry ids)
-    {
-        var r = new ObjectReader(value, path, RequireObject);
-        return new DistributedAreaMapSnapshot(r.Array("maps").Select((x, i) => ReadMap(x, $"{path}.maps[{i}]", ids)).ToArray());
-    }
-    private static DistributedMap ReadMap(JsonElement value, string path, IdentityRegistry ids)
-    {
-        var r = new ObjectReader(value, path, RequireObject); var id = r.Guid("id"); ids.Add(id, "map", path);
-        return new DistributedMap(id, r.String("inGameId"), r.NullableString("friendlyName"), r.Int("sortOrder"), r.NullableNumber("mapUnitMinX"), r.NullableNumber("mapUnitMinY"), r.NullableNumber("mapUnitMaxX"), r.NullableNumber("mapUnitMaxY"), r.Array("overlays").Select((x,i) => ReadOverlay(x, $"{path}.overlays[{i}]", ids)).ToArray(), r.Array("zones").Select((x,i) => ReadZone(x, $"{path}.zones[{i}]", ids)).ToArray());
-    }
-    private static DistributedMapOverlay ReadOverlay(JsonElement value, string path, IdentityRegistry ids)
-    {
-        var r = new ObjectReader(value, path, RequireObject); var id = r.Guid("id"); ids.Add(id, "map overlay", path);
-        return new DistributedMapOverlay(id, r.String("friendlyName"), r.String("imageAssetKey"), r.Number("scaleXPercent"), r.Number("scaleYPercent"), r.Number("leftOffsetPercent"), r.Number("bottomOffsetPercent"), r.Int("sortOrder"));
-    }
-    private static DistributedMapZone ReadZone(JsonElement value, string path, IdentityRegistry ids)
-    {
-        var r = new ObjectReader(value, path, RequireObject); var id = r.Guid("id"); ids.Add(id, "map zone", path);
-        return new DistributedMapZone(id, r.String("inGameId"), r.NullableString("friendlyName"), r.NullableNumber("mapUnitMinX"), r.NullableNumber("mapUnitMinY"), r.NullableNumber("mapUnitMaxX"), r.NullableNumber("mapUnitMaxY"), r.Array("scenes").Select((x,i) => ReadScene(x, $"{path}.scenes[{i}]", ids)).ToArray());
-    }
-    private static DistributedMapScene ReadScene(JsonElement value, string path, IdentityRegistry ids)
-    {
-        var r = new ObjectReader(value, path, RequireObject); var id = r.Guid("id"); ids.Add(id, "map scene", path);
-        return new DistributedMapScene(id, r.String("inGameId"), r.NullableString("friendlyName"), r.NullableString("roomReferenceText"), r.Array("chunks").Select((x,i) => ReadChunk(x, $"{path}.chunks[{i}]", ids)).ToArray());
-    }
-    private static DistributedMapChunk ReadChunk(JsonElement value, string path, IdentityRegistry ids)
-    {
-        var r = new ObjectReader(value, path, RequireObject); var id = r.Guid("id"); ids.Add(id, "map chunk", path);
-        return new DistributedMapChunk(id, r.Int("cacheIndex"), r.NullableString("initialState"), r.NullableNumber("mapUnitMinX"), r.NullableNumber("mapUnitMinY"), r.NullableNumber("mapUnitMaxX"), r.NullableNumber("mapUnitMaxY"), r.NullableNumber("mapUnitZ"));
-    }
     private static DistributedRoomGroupingSnapshot ReadGroups(JsonElement value, string path, IdentityRegistry ids, int version)
     {
         var r = new ObjectReader(value, path, RequireObject);
@@ -238,7 +180,18 @@ public sealed class DistributedImportPackageParser
 
     private static void RejectDuplicateProperties(JsonElement value, string path, HashSet<string> names)
     {
-        if (value.ValueKind == JsonValueKind.Object) { names.Clear(); foreach (var p in value.EnumerateObject()) { if (!names.Add(p.Name)) throw new PackageFormatException($"{path} has duplicate property '{p.Name}'."); RejectDuplicateProperties(p.Value, $"{path}.{p.Name}", new HashSet<string>(StringComparer.Ordinal)); } }
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            names.Clear();
+            foreach (var p in value.EnumerateObject())
+            {
+                // A legacy top-level map is semantically absent, including its
+                // former structure, duplicate members and identity reservations.
+                if (path == "$" && p.NameEquals("areaMap")) continue;
+                if (!names.Add(p.Name)) throw new PackageFormatException($"{path} has duplicate property '{p.Name}'.");
+                RejectDuplicateProperties(p.Value, $"{path}.{p.Name}", new HashSet<string>(StringComparer.Ordinal));
+            }
+        }
         else if (value.ValueKind == JsonValueKind.Array) foreach (var (item, index) in value.EnumerateArray().Select((x,i)=>(x,i))) RejectDuplicateProperties(item, $"{path}[{index}]", new HashSet<string>(StringComparer.Ordinal));
     }
     private static void RequireObject(JsonElement e, string path) { if (e.ValueKind != JsonValueKind.Object) throw new PackageFormatException($"{path} must be an object."); }

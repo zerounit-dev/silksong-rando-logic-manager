@@ -85,24 +85,31 @@ internal sealed class LogicCacheTransfer(IDbContextFactory<LogicDbContext> conte
                     await target.OpenAsync(token);
                     token.ThrowIfCancellationRequested();
                     source.BackupDatabase(target);
-                    // Validate the copied schema, not a later live read. Reject any
-                    // unexpected table rather than sending a guessed/private store.
-                    await using var snapshot = target.BeginTransaction(deferred: true);
-                    var schema = await LogicCacheSql.ReadSchemaAsync(target, snapshot, token);
-                    var domain = LogicCacheSql.DomainTables.Select(LogicCacheSql.Name).ToHashSet(StringComparer.Ordinal);
-                    // EF's SQLite migration lock is infrastructure too. It can
-                    // remain in the file after normal MigrateAsync; it is never a
-                    // domain patch table or private account/session state.
-                    if (!domain.IsSubsetOf(schema.Tables.Select(x => x.Name))
-                        || !schema.Tables.Any(x => x.Name == "__EFMigrationsHistory")
-                        || schema.Tables.Any(x => !domain.Contains(x.Name)
-                            && x.Name is not ("__EFMigrationsHistory" or "__EFMigrationsLock"))
-                        || LogicCacheSql.Fingerprint(schema) != publication.Cache.Checkpoint.Schema)
-                        throw new InvalidOperationException("The prepared logic database schema does not match the initialized cache run.");
                 }
                 checkpoint = publication.Cache.Checkpoint;
             }
-            // Admission is released BEFORE opening/streaming the immutable transfer.
+
+            // Backup and checkpoint were captured together. Scrub and validate
+            // only that copy, outside publication admission, before offering it.
+            await MapCutoverSnapshotScrub.ScrubAsync(temporary, token);
+            await using (var copy = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = temporary, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString()))
+            {
+                await copy.OpenAsync(token);
+                await using var snapshot = copy.BeginTransaction(deferred: true);
+                var schema = await LogicCacheSql.ReadSchemaAsync(copy, snapshot, token);
+                var domain = LogicCacheSql.DomainTables.Select(LogicCacheSql.Name).ToHashSet(StringComparer.Ordinal);
+                // EF's SQLite migration lock is infrastructure too. It can
+                // remain in the file after normal MigrateAsync; it is never a
+                // domain patch table or private account/session state.
+                if (!domain.IsSubsetOf(schema.Tables.Select(x => x.Name))
+                    || !schema.Tables.Any(x => x.Name == "__EFMigrationsHistory")
+                    || schema.Tables.Any(x => !domain.Contains(x.Name)
+                        && x.Name is not ("__EFMigrationsHistory" or "__EFMigrationsLock"))
+                    || LogicCacheSql.Fingerprint(schema) != checkpoint.Schema)
+                    throw new InvalidOperationException("The prepared logic database schema does not match the initialized cache run.");
+            }
+            token.ThrowIfCancellationRequested();
             // DeleteOnClose also handles client disconnects and response-write errors.
             var content = new FileStream(temporary, FileMode.Open, FileAccess.Read, FileShare.Read,
                 65536, FileOptions.Asynchronous | FileOptions.SequentialScan | FileOptions.DeleteOnClose);

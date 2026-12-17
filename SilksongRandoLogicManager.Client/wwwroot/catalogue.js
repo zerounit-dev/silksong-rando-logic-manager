@@ -129,7 +129,7 @@ export function showError(dialog) {
 }
 export async function copyDiagnosticDetails(text) {
     try {
-        if (typeof text !== 'string' || text.length > 8192 || !navigator.clipboard?.writeText) return false;
+        if (typeof text !== 'string' || !navigator.clipboard?.writeText) return false;
         await navigator.clipboard.writeText(text);
         return true;
     } catch { return false; }

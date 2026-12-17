@@ -16,11 +16,10 @@ internal sealed partial class RecordHistoryStore
         ["RoomTransitions"] = new("Id RoomId Alias FriendlyName InGameId IsUnsafeArrival InGamePositionX InGamePositionY InGamePositionZ AnnotationSceneUnitX AnnotationSceneUnitY EnableAnnotation LocalPositionX LocalPositionY LocalPositionZ SourceSubroomReferenceText DestinationRoomReferenceText DestinationTransitionAliasText Requirements Notes SortOrder IsTodo IsVerified IsArchived", "CreatedUtc UpdatedUtc ArchivedUtc RequirementsParseSucceeded ResolvedSourceSubroomId ResolvedDestinationRoomId ResolvedDestinationTransitionId"),
         ["SubroomConnections"] = new("Id RoomId Alias FriendlyName SourceSubroomReferenceText DestinationSubroomReferenceText Requirements Notes EnableAnnotation SceneUnitX SceneUnitY SortOrder IsTodo IsVerified IsArchived", "CreatedUtc UpdatedUtc ArchivedUtc RequirementsParseSucceeded ResolvedSourceSubroomId ResolvedDestinationSubroomId"),
         ["CheckLocations"] = new("Id RoomId FriendlyName InGameId InGamePositionX InGamePositionY InGamePositionZ AnnotationSceneUnitX AnnotationSceneUnitY LocalPositionX LocalPositionY LocalPositionZ SubroomReferenceText Requirements Notes LocationType EnableAnnotation SortOrder IsTodo IsVerified IsArchived", "CreatedUtc UpdatedUtc ArchivedUtc RequirementsParseSucceeded ResolvedSubroomId"),
-        ["Maps"] = new("Id InGameId FriendlyName SortOrder MapUnitMinX MapUnitMinY MapUnitMaxX MapUnitMaxY"),
-        ["MapZones"] = new("Id MapId InGameId FriendlyName MapUnitMinX MapUnitMinY MapUnitMaxX MapUnitMaxY"),
-        ["MapScenes"] = new("Id MapZoneId InGameId FriendlyName RoomReferenceText", "ResolvedRoomId"),
-        ["MapChunks"] = new("Id MapSceneId CacheIndex InitialState MapUnitMinX MapUnitMinY MapUnitMaxX MapUnitMaxY MapUnitZ"),
-        ["MapOverlays"] = new("Id MapId FriendlyName ImageAssetKey ScaleXPercent ScaleYPercent LeftOffsetPercent BottomOffsetPercent SortOrder"),
+        ["Maps"] = new("", "Id MapWidth MapHeight PixelsPerUnit"),
+        ["MapZones"] = new("", "Id MapId InGameId NativeMinX NativeMinY NativeMaxX NativeMaxY DisplayMinX DisplayMinY DisplayMaxX DisplayMaxY"),
+        ["MapPieces"] = new("Id RoomReferenceText", "MapZoneId InGameId PieceName ResolvedRoomId NativeMinX NativeMinY NativeMaxX NativeMaxY DisplayMinX DisplayMinY DisplayMaxX DisplayMaxY IsDisplayed DisplayZ DisplayOutline"),
+        ["MapArtwork"] = new("", "Id ImageSha256"),
         ["RequirementPredicates"] = new("Id Name Category InputSyntax OutputSyntax Aliases Notes SortOrder"),
         ["RequirementItems"] = new("Id Name Category OutputValue Aliases Notes SortOrder"),
         ["RequirementCrests"] = new("Id Name Category OutputValue Aliases Notes SortOrder"),
@@ -58,7 +57,7 @@ internal sealed partial class RecordHistoryStore
             mapped.Add(name, new(source, new(name, Array.AsReadOnly(columns), Array.Empty<LogicCacheSql.ForeignKey>()), Array.AsReadOnly(indexes)));
         }
         projections = mapped;
-        schema = Array.AsReadOnly(names.Select(name => mapped[name].Retained).ToArray());
+        schema = Array.AsReadOnly(names.Select(name => mapped[name].Retained).Where(x => x.Columns.Count != 0).ToArray());
     }
 
     private sealed record RetainedChange(LogicCacheSql.TableSchema Table, LogicCacheRow Row, bool IsDeleted);
@@ -72,6 +71,7 @@ internal sealed partial class RecordHistoryStore
                 ?? throw new InvalidDataException("Missing history column classification.");
             if (!change.Columns.SequenceEqual(map.Source.Columns.Select(c => c.Name), StringComparer.Ordinal))
                 throw new InvalidDataException("History capture column inventory changed.");
+            if (map.SourceIndexes.Count == 0) continue;
             LogicCacheRow? Project(LogicCacheRow? row)
             {
                 if (row is null) return null;
@@ -87,6 +87,9 @@ internal sealed partial class RecordHistoryStore
             var after = Project(change.After);
             if (before is null && after is null) throw new InvalidDataException("Missing final history values.");
             if (before is not null && after is not null && before.Values.SequenceEqual(after.Values)) continue;
+            if (change.Table == LogicCacheTable.MapPieces && (before is null || after is null)
+                && string.IsNullOrWhiteSpace((after ?? before!).Values[map.Retained.Columns.Single(c => c.Name == "RoomReferenceText").Ordinal].Value))
+                continue;
             qualified.Add(new(map.Retained, after ?? before!, after is null));
         }
         return qualified.AsReadOnly();

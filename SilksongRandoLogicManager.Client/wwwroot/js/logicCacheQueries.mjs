@@ -157,20 +157,18 @@ export function extractNamedQuery(db, sqlite, request, current, observation = nu
             return result;
         }
         case 'maps': {
-            const boundsNames = ['MapUnitMinX','MapUnitMinY','MapUnitMaxX','MapUnitMaxY'];
-            const bounds = r => ({ minX: r.real('MapUnitMinX', true), minY: r.real('MapUnitMinY', true),
-                maxX: r.real('MapUnitMaxX', true), maxY: r.real('MapUnitMaxY', true) });
+            const boundsNames = ['DisplayMinX','DisplayMinY','DisplayMaxX','DisplayMaxY'];
+            const bounds = r => ({ minX: r.real('DisplayMinX', true), minY: r.real('DisplayMinY', true),
+                maxX: r.real('DisplayMaxX', true), maxY: r.real('DisplayMaxY', true) });
             return { state: current,
-                maps: select('Maps', ['Id','SortOrder',...boundsNames], r => ({ id: r.text('Id'), sortOrder: r.int('SortOrder'), ...bounds(r) })),
+                maps: select('Maps', ['Id','MapWidth','MapHeight','PixelsPerUnit'], r => ({ id: r.text('Id'),
+                    width: r.real('MapWidth'), height: r.real('MapHeight'), pixelsPerUnit: r.real('PixelsPerUnit') })),
                 zones: select('MapZones', ['Id','MapId','InGameId',...boundsNames], r => ({ id: r.text('Id'), mapId: r.text('MapId'), inGameId: r.text('InGameId'), ...bounds(r) })),
-                scenes: select('MapScenes', ['Id','MapZoneId','InGameId','RoomReferenceText','ResolvedRoomId'], r => ({ id: r.text('Id'), mapZoneId: r.text('MapZoneId'),
-                    inGameId: r.text('InGameId'), roomReferenceText: r.text('RoomReferenceText', true), resolvedRoomId: r.text('ResolvedRoomId', true) })),
-                chunks: select('MapChunks', ['Id','MapSceneId','CacheIndex',...boundsNames,'MapUnitZ'], r => ({ id: r.text('Id'), mapSceneId: r.text('MapSceneId'),
-                    cacheIndex: r.int('CacheIndex'), ...bounds(r), z: r.real('MapUnitZ', true) })),
-                overlays: select('MapOverlays', ['Id','MapId','ImageAssetKey','SortOrder','ScaleXPercent','ScaleYPercent','LeftOffsetPercent','BottomOffsetPercent'],
-                    r => ({ id: r.text('Id'), mapId: r.text('MapId'), imageAssetKey: r.text('ImageAssetKey'), sortOrder: r.int('SortOrder'),
-                        scaleXPercent: r.real('ScaleXPercent'), scaleYPercent: r.real('ScaleYPercent'),
-                        leftOffsetPercent: r.real('LeftOffsetPercent'), bottomOffsetPercent: r.real('BottomOffsetPercent') })) };
+                pieces: select('MapPieces', ['Id','MapZoneId','InGameId','PieceName','RoomReferenceText','ResolvedRoomId',...boundsNames,'DisplayZ','IsDisplayed','DisplayOutline'],
+                    r => ({ id: r.text('Id'), mapZoneId: r.text('MapZoneId'), objectId: r.text('InGameId'), pieceName: r.text('PieceName'),
+                        roomReferenceText: r.text('RoomReferenceText', true), resolvedRoomId: r.text('ResolvedRoomId', true),
+                        ...bounds(r), z: r.real('DisplayZ', true), isDisplayed: r.bool('IsDisplayed'), outline: r.text('DisplayOutline', true) })),
+                artwork: select('MapArtwork', ['Id','ImageSha256'], r => ({ id: r.text('Id'), imageSha256: r.text('ImageSha256') })) };
         }
         case 'room': {
             if (!uuid(request.roomId)) throw new Error('Invalid local Room identity.');
