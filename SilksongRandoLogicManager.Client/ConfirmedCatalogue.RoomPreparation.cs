@@ -2,14 +2,15 @@ namespace SilksongRandoLogicManager.Client;
 
 // Only a proved checkpoint mismatch or admitted producer invalidation authorizes
 // preparation again. I/O, malformed payloads and invariant failures are not retries.
-internal sealed class LocalReadInvalidatedException() : InvalidOperationException("Local Room preparation was invalidated by a confirmed-state change.");
+internal sealed class LocalReadInvalidatedException() : InvalidOperationException("Local read preparation was invalidated by a confirmed-state change.");
 
 public sealed partial class ConfirmedCatalogue
 {
     private TaskCompletionSource? mutationSettlement;
 
     private async Task<T?> PrepareRoomReadAsync<T>(Func<CancellationToken, Task<T?>> read,
-        Func<bool> owns, CancellationToken token, PreparationContext context, bool refreshCommon = true) where T : class
+        Func<bool> owns, CancellationToken token, PreparationContext context, bool refreshCommon = true,
+        RequiredMapRead? requiredVisit = null) where T : class
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
         void RuntimeChanged() { if (runtime.Retired) linked.Cancel(); }
@@ -26,7 +27,7 @@ public sealed partial class ConfirmedCatalogue
                 if (mutationSettlement is { } changing) await changing.Task.WaitAsync(linked.Token);
                 if (!Current()) return null;
                 if (refreshCommon || browser.Current?.StateId != appliedLocalStateId)
-                    await RefreshAsync(context).WaitAsync(linked.Token);
+                    await RefreshAsync(context, requiredVisit: requiredVisit).WaitAsync(linked.Token);
                 if (!Current()) return null;
                 if (mutation || !browser.CanAdoptLocal) continue;
                 // A joined/deferred flight is not an adoption witness. A moved

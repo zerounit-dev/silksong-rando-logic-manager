@@ -30,7 +30,7 @@ public sealed class SessionAccess
     }
 }
 
-public sealed class SessionAccessException(AccessDenial denial, HttpStatusCode status) : HttpRequestException(denial.Message, null, status)
+public sealed class SessionAccessException(AccessDenial denial, HttpStatusCode status) : HttpRequestException(denial.Message, null, status), IResponseDiagnosticOnly
 {
     public AccessDenial Denial { get; } = denial;
 }

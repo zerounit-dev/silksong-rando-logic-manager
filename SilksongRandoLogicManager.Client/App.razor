@@ -68,14 +68,20 @@ else if (Runtime.Retired)
 else
 {
 <dialog @ref="errorDialog" open="@(errorOpen && (module is null || errorNativeUnavailable))" class="confirmation-modal v3-dialog v3-error" aria-labelledby="v3-error-title" @oncancel="CloseError" @oncancel:preventDefault>
-    <h2 id="v3-error-title">An unexpected error occurred</h2>
-    <p>@errorMessage</p>
-    @if (errorTrace is not null) { <p>Log reference: @errorTrace</p> }
-    <div id="v3-diagnostic-label">Diagnostic details</div>
-    <pre class="v3-diagnostic-details" tabindex="0" role="textbox" aria-readonly="true" aria-labelledby="v3-diagnostic-label">@errorDetails</pre>
-    <div class="v3-diagnostic-feedback">
-        <p class="v3-diagnostic-feedback-size" aria-hidden="true">Copy unavailable; select the details to copy.</p>
-        <p role="status">@errorCopyFeedback</p>
+    <div class="v3-diagnostic-report">
+        <div class="v3-diagnostic-content">
+            <div class="v3-diagnostic-intro">
+                <h2 id="v3-error-title">An unexpected error occurred</h2>
+                <p>@errorMessage</p>
+                @if (errorTrace is not null) { <p>Log reference: @errorTrace</p> }
+                <div id="v3-diagnostic-label">Diagnostic details</div>
+            </div>
+            <pre class="v3-diagnostic-details" tabindex="0" role="textbox" aria-readonly="true" aria-labelledby="v3-diagnostic-label">@errorDetails</pre>
+        </div>
+        <div class="v3-diagnostic-feedback">
+            <p class="v3-diagnostic-feedback-size" aria-hidden="true">Copy unavailable; select the details to copy.</p>
+            <p role="status">@errorCopyFeedback</p>
+        </div>
     </div>
     <div class="confirmation-actions">
         <button type="button" disabled="@errorCopyPending" @onclick="CopyErrorDetailsAsync">Copy diagnostic details</button>

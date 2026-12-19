@@ -6,13 +6,13 @@ using NetTopologySuite.Operation.Overlay;
 using NetTopologySuite.Operation.OverlayNG;
 using NetTopologySuite.Operation.Polygonize;
 
-namespace SilksongRandoLogicManager.Contracts;
+namespace Silksong_Rando_Logic_Manager.Services;
 
-public readonly record struct MapOutlinePoint(double X, double Y);
+internal readonly record struct MapOutlinePoint(double X, double Y);
 
 /// <summary>Shared polygon operations in original image-relative map units.
 /// No grid conversion or coordinate rounding during import or serialization.</summary>
-public static class MapPolygonKernel
+internal static class MapPolygonKernel
 {
     private static readonly GeometryFactory Factory = new();
 

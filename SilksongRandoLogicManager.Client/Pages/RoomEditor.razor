@@ -48,6 +48,7 @@ else
         var room = Id; var read = ++generation;
         App.RoomSwitch? ownedSwitch = null;
         bool Owns() => !disposed && read == generation && Id == room && App.RoomRoute(Navigation.ToBaseRelativePath(Navigation.Uri)) == room;
+        using var requiredMap = new RequiredMapRead(() => Owns() && Shell.CanInteract);
         failed = false;
         try
         {
@@ -58,7 +59,7 @@ else
                 if (!Owns()) return;
             }
             else visit = null;
-            var value = await Shell.LoadRoomVisitAsync(this, room, Owns, lifetime.Token);
+            var value = await Shell.LoadRoomVisitAsync(this, room, Owns, lifetime.Token, requiredMap);
             if (Owns())
             {
                 if (value?.Entry is { } target && ownedSwitch is not null) Shell.BindRoomSwitch(ownedSwitch, target);
@@ -69,7 +70,7 @@ else
         catch (OperationCanceledException) when (!Owns()) { }
         catch (Exception exception)
         {
-            if (Owns()) { visit = null; failed = true; Shell.EndRoomSwitch(ownedSwitch); await Shell.ReportRoomErrorAsync(exception, "The room and its context could not be loaded. No editing workspace has been opened."); }
+            if (Owns()) { visit = null; failed = true; Shell.EndRoomSwitch(ownedSwitch); await Shell.ReportRoomErrorAsync(exception, "The room and its context could not be loaded. No editing workspace has been opened.", requiredMap); }
         }
         finally { if (!Owns()) Shell.EndRoomSwitch(ownedSwitch); }
     }

@@ -12,6 +12,7 @@ Archive SHA-256:
 | --- | ---: | --- |
 | sqlite3.mjs | 438757 | 7f66120f5bb79d0646af88f5c27510ed26d731e801d96e4024d24878dec5a86a |
 | sqlite3.wasm | 879430 | 10fd727b37924755edc12c2f3ead0d54155d8f2d9f2abf6a1ef9b2b2597e0a51 |
+| sqlite3-opfs-async-proxy.js | 24528 | da5a37526ffba2401cc9a7f24ccc4bffc405825c6f36d8c7c226d010197ecac3 |
 | README.upstream.txt (archive README.txt) | 1890 | c2e654b60b753dcbbf4d52f30138afd8b5eef42aef42bccdd32fc94a1776674b |
 
 SQLite source ID:
@@ -33,8 +34,8 @@ SQLite's blessing, retained in the unmodified module:
 > May you find forgiveness for yourself and forgive others.
 > May you share freely, never taking more than you give.
 
-The application uses the official **opfs-sahpool** VFS in a dedicated worker.
-The generic OPFS/SAB header instructions in the unmodified upstream README do not
-impose COOP/COEP on this selected SAH-pool VFS. No demos, tests, Worker1 wrapper,
-async OPFS proxy or third-party coordination helper are vendored. Application
-coordination is independently implemented, not part of this vendor bundle.
+The async OPFS helper is from `jswasm/sqlite3-opfs-async-proxy.js` in the same
+archive. Its original public-domain notice is retained. The build asset linker
+binds the module's helper URL to the native fingerprinted asset without editing
+these upstream source files or changing driver logic. No demos, tests, Worker1
+wrapper or third-party coordination helper are vendored.

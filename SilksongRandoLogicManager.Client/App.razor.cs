@@ -70,7 +70,7 @@ public partial class App
     public async Task ReportRequirementsErrorAsync(Exception exception, string message)
     {
         Console.Error.WriteLine(exception);
-        await FailAsync(new ReadFailure(message, null, exception), false);
+        await FailReadAsync(exception, message);
         if (!disposed) StateHasChanged();
     }
     public Task RunCatalogueMutationAsync(Func<ConfirmedCatalogue.MutationAdmission, Task> operation, CancellationToken token) => Catalogue.MutateAsync(operation, token);
@@ -168,6 +168,8 @@ public partial class App
             bool TimingOwns() => !disposed && !initialLoadTimingRetired && Navigation.Uri == initialUri;
             using var initialTiming = new InitialLoadTiming("managed pre-ready total (nested stages; inclusive progress/render waits)", owns: TimingOwns);
             using var phaseTiming = new InitialLoadTiming("browser module import", owns: TimingOwns);
+            string? startupRoute = null;
+            using var requiredMap = new RequiredMapRead(() => !disposed && !Runtime.Retired && Navigation.Uri == startupRoute);
             try
             {
                 callback = DotNetObjectReference.Create(this);
@@ -201,10 +203,12 @@ public partial class App
                     initialRequirements = Catalogue.Manager ?? throw new JsonException("Missing initialized requirement definitions.");
                 }
                 phaseTiming.Next("route map applicability/preparation check (inclusive progress/render waits)");
-                await LoadInitialLandingAsync();
+                startupRoute = Navigation.Uri;
+                await LoadInitialLandingAsync(requiredMap);
                 if (disposed || initialFailed || Runtime.Retired) return;
                 phaseTiming.Next("route room applicability/preparation check (inclusive progress/render waits; not native readiness)");
-                await LoadInitialRoomAsync();
+                startupRoute = Navigation.Uri;
+                await LoadInitialRoomAsync(requiredMap);
                 if (disposed || initialFailed || Runtime.Retired) return;
                 phaseTiming.Next("sidebar and preferences preparation");
                 initialProgress = new(InitialLoadingPhase.FinalPreparation);
@@ -224,7 +228,7 @@ public partial class App
             {
                 phaseTiming.Dispose();
                 initialTiming.Dispose();
-                await FailInitialLoadingAsync(exception);
+                await FailInitialLoadingAsync(exception, requiredMap: requiredMap);
             }
             finally { initialLoadTimingActive = false; }
             if (!disposed) StateHasChanged();
@@ -345,8 +349,11 @@ public partial class App
         _ = InvokeAsync(async () =>
         {
             if (disposed || Runtime.Retired) return;
-            if (!ready) await FailInitialLoadingAsync(error, requiredStartupWork: false);
-            else await FailAsync(error, false);
+            var shared = error is RetainedMapFailure retained ? retained.Fault : error;
+            if (shared is ReadAttemptFault fault && fault.DeferBackground(() => BackgroundCacheFailed(error))) return;
+            if (!ready) await FailInitialLoadingAsync(shared, requiredStartupWork: false);
+            else if (error is RetainedMapFailure map) await FailReadAsync(map.Fault, map.Message);
+            else await FailReadAsync(error);
             if (!disposed) StateHasChanged();
         });
     }
@@ -387,7 +394,7 @@ public partial class App
             await Catalogue.RefreshAsync(force);
             timing.End(disposed ? TimingOutcome.Retired : TimingOutcome.Returned);
         }
-        catch (Exception exception) { if (!disposed) await FailAsync(exception, false); }
+        catch (Exception exception) { if (!disposed) await FailReadAsync(exception); }
         finally
         {
             refreshing = false;
@@ -613,7 +620,26 @@ public partial class App
             new MoveRoom(intent.GroupId, intent.Index, room.GroupId, ActiveIds(room.GroupId), ActiveIds(intent.GroupId)), _ => Task.CompletedTask);
     }
 
-    private async Task FailAsync(Exception exception, bool mutation, bool initialLoading = false)
+    private Task FailReadAsync(Exception error, string? message = null, RequiredMapRead? requiredMap = null)
+    {
+        if (error is LocalPublicationReadinessFailure)
+        {
+            // The browser cache has already delivered this failure through its
+            // publication host. The required read still settles as failed.
+            Console.Error.WriteLine(error);
+            return Task.CompletedTask;
+        }
+        var receipt = error as ReadAttemptFault;
+        var cause = receipt?.Cause ?? error;
+        if (receipt is not null && !receipt.MayHandle(requiredMap))
+        {
+            Console.Error.WriteLine(cause);
+            return Task.CompletedTask;
+        }
+        return FailAsync(message is null ? cause : new ReadFailure(message, null, cause), false, receipt: receipt);
+    }
+
+    private async Task FailAsync(Exception exception, bool mutation, bool initialLoading = false, ReadAttemptFault? receipt = null)
     {
         Console.Error.WriteLine(exception);
         if (errorOpen || disposed || Runtime.Retired) return;
@@ -625,15 +651,26 @@ public partial class App
             Console.Error.WriteLine(ErrorDiagnostics.Render(diagnostic));
             if (diagnostic.OriginalJavaScript is null) return;
         }
+        if (receipt is not null && !receipt.TryPresent()) return;
         errorMessage = mutation ? "The mutation outcome could not be confirmed. Review current data before taking another action."
             : exception is SessionAccessException denied ? denied.Denial.Message : exception is ReadFailure failure ? failure.Message : "An unexpected error occurred. Consult the logs when contacting the developer.";
         errorTrace = ErrorDiagnostics.Trace((exception as ReadFailure)?.Trace);
-        errorDetails = diagnostic.OriginalJavaScript ?? ErrorDiagnostics.Render(diagnostic);
+        errorDetails = diagnostic.OriginalJavaScript
+            ?? OriginalClientException(exception)?.ToString()
+            ?? ErrorDiagnostics.Render(diagnostic);
         errorInstance = new object();
         errorCopyPending = false; errorCopyFeedback = null;
         errorFallbackFocusPending = module is null || errorNativeUnavailable;
         errorOpen = true;
         await ShowErrorAsync();
+    }
+    private static Exception? OriginalClientException(Exception? exception)
+    {
+        // These wrappers carry a report message, cache outcome or metadata; they
+        // are not the originating exception. Leave the actual CLR cause chain intact.
+        while (exception is ReadFailure or LocalCacheFailure or CacheReplacementFailure or LocalPublicationReadinessFailure)
+            exception = exception is LocalCacheFailure cache ? cache.OriginalException : exception.InnerException;
+        return exception is IResponseDiagnosticOnly ? null : exception;
     }
     private async Task ShowErrorAsync()
     {
@@ -838,7 +875,7 @@ public partial class App
         navigationAdmission?.Dispose();
         RetireRoomEntryNavigation();
         CancelRoomDeparture();
-        disposed = true; refreshQueued = refreshForceQueued = false; editorSequence++;
+        disposed = true; editorSequence++;
         ReleaseBootstrapLoading();
         RetireCacheManagement();
         PublishRoomWarning();

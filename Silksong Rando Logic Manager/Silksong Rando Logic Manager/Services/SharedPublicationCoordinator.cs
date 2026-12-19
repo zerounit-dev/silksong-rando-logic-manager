@@ -56,10 +56,11 @@ public sealed class SharedPublicationCoordinator
 
         // Normal startup only, after migrations and before serving. The caller owns
         // the initialization transaction; publish no history until its backfill commits.
-        internal void InitializeCache(LogicCacheSql.SchemaManifest schema, AppliedCompletionIndex completion)
+        internal void InitializeCache(LogicCacheSql.SchemaManifest schema, AppliedCompletionIndex completion,
+            MapGeometryPreparation? geometry = null)
         {
             if (Owner.cache is not null) throw new InvalidOperationException("Logic cache history already initialized.");
-            Owner.cache = new(schema, completion);
+            Owner.cache = new(schema, completion, geometry);
         }
         private SharedPublicationCoordinator Owner => owner ?? throw new ObjectDisposedException(nameof(Admission));
 

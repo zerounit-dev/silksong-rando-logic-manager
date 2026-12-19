@@ -5,12 +5,14 @@ namespace SilksongRandoLogicManager.Client;
 public partial class App
 {
     private InitialCatalogueProgress initialProgress = new(InitialLoadingPhase.Neutral);
-    private enum StartupFailure { Script, CacheDeadline, CacheRead, Unavailable, ServerError, Unknown }
+    private enum StartupFailure { Script, CacheDeadline, CacheRead, CacheUnsupported, CacheBusy, Unavailable, ServerError, Unknown }
     private StartupFailure? startupFailure;
     private string StartupFailureCopy => startupFailure switch
     {
         StartupFailure.Script => "Startup script unavailable. Try refreshing.",
-        StartupFailure.CacheDeadline => "Cache worker unresponsive. Close all logic manager tabs and try again.",
+        StartupFailure.CacheDeadline => "The cache worker did not respond. Try refreshing.",
+        StartupFailure.CacheUnsupported => "This browser or hosting context does not provide the secure storage features the local cache requires.",
+        StartupFailure.CacheBusy => "The local cache is busy. Try refreshing.",
         StartupFailure.CacheRead => "Couldn’t read the cache. Try refreshing.",
         StartupFailure.Unavailable => "Server unavailable. Try again shortly.",
         StartupFailure.ServerError => "Server error. Try again shortly.",
@@ -46,10 +48,13 @@ public partial class App
         initialFailed = true;
     }
 
-    private async Task FailInitialLoadingAsync(Exception exception, bool requiredStartupWork = true)
+    private async Task FailInitialLoadingAsync(Exception exception, bool requiredStartupWork = true, RequiredMapRead? requiredMap = null)
     {
         if (disposed || Runtime.Retired) { Console.Error.WriteLine(exception); return; }
-        if (ready) { await FailAsync(exception, false); return; }
+        if (ready) { await FailReadAsync(exception, requiredMap: requiredMap); return; }
+        var receipt = exception as ReadAttemptFault;
+        if (receipt is not null && !receipt.MayHandle(requiredMap)) { Console.Error.WriteLine(receipt.Cause); return; }
+        exception = receipt?.Cause ?? exception;
         var accessDenied = exception is SessionAccessException;
         if (Runtime.RetryRequired && !accessDenied) Runtime.InstallationFailed();
         var bootstrap = ReleaseBootstrapLoading();
@@ -63,7 +68,7 @@ public partial class App
             if (bootstrap is not null) initialLoadTimingRetired = true;
             LatchStartupFailure(bootstrap is not null ? BootstrapCategory(bootstrap) : ClassifyStartupFailure(exception, requiredStartupWork));
         }
-        await FailAsync(exception, false, initialLoading: !accessDenied);
+        await FailAsync(exception, false, initialLoading: !accessDenied, receipt: receipt);
     }
 
     private static StartupFailure ClassifyStartupFailure(Exception exception, bool requiredStartupWork)
@@ -81,7 +86,10 @@ public partial class App
             return local.Diagnostic switch
             {
                 { Origin: "Tab", Stage: "timeout" } when requiredStartupWork => StartupFailure.CacheDeadline,
-                { Origin: "Owner", Stage: "request", Operation: "state" or "query" } => StartupFailure.CacheRead,
+                { Origin: "Worker", Stage: "unsupported" } => StartupFailure.CacheUnsupported,
+                { Origin: "Worker", Stage: "busy" } => StartupFailure.CacheBusy,
+                { Origin: "Worker", Stage: "initialize" or "release" } => StartupFailure.CacheRead,
+                { Origin: "Worker", Stage: "request", Operation: "state" or "query" } => StartupFailure.CacheRead,
                 _ => StartupFailure.Unknown
             };
         }

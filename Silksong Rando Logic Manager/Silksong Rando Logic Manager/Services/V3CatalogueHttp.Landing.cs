@@ -7,6 +7,8 @@ public static partial class V3CatalogueHttp
 {
     private static void MapLanding(RouteGroupBuilder api)
     {
+        api.MapGet("/map-geometry", GetMapGeometryAsync)
+            .WithMetadata(new MapGeometryResponse()).RequireAuthorization(AccessPolicies.Normal);
         api.MapPost("/map-links/merge", async (HttpContext context, MapLinkService links) =>
         {
             var result = await links.MergeBlankMapPiecesIntoRoomsAsync(CancellationToken.None);

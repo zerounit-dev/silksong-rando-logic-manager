@@ -1,212 +1,102 @@
-using System.Globalization;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using SilksongRandoLogicManager.Contracts;
 
 namespace SilksongRandoLogicManager.Client;
 
-// Invocation-private interop inputs. Only Freeze methods construct durable immutable
-// leaves; no receiving object is retained by a candidate, native owner or pinned view.
-internal sealed class LocalCatalogueReply
-{
-    public required LocalCatalogueState? State { get; set; }
-    public bool Conflict { get; set; }
-    public LocalCatalogueInventory[]? Inventory { get; set; }
-    public LocalCatalogueRoom[]? Rooms { get; set; }
-    public LocalCatalogueGroup[]? Groups { get; set; }
-    public LocalVocabularySource<LocalCatalogueDefinition>? Vocabulary { get; set; }
-}
+// Invocation-private decoded inputs. Freeze methods alone publish durable leaves.
+internal sealed record LocalCatalogueReply(LocalCacheState State, LocalCatalogueInventory[] Inventory,
+    LocalCatalogueRoom[] Rooms, LocalCatalogueGroup[] Groups, LocalVocabularySource<LocalCatalogueDefinition> Vocabulary);
 
-internal sealed class LocalCatalogueState
+internal sealed record LocalCatalogueInventory(Guid Id, long CacheFlagTicks, int CompletionStatus);
+internal sealed record LocalCatalogueObservation(Guid RoomId, DateTime CacheFlagUtc)
 {
-    public required string StateId { get; set; }
-    public required LocalCatalogueCheckpoint Checkpoint { get; set; }
-    internal LocalCacheState Freeze()
-    {
-        LocalCatalogueValidation.Require(StateId is not null && Checkpoint is not null);
-        LocalCatalogueValidation.Require(Checkpoint.Schema is not null);
-        return new(StateId, new(Checkpoint.Format, Checkpoint.RunId, Checkpoint.StartedUtc, Checkpoint.ThroughUtc, Checkpoint.Schema));
-    }
-}
-internal sealed class LocalCatalogueCheckpoint
-{
-    public required int Format { get; set; }
-    public required Guid RunId { get; set; }
-    public required DateTime StartedUtc { get; set; }
-    public required DateTime ThroughUtc { get; set; }
-    public required string Schema { get; set; }
-}
-internal sealed class LocalCatalogueInventory
-{
-    public required Guid Id { get; set; } // Native JSON GUID grammar, not persisted Guid.Parse.
-    [JsonIgnore] public long CacheFlagTicks { get; private set; }
-    [JsonRequired, JsonPropertyName("cacheFlagUtc")]
-    public string CacheFlagText { get => CacheFlagTicks.ToString(CultureInfo.InvariantCulture); set => CacheFlagTicks = long.Parse(value, NumberStyles.None, CultureInfo.InvariantCulture); }
-    public required int CompletionStatus { get; set; }
-}
-internal sealed class LocalCatalogueObservation
-{
-    [JsonIgnore] public Guid RoomId { get; private set; }
-    [JsonRequired, JsonPropertyName("roomId")]
-    public string RoomIdText { get => RoomId.ToString(); set => RoomId = Guid.Parse(value); }
-    [JsonIgnore] public DateTime CacheFlagUtc { get; private set; }
-    [JsonRequired, JsonPropertyName("cacheFlagUtc")]
-    public string CacheFlagText { get => CacheFlagUtc.Ticks.ToString(CultureInfo.InvariantCulture); set => CacheFlagUtc = new(long.Parse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture), DateTimeKind.Utc); }
     internal RoomDocumentObservation Freeze() => new(RoomId, CacheFlagUtc);
 }
-internal class LocalCatalogueIdentity
+internal record LocalCatalogueIdentity(Guid EntityId, bool IsArchived)
 {
-    [JsonIgnore] public Guid EntityId { get; private set; }
-    [JsonRequired, JsonPropertyName("entityId")]
-    public string EntityIdText { get => EntityId.ToString(); set => EntityId = Guid.Parse(value); }
-    public required bool IsArchived { get; set; }
     internal RoomLookupIdentity Freeze() => new(EntityId, IsArchived);
 }
-internal sealed class LocalCatalogueRoomText
+internal sealed record LocalCatalogueRoomText(string FriendlyName, string ReferenceId, string? InGameId)
 {
-    public required string FriendlyName { get; set; }
-    public required string ReferenceId { get; set; }
-    public required string? InGameId { get; set; }
     internal RoomLookupText Freeze() => new(FriendlyName, ReferenceId, InGameId);
 }
-internal sealed class LocalCatalogueImage
+internal sealed record LocalCatalogueImage(bool UseSceneImage, bool UseUploadedSceneImage, bool Stale, double? PixelsPerUnitX, double? PixelsPerUnitY)
 {
-    public required bool UseSceneImage { get; set; }
-    public required bool UseUploadedSceneImage { get; set; }
-    public required bool Stale { get; set; }
-    [JsonIgnore] public double? PixelsPerUnitX { get; private set; }
-    [JsonIgnore] public double? PixelsPerUnitY { get; private set; }
-    [JsonRequired, JsonPropertyName("pixelsPerUnitX")]
-    public string? PixelsPerUnitXText { get => PixelsPerUnitX?.ToString(CultureInfo.InvariantCulture); set => PixelsPerUnitX = LocalCatalogueScalars.Number(value); }
-    [JsonRequired, JsonPropertyName("pixelsPerUnitY")]
-    public string? PixelsPerUnitYText { get => PixelsPerUnitY?.ToString(CultureInfo.InvariantCulture); set => PixelsPerUnitY = LocalCatalogueScalars.Number(value); }
     internal RoomImageIndicatorFacts Freeze() => new(UseSceneImage, UseUploadedSceneImage, Stale, PixelsPerUnitX, PixelsPerUnitY);
 }
-internal sealed class LocalCatalogueRoom
+internal sealed record LocalCatalogueRoom(LocalCatalogueObservation Observation, LocalCatalogueIdentity Identity,
+    LocalCatalogueRoomText Values, Guid? RoomGroupId, int SortOrder, int CompletionStatus, LocalCatalogueImage SceneImage)
 {
-    public required LocalCatalogueObservation Observation { get; set; }
-    public required LocalCatalogueIdentity Identity { get; set; }
-    public required LocalCatalogueRoomText Values { get; set; }
-    [JsonIgnore] public Guid? RoomGroupId { get; private set; }
-    [JsonRequired, JsonPropertyName("roomGroupId")]
-    public string? RoomGroupIdText { get => RoomGroupId?.ToString(); set => RoomGroupId = LocalCatalogueScalars.Id(value); }
-    public required int SortOrder { get; set; }
-    public required int CompletionStatus { get; set; }
-    public required LocalCatalogueImage SceneImage { get; set; }
-    public required LocalCatalogueTransition[] Transitions { get; set; }
-    public required LocalCatalogueConnection[] Connections { get; set; }
-    public required LocalCatalogueCheck[] Checks { get; set; }
+    internal List<LocalCatalogueTransition> Transitions { get; } = [];
+    internal List<LocalCatalogueConnection> Connections { get; } = [];
+    internal List<LocalCatalogueCheck> Checks { get; } = [];
 }
-internal abstract class LocalCatalogueChild : LocalCatalogueIdentity
+internal abstract record LocalCatalogueChild(Guid EntityId, bool IsArchived, string? Requirements) : LocalCatalogueIdentity(EntityId, IsArchived);
+internal sealed record LocalCatalogueTransition(Guid EntityId, bool IsArchived, string Alias, string? DestinationRoomReferenceText,
+    string? DestinationTransitionAliasText, Guid? ResolvedDestinationRoomId, Guid? ResolvedDestinationTransitionId,
+    string? Requirements) : LocalCatalogueChild(EntityId, IsArchived, Requirements)
 {
-    public required string? Requirements { get; set; }
-}
-internal sealed class LocalCatalogueTransition : LocalCatalogueChild
-{
-    public required string Alias { get; set; }
-    public required string? DestinationRoomReferenceText { get; set; }
-    public required string? DestinationTransitionAliasText { get; set; }
-    [JsonIgnore] public Guid? ResolvedDestinationRoomId { get; private set; }
-    [JsonRequired, JsonPropertyName("resolvedDestinationRoomId")]
-    public string? ResolvedDestinationRoomIdText { get => ResolvedDestinationRoomId?.ToString(); set => ResolvedDestinationRoomId = LocalCatalogueScalars.Id(value); }
-    [JsonIgnore] public Guid? ResolvedDestinationTransitionId { get; private set; }
-    [JsonRequired, JsonPropertyName("resolvedDestinationTransitionId")]
-    public string? ResolvedDestinationTransitionIdText { get => ResolvedDestinationTransitionId?.ToString(); set => ResolvedDestinationTransitionId = LocalCatalogueScalars.Id(value); }
     internal TransitionLookupFacts FreezeFacts() => new(Freeze(), new(Alias, DestinationRoomReferenceText, DestinationTransitionAliasText),
         ResolvedDestinationRoomId, ResolvedDestinationTransitionId);
 }
-internal sealed class LocalCatalogueConnection : LocalCatalogueChild;
-internal sealed class LocalCatalogueCheck : LocalCatalogueChild
+internal sealed record LocalCatalogueConnection(Guid EntityId, bool IsArchived, string? Requirements) : LocalCatalogueChild(EntityId, IsArchived, Requirements);
+internal sealed record LocalCatalogueCheck(Guid EntityId, bool IsArchived, string FriendlyName, string? Requirements) : LocalCatalogueChild(EntityId, IsArchived, Requirements)
 {
-    public required string FriendlyName { get; set; }
     internal CheckLookupFacts FreezeFacts() => new(Freeze(), new(FriendlyName));
 }
-internal sealed class LocalCatalogueGroup
+internal sealed record LocalCatalogueGroup(Guid Id, string FriendlyName, int SortOrder, string? ZoneReferenceText,
+    Guid? ResolvedMapZoneId, bool IsVirtual, DateTime UpdatedUtc)
 {
-    [JsonIgnore] public Guid Id { get; private set; }
-    [JsonRequired, JsonPropertyName("id")]
-    public string IdText { get => Id.ToString(); set => Id = Guid.Parse(value); }
-    public required string FriendlyName { get; set; }
-    public required int SortOrder { get; set; }
-    public required string? ZoneReferenceText { get; set; }
-    [JsonIgnore] public Guid? ResolvedMapZoneId { get; private set; }
-    [JsonRequired, JsonPropertyName("resolvedMapZoneId")]
-    public string? ResolvedMapZoneIdText { get => ResolvedMapZoneId?.ToString(); set => ResolvedMapZoneId = LocalCatalogueScalars.Id(value); }
-    public required bool IsVirtual { get; set; }
-    [JsonIgnore] public DateTime UpdatedUtc { get; private set; }
-    [JsonRequired, JsonPropertyName("updatedUtc")]
-    public string UpdatedUtcText { get => UpdatedUtc.ToString("yyyy-MM-dd HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture); set => UpdatedUtc = DateTime.SpecifyKind(DateTime.ParseExact(value,
-        ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm:ss.FFFFFFF"], CultureInfo.InvariantCulture, DateTimeStyles.None), DateTimeKind.Utc); }
     internal CatalogueGroup Freeze() => new(Id, FriendlyName, SortOrder, ZoneReferenceText, ResolvedMapZoneId, IsVirtual, UpdatedUtc);
 }
-internal sealed class LocalCatalogueDefinition
+internal readonly record struct LocalCatalogueDefinition(Guid Id, string Name, string? Category, int SortOrder, string Aliases,
+    string? InputSyntax, string Output, string Notes)
 {
-    [JsonIgnore] public Guid Id { get; private set; }
-    [JsonRequired, JsonPropertyName("id")]
-    public string IdText { get => Id.ToString(); set => Id = Guid.Parse(value); }
-    public required string Name { get; set; }
-    public required string? Category { get; set; }
-    public required int SortOrder { get; set; }
-    public required string Aliases { get; set; }
-    public required string? InputSyntax { get; set; }
-    public required string Output { get; set; }
-    public required string Notes { get; set; }
     internal VocabularyDefinition Freeze() => new(Id, Name, Category, SortOrder, Aliases, InputSyntax, Output, Notes);
 }
-internal static class LocalCatalogueScalars
-{
-    internal static Guid? Id(string? value) => value is null ? null : Guid.Parse(value);
-    internal static double? Number(string? value) => value is null ? null : double.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture);
-}
 
-// Presence is native required-property metadata; explicit null and domain integrity
-// are checked after header admission, independently of setter encounter order.
+// Fixed-layout presence and scalar conversion precede Observe. These semantic
+// checks still follow the admitted header, as in the typed catalogue receiver.
 internal static class LocalCatalogueValidation
 {
     internal static void Require([DoesNotReturnIf(false)] bool valid) { if (!valid) throw new JsonException("Invalid named local SQLite result."); }
-    internal static RoomStatus Status(int value) => value switch {
-        0 => RoomStatus.Neutral, 1 => RoomStatus.Success, 2 => RoomStatus.Warning, 3 => RoomStatus.Danger,
-        _ => throw new JsonException("Invalid stored completion.") };
-    private static void Unique(HashSet<Guid> ids, Guid id) => Require(id != Guid.Empty && ids.Add(id));
-    private static void Child(HashSet<Guid> ids, [NotNull] LocalCatalogueChild? child)
+    internal static RoomStatus Status(int value) => value switch
     {
-        Require(child is not null);
+        0 => RoomStatus.Neutral, 1 => RoomStatus.Success, 2 => RoomStatus.Warning, 3 => RoomStatus.Danger,
+        _ => throw new JsonException("Invalid stored completion.")
+    };
+    private static void Unique(HashSet<Guid> ids, Guid id) => Require(id != Guid.Empty && ids.Add(id));
+    private static void Child(HashSet<Guid> ids, LocalCatalogueChild child)
+    {
         Unique(ids, child.EntityId);
         Require(child.IsArchived ? child.Requirements is null : child.Requirements is not null);
     }
     internal static void Success(LocalCatalogueReply value)
     {
-        Require(value.Inventory is not null && value.Rooms is not null && value.Groups is not null && value.Vocabulary is not null);
-        foreach (var row in value.Inventory!) Require(row is not null);
         var selected = new HashSet<Guid>();
         var transitions = new HashSet<Guid>();
         var connections = new HashSet<Guid>();
         var checks = new HashSet<Guid>();
-        foreach (var row in value.Rooms!)
+        foreach (var row in value.Rooms)
         {
-            Require(row is not null && row.Observation is not null && row.Identity is not null && row.Values is not null && row.SceneImage is not null);
             Unique(selected, row.Observation.RoomId);
-            Require(row.Identity.EntityId == row.Observation.RoomId && row.Values.FriendlyName is not null && row.Values.ReferenceId is not null);
+            Require(row.Identity.EntityId == row.Observation.RoomId);
             _ = Status(row.CompletionStatus);
-            Require(row.Transitions is not null && row.Connections is not null && row.Checks is not null);
-            foreach (var child in row.Transitions) { Child(transitions, child); Require(child.Alias is not null); }
+            foreach (var child in row.Transitions) Child(transitions, child);
             foreach (var child in row.Connections) Child(connections, child);
-            foreach (var child in row.Checks) { Child(checks, child); Require(child.FriendlyName is not null); }
+            foreach (var child in row.Checks) Child(checks, child);
         }
         var ids = new HashSet<Guid>();
-        foreach (var row in value.Groups!)
+        foreach (var row in value.Groups) Unique(ids, row.Id);
+        var vocabulary = value.Vocabulary;
+        void Definitions(IReadOnlyList<LocalCatalogueDefinition> rows, bool predicate = false)
         {
-            Require(row is not null && row.FriendlyName is not null); Unique(ids, row.Id);
-        }
-        var vocabulary = value.Vocabulary!;
-        void Definitions(IReadOnlyList<LocalCatalogueDefinition>? rows, bool predicate = false)
-        {
-            Require(rows is not null); ids.Clear();
-            foreach (var row in rows!)
+            ids.Clear();
+            foreach (var row in rows)
             {
-                Require(row is not null && row.Name is not null && row.Aliases is not null && row.Output is not null && row.Notes is not null);
-                Unique(ids, row.Id); Require(predicate ? row.InputSyntax is not null : row.InputSyntax is null);
+                Unique(ids, row.Id);
+                Require(predicate ? row.InputSyntax is not null : row.InputSyntax is null);
             }
         }
         Definitions(vocabulary.Predicates, true); Definitions(vocabulary.Crests); Definitions(vocabulary.Methods);

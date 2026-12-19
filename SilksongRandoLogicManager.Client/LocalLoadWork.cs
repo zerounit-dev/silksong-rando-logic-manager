@@ -34,16 +34,9 @@ internal sealed class LocalLoadWork
         }
     }
     internal YieldWait MeasureYield() => new(this);
-    internal static void Request(OperationTiming stage, long requestId, long? brokerRequestId, bool success)
+    internal static void Request(OperationTiming stage, long requestId, bool success)
     {
-        // Existing failure diagnostics can carry an owner ID rather than a tab ID.
-        // The Tab reply log owns that exact failure mapping; never invent it here.
-        try { Console.WriteLine($"[v3-local-load] span={stage.Id} tab-request={(success ? Math.Max(0, requestId) : 0)} tab-mapping-available={success && requestId > 0} broker-request={Math.Max(0, brokerRequestId ?? 0)} broker-mapping-available={brokerRequestId is > 0} success={success}"); }
-        catch { }
-    }
-    internal static void Geometry(OperationTiming stage, MapProjectionObservation counts)
-    {
-        try { Console.WriteLine(FormattableString.Invariant($"[v3-local-load] span={stage.Id} pieces={counts.Pieces} vertices={counts.Vertices} bounds-candidates={counts.CandidatePairs} differences={counts.Differences} owners={counts.Owners}")); }
+        try { Console.WriteLine($"[v3-local-load] span={stage.Id} tab-request={Math.Max(0, requestId)} tab-mapping-available={requestId > 0} success={success}"); }
         catch { }
     }
     internal void Report(OperationTiming stage, bool reused = false, long items = 0)

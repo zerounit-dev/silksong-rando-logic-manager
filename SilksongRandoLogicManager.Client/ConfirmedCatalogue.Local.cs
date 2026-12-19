@@ -5,6 +5,71 @@ using SilksongRandoLogicManager.Contracts.Diagnostics;
 
 namespace SilksongRandoLogicManager.Client;
 
+// A receipt travels only with a failed read's outcome. It never decides whether
+// another read can start. Hosts claim it only once they can present the cause.
+internal sealed class ReadAttemptFault(Exception cause, IReadOnlyList<RequiredMapRead>? mapReaders = null,
+    IReadOnlyList<RequiredMapRead>? visitReaders = null)
+    : Exception(cause.Message, cause), IDiagnosticFailure
+{
+    private int presented;
+    private Action? retainedReport;
+    internal Exception Cause => InnerException!;
+    private bool HasRequiredReader => mapReaders?.Any(reader => reader.IsCurrent) == true
+        || visitReaders?.Any(reader => reader.IsCurrent) == true;
+    internal void AssociateRequiredReaders()
+    {
+        if (mapReaders is not null) foreach (var reader in mapReaders) reader.Attach(this);
+        if (visitReaders is not null) foreach (var reader in visitReaders) reader.Attach(this);
+    }
+    internal bool MayHandle(RequiredMapRead? reader)
+    {
+        if (reader is { IsCurrent: true } && (mapReaders?.Contains(reader) == true || visitReaders?.Contains(reader) == true))
+        {
+            retainedReport = null;
+            return true;
+        }
+        return !HasRequiredReader;
+    }
+    internal bool DeferBackground(Action report)
+    {
+        if (!HasRequiredReader) return false;
+        AssociateRequiredReaders(); // Include a visit that joined the outer flight before it propagated this fault.
+        if (presented == 0) retainedReport ??= report;
+        return true;
+    }
+    internal void RequiredReaderReleased()
+    {
+        if (presented != 0) { retainedReport = null; return; }
+        if (HasRequiredReader || retainedReport is not { } report) return;
+        retainedReport = null;
+        report();
+    }
+    internal bool TryPresent()
+    {
+        if (Interlocked.Exchange(ref presented, 1) != 0) return false;
+        retainedReport = null;
+        return true;
+    }
+    public DiagnosticSnapshot Diagnostic => ErrorDiagnostics.Capture(Cause);
+}
+
+// Lives through the existing required host's catch, not just through SQL or
+// through the catalogue's transient admission lease.
+internal sealed class RequiredMapRead(Func<bool> owns) : IDisposable
+{
+    private Func<bool>? current = owns;
+    private ReadAttemptFault? fault;
+    internal bool IsCurrent => current?.Invoke() == true;
+    internal void Attach(ReadAttemptFault error) { if (current is not null) fault = error; }
+    public void Dispose()
+    {
+        current = null;
+        var error = fault;
+        fault = null;
+        error?.RequiredReaderReleased();
+    }
+}
+
 public sealed partial class ConfirmedCatalogue
 {
     private string? appliedLocalStateId;
@@ -12,6 +77,16 @@ public sealed partial class ConfirmedCatalogue
     private RequirementCatalogueManagerView? localDefinitions;
     private bool cacheEventsAttached;
     private bool localSettlementPending;
+    private bool installingLocal;
+    private sealed record CommonLocalResult(bool Adopted, ReadAttemptFault? Fault = null, LocalReadAttempt? Input = null);
+    private sealed class CommonPreparation
+    {
+        internal readonly TaskCompletionSource<CommonLocalResult> Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal MapPreparation? Map;
+        internal List<RequiredMapRead>? VisitReaders;
+    }
+    private CommonPreparation? commonPreparation;
+    private object? commonSuccess;
     public event Action<Exception>? BackgroundFailed;
     public event Action? LocalSettled;
     public bool CanAdoptLocal => !disposed && !runtime.Retired && browser.CanAdoptLocal;
@@ -33,7 +108,15 @@ public sealed partial class ConfirmedCatalogue
             await progress(new(InitialLoadingPhase.Neutral));
         }
         cold.End(warm ? TimingOutcome.Skipped : TimingOutcome.Returned);
-        await ReadLocalAsync(progress, PreparationContext.Startup, required: true);
+        // Interactive/cache notifications are not attached yet. Preserve the
+        // sole required startup read, its progress and its original failure.
+        using (var startupRead = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token))
+        {
+            void Retired() { if (RuntimeRetired) startupRead.Cancel(); }
+            runtime.Changed += Retired;
+            try { await ReadLocalCoreAsync(progress, PreparationContext.Startup, required: true, startupRead.Token); }
+            finally { runtime.Changed -= Retired; }
+        }
         if (!disposed && !runtime.Retired && !cacheEventsAttached)
         {
             browser.LocalChanged += LocalCheckpointChanged;
@@ -48,6 +131,10 @@ public sealed partial class ConfirmedCatalogue
         {
             localSettlementPending = true;
             _ = PrepareBackgroundLocalAsync();
+            // A generic flight may still be in its own sync/image stage and
+            // fail before reading common data. That cannot retract an already
+            // observed checkpoint or own the retained map's local advance.
+            OfferRetainedMap();
         }
         // Never make an admitted cache synchronization wait for catalogue admission
         // or its own Refresh flight. RAM preparation has independent ownership.
@@ -61,79 +148,133 @@ public sealed partial class ConfirmedCatalogue
     {
         try
         {
-            if (!await RefreshAsync(PreparationContext.Ordinary)) return;
-            // The existing local completion notification also owns derived map
-            // input. Common values can be unchanged for a map-only publication.
-            // Do not require an initiating feature to remain mounted to finish it.
-            await PrepareRetainedMapAsync();
+            _ = await RefreshAsync(PreparationContext.Ordinary);
         }
         catch (OperationCanceledException) when (disposed) { }
         catch (Exception error) { if (!disposed && !runtime.Retired) BackgroundFailed?.Invoke(error); }
     }
-    private bool HasCurrentLocal => CanAdoptLocal && !mutation && localInstallProof is not null
+    private bool HasCurrentLocal => CanAdoptLocal && !mutation && !installingLocal && localInstallProof is not null
         && browser.Current?.StateId == appliedLocalStateId && ReferenceEquals(appliedImageEvidence, browser.Images);
 
-    private async Task<bool> ReadLocalAsync(Func<InitialCatalogueProgress, Task>? progress = null,
-        PreparationContext context = PreparationContext.Ordinary, bool required = false)
+    private async Task<bool> ReadLocalAsync(List<RequiredMapRead> readers, Func<InitialCatalogueProgress, Task>? progress = null,
+        PreparationContext context = PreparationContext.Ordinary)
     {
-        // The rejected read's caller still owns adoption, even on the last
-        // generic pass. Mutation cleanup is not proof of a future refresh.
-        while (!disposed && !runtime.Retired)
+        var result = await JoinCommonPreparation(progress, context, visitReaders: readers);
+        result.Fault?.AssociateRequiredReaders();
+        if (result.Fault is { } fault) throw fault;
+        return result.Adopted;
+    }
+
+    private Task<CommonLocalResult> JoinCommonPreparation(Func<InitialCatalogueProgress, Task>? progress,
+        PreparationContext context, MapPreparation? map = null, List<RequiredMapRead>? visitReaders = null)
+    {
+        if (disposed || RuntimeRetired) return Task.FromResult(new CommonLocalResult(false));
+        if (commonPreparation is { } running)
+        {
+            running.Map ??= map;
+            running.VisitReaders ??= visitReaders;
+            return running.Completion.Task;
+        }
+        var preparation = commonPreparation = new CommonPreparation { Map = map, VisitReaders = visitReaders };
+        _ = RunCommonLocalAsync(preparation, progress, context);
+        return preparation.Completion.Task;
+    }
+
+    private async Task RunCommonLocalAsync(CommonPreparation preparation,
+        Func<InitialCatalogueProgress, Task>? progress, PreparationContext context)
+    {
+        using var producer = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        void Retired() { if (RuntimeRetired) producer.Cancel(); }
+        runtime.Changed += Retired;
+        var attempt = new LocalReadAttempt();
+        attempt.Begin(browser);
+        CommonLocalResult result = new(false);
+        try
+        {
+            if (await ReadLocalCoreAsync(progress, context, required: false, producer.Token, attempt))
+            {
+                commonSuccess = new object();
+                result = new(true);
+            }
+        }
+        catch (Exception error) when (!disposed && !RuntimeRetired)
+        {
+            var fault = new ReadAttemptFault(error, preparation.Map?.Required, preparation.VisitReaders);
+            fault.AssociateRequiredReaders();
+            result = new(false, fault, attempt);
+        }
+        catch when (disposed || RuntimeRetired) { }
+        finally
+        {
+            runtime.Changed -= Retired;
+            commonPreparation = null;
+            preparation.Completion.TrySetResult(result);
+        }
+        // All common consumers share this success point, including a local
+        // Room document retry without a notification or changed map context.
+        // The common result is settled; retained map work can join its own
+        // slot, but cannot hold up common readiness.
+        if (result.Adopted && HasCurrentLocal) OfferRetainedMap();
+    }
+
+    private async Task<bool> ReadLocalCoreAsync(Func<InitialCatalogueProgress, Task>? progress,
+        PreparationContext context, bool required, CancellationToken cancellation, LocalReadAttempt? attempt = null)
+    {
+        while (!disposed && !RuntimeRetired && !cancellation.IsCancellationRequested)
         {
             if (mutationSettlement is not null || !browser.CanAdoptLocal)
             {
                 // Never hold admission waiting for the operation that needs it.
                 // Capture the actual completion; if it already ended there is
                 // nothing to await. Recheck after wake for a replacement owner.
-                using var wait = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-                void Retired() { if (runtime.Retired) wait.Cancel(); }
-                runtime.Changed += Retired;
                 try
                 {
                     runtime.RequireActive();
-                    if (mutationSettlement is { } changing) await changing.Task.WaitAsync(wait.Token);
-                    if (!await browser.WaitForLocalReadinessAsync(wait.Token, required)) return false;
+                    if (mutationSettlement is { } changing) await changing.Task.WaitAsync(cancellation);
+                    if (!await browser.WaitForLocalReadinessAsync(cancellation, required)) return false;
                 }
                 catch when (!required && (disposed || runtime.Retired)) { return false; }
-                finally { runtime.Changed -= Retired; }
                 continue;
             }
-            if (await TryReadLocalAsync(progress, context) && HasCurrentLocal && !localSettlementPending) return true;
+            if (await TryReadLocalAsync(progress, context, attempt, cancellation)
+                && HasCurrentLocal && !localSettlementPending) return true;
         }
         if (required) { runtime.RequireActive(); ObjectDisposedException.ThrowIf(disposed, this); }
         return false;
     }
 
     private async Task<bool> TryReadLocalAsync(Func<InitialCatalogueProgress, Task>? progress,
-        PreparationContext context)
+        PreparationContext context, LocalReadAttempt? attempt, CancellationToken cancellation)
     {
         using var load = OperationTiming.Start("local-catalogue-prepare-install");
         var work = new LocalLoadWork();
         var prepared = false;
         var ownerEpoch = epoch; long ownerGeneration = 0;
-        bool Current() => Owns(ownerEpoch, ownerGeneration) && !mutation && !lifetime.IsCancellationRequested;
+        bool Current() => Owns(ownerEpoch, ownerGeneration) && !mutation && !cancellation.IsCancellationRequested;
         async Task YieldCurrent()
         {
-            lifetime.Token.ThrowIfCancellationRequested();
+            cancellation.ThrowIfCancellationRequested();
             if (!Current()) throw new OperationCanceledException();
             if (context == PreparationContext.Ordinary)
             {
-                using (work.MeasureYield()) await browser.YieldAsync(lifetime.Token);
+                using (work.MeasureYield()) await browser.YieldAsync(cancellation);
             }
-            lifetime.Token.ThrowIfCancellationRequested();
+            cancellation.ThrowIfCancellationRequested();
             if (!Current()) throw new OperationCanceledException();
         }
         using var wait = OperationTiming.Start("local-catalogue-admission-wait");
-        await admission.WaitAsync(lifetime.Token);
+        await admission.WaitAsync(cancellation);
         wait.End();
         try
         {
             if (disposed || ownerEpoch != epoch || mutation || !browser.CanAdoptLocal) return false;
             ownerGeneration = ++generation;
             using var stateCheck = OperationTiming.Start("local-catalogue-state-check");
-            var state = await browser.ReadStateAsync(lifetime.Token);
+            attempt?.Begin(browser);
+            var state = await browser.ReadStateAsync(cancellation, attempt);
             stateCheck.End(TimingOutcome.Returned);
             if (!Current()) return false;
+            if (state?.StateId != browser.Current?.StateId) return false;
             if (state is null) throw new InvalidOperationException("The confirmed local database is unavailable. Use explicit Refresh to synchronize it.");
             var proof = localInstallProof;
             var localBase = Initialized && proof is not null && state.StateId == appliedLocalStateId
@@ -146,19 +287,21 @@ public sealed partial class ConfirmedCatalogue
             if (localBase)
                 return await FinishAsync(before, state.StateId, appliedImageEvidence!, localDefinitions);
             using var query = OperationTiming.Start("local-catalogue-query-return-including-managed-decode");
-            var read = await browser.ReadCatalogueAsync(before.Rooms, lifetime.Token);
+            LocalCatalogueReply read;
+            try { read = await browser.ReadCatalogueAsync(before.Rooms, state, cancellation, attempt); }
+            catch (LocalReadInvalidatedException) { return false; }
             query.End(TimingOutcome.Returned);
             if (!Current()) return false;
             var evidence = browser.Images;
             using var materialize = OperationTiming.Start("local-catalogue-record-materialization");
             var facts = await LocalCatalogueMaterializer.MergeAsync(read, new(before.Rooms, before.Statuses, before.Order, before.Groups),
-                evidence, YieldCurrent, lifetime.Token, work);
+                evidence, YieldCurrent, cancellation, work);
             work.Report(materialize, ReferenceEquals(facts.Rooms, before.Rooms), facts.Rooms.Count);
             materialize.End();
             if (!Current()) return false;
             using var definitionWork = OperationTiming.Start("local-catalogue-vocabulary-materialization");
             var definitions = await LocalLogicMaterializer.VocabularyAsync(read.Vocabulary!, r => r.Freeze(), localDefinitions,
-                YieldCurrent, lifetime.Token, work);
+                YieldCurrent, cancellation, work);
             work.Report(definitionWork, ReferenceEquals(definitions, localDefinitions));
             definitionWork.End();
             if (!Current()) return false;
@@ -190,7 +333,7 @@ public sealed partial class ConfirmedCatalogue
             using var handoff = OperationTiming.Start("local-catalogue-existing-task-yield");
             if (context == PreparationContext.Ordinary)
             {
-                using (work.MeasureYield()) await browser.YieldAsync(lifetime.Token);
+                using (work.MeasureYield()) await browser.YieldAsync(cancellation);
             }
             work.Report(handoff); handoff.End(context == PreparationContext.Startup ? TimingOutcome.Skipped : TimingOutcome.Complete);
             if (!Current() || !browser.CanAdoptLocal) return false;
@@ -250,17 +393,21 @@ public sealed partial class ConfirmedCatalogue
             admission.Release();
             // Settlement is not a fact change. Forward only coherent successful
             // local preparation, including reuse, after releasing admission.
-            if (prepared && localSettlementPending && HasCurrentLocal)
-            {
-                localSettlementPending = false;
-                LocalSettled?.Invoke();
-            }
+            if (prepared) DeliverLocalSettlement();
         }
+    }
+
+    private void DeliverLocalSettlement()
+    {
+        if (!localSettlementPending || !HasCurrentLocal) return;
+        localSettlementPending = false;
+        LocalSettled?.Invoke();
     }
     private void InstallLocal(Candidate candidate, string stateId, ImmutableDictionary<Guid, bool> evidence,
         RequirementCatalogueManagerView? definitions)
     {
         var previous = (appliedLocalStateId, appliedImageEvidence, localDefinitions);
+        installingLocal = true;
         try
         {
             (appliedLocalStateId, appliedImageEvidence, localDefinitions) = (stateId, evidence, definitions);
@@ -272,6 +419,7 @@ public sealed partial class ConfirmedCatalogue
             localInstallProof = null;
             throw;
         }
+        finally { installingLocal = false; }
     }
 
     private static async Task<Candidate> PrepareImageEvidenceAsync(Candidate prior,

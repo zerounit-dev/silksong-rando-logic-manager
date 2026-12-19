@@ -1,7 +1,7 @@
 // Application-owned protocol, not vendor coordination code. Only confirmed logic
 // facts cross this boundary; credentials, drafts and business commands never do.
-export const ownerLock = 'silksong-logic-cache-owner';
-export const databasePath = '/logic.db';
+export const cacheAdmission = 'silksong-logic-cache-wl';
+export const databaseName = 'silksong-logic-cache-wl.db';
 export const metadataTable = '__LogicCache';
 export const vocabularyTables = Object.freeze(['RequirementPredicates', 'RequirementItems',
     'RequirementCrests', 'RequirementMethods', 'RequirementCountables', 'RequirementSouls']);
@@ -36,10 +36,12 @@ export const fields = Object.freeze(Object.fromEntries(Object.entries({
 
 export const uuid = value => typeof value === 'string' &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+const utc = x => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?Z$/.test(x);
+export const retainedMapStamp = value => utc(value) ? value : null;
 export function checkpoint(value) {
-    const utc = x => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?Z$/.test(x);
     if (!value || value.format !== 1 || !uuid(value.runId) || !utc(value.startedUtc) ||
-        !utc(value.throughUtc) || !/^[0-9a-f]{64}$/.test(value.schema))
+        !utc(value.throughUtc) || !/^[0-9a-f]{64}$/.test(value.schema) ||
+        value.mapGeometryStartedUtc != null && !utc(value.mapGeometryStartedUtc))
         throw new Error('Unusable confirmed-cache checkpoint.');
     return value;
 }

@@ -1,19 +1,18 @@
 // Bounded metadata plus optional browser-local original text, owned by this failure only.
-const origins = new Set(['Owner', 'Broker', 'Tab', 'Managed', 'Shell', 'Unknown']);
-const stages = new Set(['request', 'initialize', 'postMessage', 'messageerror', 'error', 'timeout', 'retirement', 'visibility', 'interop', 'feature', 'http', 'Unknown']);
+const origins = new Set(['Worker', 'Tab', 'Managed', 'Shell', 'Unknown']);
+const stages = new Set(['request', 'initialize', 'unsupported', 'busy', 'release', 'encode', 'decode', 'postMessage', 'messageerror', 'error', 'timeout', 'retirement', 'visibility', 'interop', 'feature', 'http', 'Unknown']);
 const operations = new Set(['state', 'query', 'install', 'patch', 'inspect']);
 const queries = new Set(['catalogue', 'inventory', 'vocabulary', 'maps', 'room']);
 const types = new Set(['Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'URIError', 'EvalError', 'DOMException', 'SQLite3Error', 'UnknownError', 'UnknownThrownValue']);
 // Declared functions in the permitted sources; no inferred stack names.
 const methods = {
     'logicCacheQueries.mjs': new Set(['extractNamedQuery', 'select', 'index', 'type', 'invalid', 'text', 'integer', 'definitions', 'selected']),
-    'logicCacheOwner.mjs': new Set(['enqueue', 'openDatabase', 'state', 'schema', 'validateIntegrity', 'assertNoTriggers', 'writeState', 'conflict', 'install', 'typedCell', 'tableRows', 'sameRow', 'patch', 'inspect', 'query', 'operate', 'retire']),
-    'logicCacheBroker.mjs': new Set(['fail', 'retireOwner', 'dispatch', 'retire']),
+    'logicCacheWorker.mjs': new Set(['ensureSQLite', 'enqueue', 'openDatabase', 'state', 'schema', 'validateIntegrity', 'assertNoTriggers', 'writeState', 'install', 'prepareImage', 'transaction', 'typedCell', 'tableRows', 'sameRow', 'patch', 'inspect', 'query', 'operate']),
     'logicCache.mjs': new Set(['rejectAll', 'retire', 'connect', 'requestRaw', 'request', 'yieldTask', 'visibleAgain', 'pageHide', 'pageShow', 'initialize', 'dispose']),
     'catalogue.js': new Set(['showError', 'closeError', 'restoreErrorFocus', 'restoreFocus', 'eligibleFocus', 'visible', 'showDialog', 'copyDiagnosticDetails']),
     'sqlite3.mjs': new Set()
 };
-const sources = new Set(['logicCacheOwner.mjs', 'logicCacheQueries.mjs', 'logicCacheBroker.mjs', 'logicCache.mjs', 'catalogue.js', 'sqlite3.mjs']);
+const sources = new Set(['logicCacheWorker.mjs', 'logicCacheQueries.mjs', 'logicCache.mjs', 'catalogue.js', 'sqlite3.mjs']);
 const token = (set, value) => typeof value === 'string' && set.has(value) ? value : 'Unknown';
 const number = value => Number.isInteger(value) && value >= -2147483648 && value <= 2147483647 ? value : null;
 const position = value => Number.isInteger(value) && value > 0 && value <= 2147483647 ? value : null;
@@ -64,7 +63,7 @@ function frameFrom(line) {
     const match = v8 ?? firefox;
     if (!match) return null;
     const path = new URL(match[2], 'https://diagnostic.invalid').pathname;
-    const source = /^\/logic-code\/js\/(logicCacheOwner|logicCacheQueries|logicCacheBroker|logicCache)\.[a-z0-9]{10}\.mjs$/.exec(path)?.[1];
+    const source = /^\/logic-code\/js\/(logicCacheWorker|logicCacheQueries|logicCache)\.[a-z0-9]{10}\.mjs$/.exec(path)?.[1];
     const name = source ? source + '.mjs' : /^\/logic-code\/catalogue\.[a-z0-9]{10}\.js$/.test(path) ? 'catalogue.js'
         : /^\/logic-code\/lib\/sqlite\/sqlite3\.[a-z0-9]{10}\.mjs$/.test(path) ? 'sqlite3.mjs' : null;
     if (!name) return null;

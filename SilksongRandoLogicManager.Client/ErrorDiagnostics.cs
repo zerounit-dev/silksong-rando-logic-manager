@@ -17,24 +17,26 @@ public sealed record DiagnosticSnapshot(int Version, string Origin, string Stage
     internal string? OriginalJavaScript { get; init; }
 }
 internal interface IDiagnosticFailure { DiagnosticSnapshot Diagnostic { get; } }
-internal sealed class LocalCacheFailure(DiagnosticSnapshot diagnostic, Exception? inner = null)
+// Typed response/denial envelopes are not originating client faults.
+internal interface IResponseDiagnosticOnly { }
+internal sealed class LocalCacheFailure(DiagnosticSnapshot diagnostic, Exception? inner = null, Exception? original = null)
     : Exception("The local confirmed-cache operation failed. Authoring work was not replayed.", inner), IDiagnosticFailure
 {
     public DiagnosticSnapshot Diagnostic { get; } = ErrorDiagnostics.Validate(diagnostic);
+    internal Exception? OriginalException { get; } = original ?? inner;
 }
 internal static class ErrorDiagnostics
 {
-    private static readonly HashSet<string> Origins = ["Owner", "Broker", "Tab", "Managed", "Shell", "Unknown"];
-    private static readonly HashSet<string> Stages = ["request", "initialize", "postMessage", "messageerror", "error", "timeout", "retirement", "visibility", "interop", "feature", "http", "Unknown"];
+    private static readonly HashSet<string> Origins = ["Worker", "Tab", "Managed", "Shell", "Unknown"];
+    private static readonly HashSet<string> Stages = ["request", "initialize", "unsupported", "busy", "release", "encode", "decode", "postMessage", "messageerror", "error", "timeout", "retirement", "visibility", "interop", "feature", "http", "Unknown"];
     private static readonly HashSet<string> Operations = ["state", "query", "install", "patch", "inspect"];
     private static readonly HashSet<string> Queries = ["catalogue", "inventory", "vocabulary", "maps", "room"];
-    private static readonly HashSet<string> Sources = ["Client", "Contracts", "logicCacheOwner.mjs", "logicCacheQueries.mjs", "logicCacheBroker.mjs", "logicCache.mjs", "catalogue.js", "sqlite3.mjs"];
+    private static readonly HashSet<string> Sources = ["Client", "Contracts", "logicCacheWorker.mjs", "logicCacheQueries.mjs", "logicCache.mjs", "catalogue.js", "sqlite3.mjs"];
     private static readonly HashSet<string> JsTypes = ["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError", "EvalError", "DOMException", "SQLite3Error", "UnknownError", "UnknownThrownValue"];
     private static readonly IReadOnlyDictionary<string, HashSet<string>> JsMethods = new Dictionary<string, HashSet<string>>
     {
         ["logicCacheQueries.mjs"] = ["extractNamedQuery", "select", "index", "type", "invalid", "text", "integer", "definitions", "selected"],
-        ["logicCacheOwner.mjs"] = ["enqueue", "openDatabase", "state", "schema", "validateIntegrity", "assertNoTriggers", "writeState", "conflict", "install", "typedCell", "tableRows", "sameRow", "patch", "inspect", "query", "operate", "retire"],
-        ["logicCacheBroker.mjs"] = ["fail", "retireOwner", "dispatch", "retire"],
+        ["logicCacheWorker.mjs"] = ["ensureSQLite", "enqueue", "openDatabase", "state", "schema", "validateIntegrity", "assertNoTriggers", "writeState", "install", "prepareImage", "transaction", "typedCell", "tableRows", "sameRow", "patch", "inspect", "query", "operate"],
         ["logicCache.mjs"] = ["rejectAll", "retire", "connect", "requestRaw", "request", "yieldTask", "visibleAgain", "pageHide", "pageShow", "initialize", "dispose"],
         ["catalogue.js"] = ["showError", "closeError", "restoreErrorFocus", "restoreFocus", "eligibleFocus", "visible", "showDialog", "copyDiagnosticDetails"],
         ["sqlite3.mjs"] = []
@@ -89,7 +91,7 @@ internal static class ErrorDiagnostics
     internal static DiagnosticSnapshot FromLocal(DiagnosticSnapshot? snapshot, string? originalJavaScript)
     {
         if (snapshot is null) return Unavailable();
-        var browserOrigin = snapshot.Origin is "Owner" or "Broker" or "Tab";
+        var browserOrigin = snapshot.Origin is "Worker" or "Tab";
         return Validate(snapshot with { Origin = browserOrigin ? snapshot.Origin : "Unknown",
             OriginalJavaScript = browserOrigin && originalJavaScript is { Length: > 0 } ? originalJavaScript : null });
     }

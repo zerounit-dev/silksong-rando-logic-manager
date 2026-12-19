@@ -23,6 +23,7 @@ internal sealed class LogicWriteScope : IAsyncDisposable
     internal LogicFinalEffects FinalEffects => effects
         ?? throw new InvalidOperationException("Logic effects require successful completion/freeze finalization.");
     private AppliedCompletionIndex.Pending? completion;
+    private bool geometryChanged;
     private bool commitAttempted;
     private bool disposed;
 
@@ -82,6 +83,7 @@ internal sealed class LogicWriteScope : IAsyncDisposable
         await capture.FreezeAsync(token);
         var capturedFinal = await capture.ReadAsync(token);
         var finalizedEffects = new LogicFinalEffects(capturedFinal);
+        geometryChanged = await history.GeometryAffectedAsync(db, capturedFinal, token);
         final = capturedFinal;
         effects = finalizedEffects;
     }
@@ -94,13 +96,22 @@ internal sealed class LogicWriteScope : IAsyncDisposable
             throw new InvalidOperationException("Logic commit requires one successfully finalized transaction.");
         // A failed/uncertain commit is never automatically retried. Existing caller
         // recovery retains/invalidate its receipt/tracker evidence as appropriate.
+        var geometry = geometryChanged ? history.ReserveGeometry() : null;
         commitAttempted = true;
-        await transaction.CommitAsync(token);
+        try { await transaction.CommitAsync(token); }
+        catch
+        {
+            // A provider/interceptor failure may be after the durable commit.
+            // Keep the existing receipt/recovery semantics, but no earlier
+            // geometry can be certified current after this uncertain attempt.
+            if (geometry is not null) history.InvalidateUncertainGeometry();
+            throw;
+        }
         var historyOutcome = HistoryWriteOutcome.Success;
         try { recordReliableReceipt?.Invoke(); }
         finally
         {
-            try { history.PublishCommitted(final, completion); }
+            try { history.PublishCommitted(final, completion, geometry); }
             finally
             {
                 // Never use request cancellation here; callback/cache errors retain

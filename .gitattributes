@@ -1,2 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# Preserve the newline bytes of the pinned official SQLite I/O helper.
+SilksongRandoLogicManager.Client/wwwroot/lib/sqlite/sqlite3-opfs-async-proxy.js -text

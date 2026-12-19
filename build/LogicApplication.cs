@@ -38,8 +38,9 @@ public sealed class GenerateLogicExecutableGraph : Microsoft.Build.Utilities.Tas
             var client = Path.Combine(Root, "SilksongRandoLogicManager.Client", "wwwroot");
             var server = Path.Combine(Root, "Silksong Rando Logic Manager", "Silksong Rando Logic Manager", "wwwroot");
             var names = new[] { "js/cacheDiagnostics.mjs", "js/localLoadTiming.mjs", "js/logicCacheProtocol.mjs", "js/logicCacheQueries.mjs",
-                "lib/sqlite/sqlite3.wasm", "lib/sqlite/sqlite3.mjs", "workspace-request.js", "requirements.js", "room-export.js", "room-exchange.js",
-                "js/logicCacheBroker.mjs", "js/logicCacheOwner.mjs", "js/logicCache.mjs", "catalogue.js", "sidebar-drag.js",
+                "lib/sqlite/sqlite3.wasm", "lib/sqlite/sqlite3-opfs-async-proxy.js", "lib/sqlite/sqlite3.mjs",
+                "workspace-request.js", "requirements.js", "room-export.js", "room-exchange.js",
+                "js/logicCacheWorker.mjs", "js/logicCache.mjs", "catalogue.js", "sidebar-drag.js",
                 "scene-import-page.js", "scene-preview.js", "room-audit-storage.js", "room-audit-switcher.js", "room-audit-scene.js",
                 "map-support.js", "editor.js", "requirement-catalogue.js", "map-navigation.js", "archipelago.js", "room-history-time.js" };
             var sources = names.ToDictionary(n => n, n => File.Exists(Path.Combine(client, n)) ? Path.Combine(client, n) : Path.Combine(server, n), StringComparer.Ordinal);
@@ -57,14 +58,26 @@ public sealed class GenerateLogicExecutableGraph : Microsoft.Build.Utilities.Tas
                 if (!name.EndsWith(".wasm", StringComparison.Ordinal))
                 {
                     var text = Encoding.UTF8.GetString(bytes);
-                    // The vendor module's WASM loading is explicitly pinned by its caller's locateFile option.
-                    if (name != "lib/sqlite/sqlite3.mjs") text = dependency.Replace(text, match => {
+                    // The vendor module's WASM is pinned by locateFile. Its stock
+                    // opfs-wl initializer has no public option for its helper URL;
+                    // link exactly its static URL operand, not the vendor driver logic.
+                    if (name == "lib/sqlite/sqlite3.mjs")
+                    {
+                        const string lookup = "opfsUtil.proxyUri = \"sqlite3-opfs-async-proxy.js\";";
+                        int at = text.IndexOf(lookup, StringComparison.Ordinal);
+                        if (at < 0 || at != text.LastIndexOf(lookup, StringComparison.Ordinal))
+                            throw new InvalidOperationException("Unexpected vendor SQLite proxy lookup.");
+                        // The qualified app worker URL has no sqlite3.dir query
+                        // option and there is no document/currentScript in it.
+                        text = text.Replace(lookup, "opfsUtil.proxyUri = \"" + link("lib/sqlite/sqlite3-opfs-async-proxy.js") + "\";");
+                    }
+                    else if (name != "lib/sqlite/sqlite3-opfs-async-proxy.js") text = dependency.Replace(text, match => {
                         var resolved = RelativePath(client, Path.GetFullPath(Path.Combine(client, Path.GetDirectoryName(name) ?? "", match.Groups["path"].Value))).Replace('\\', '/');
                         return match.Groups["q"].Value + link(resolved) + match.Groups["q"].Value;
                     });
-                    if (name == "js/logicCache.mjs" || name == "js/logicCacheBroker.mjs" || name == "js/logicCacheOwner.mjs")
+                    if (name == "js/logicCache.mjs" || name == "js/logicCacheWorker.mjs")
                         text = "const applicationVersion = '" + identity + "';\n" + text;
-                    if (name == "js/logicCacheOwner.mjs") text = text.Replace("__LOGIC_SQLITE_WASM_URL__", link("lib/sqlite/sqlite3.wasm"));
+                    if (name == "js/logicCacheWorker.mjs") text = text.Replace("__LOGIC_SQLITE_WASM_URL__", link("lib/sqlite/sqlite3.wasm"));
                     bytes = Encoding.UTF8.GetBytes(text);
                 }
                 // Content distinction is a physical storage concern, not a custom URL fingerprint.

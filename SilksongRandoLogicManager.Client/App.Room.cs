@@ -16,7 +16,7 @@ public partial class App
     private object? roomWorkspaceOwner;
     private object? roomLoadOwner;
     private RoomVisitLoad? initialRoom;
-    public sealed record RoomVisitLoad(Guid RoomId, RoomVisitEntry? Entry, RoomMapContextView? Map, long EntryStarted);
+    public sealed record RoomVisitLoad(Guid RoomId, RoomVisitEntry? Entry, AcceptedMapRead<RoomMapContextView>? Map, long EntryStarted);
     private Func<Task>? roomReconcileFreshness;
     private Func<bool>? roomBlocksUnattendedReplacement;
     private bool RoomDepartureBlocked => roomSwitch is not null || roomLoadOwner is not null;
@@ -26,17 +26,17 @@ public partial class App
         initialRoom = null;
         return value?.RoomId == room ? value : null;
     }
-    private async Task LoadInitialRoomAsync()
+    private async Task LoadInitialRoomAsync(RequiredMapRead requiredMap)
     {
         if (RoomRoute(Navigation.ToBaseRelativePath(Navigation.Uri)) is not { } room) return;
-        initialRoom = await LoadRoomVisitAsync(this, room, () => !disposed && RoomRoute(Navigation.ToBaseRelativePath(Navigation.Uri)) == room, lifetime.Token,
+        initialRoom = await LoadRoomVisitAsync(this, room, () => !disposed && RoomRoute(Navigation.ToBaseRelativePath(Navigation.Uri)) == room, lifetime.Token, requiredMap,
             value => ReportInitialProgressAsync(value, observeRoomMap: value.Phase == InitialLoadingPhase.Map), PreparationContext.Startup);
     }
-    public Task<RoomVisitLoad?> LoadRoomVisitAsync(object owner, Guid room, Func<bool> owns, CancellationToken token,
+    internal Task<RoomVisitLoad?> LoadRoomVisitAsync(object owner, Guid room, Func<bool> owns, CancellationToken token, RequiredMapRead requiredMap,
         Func<InitialCatalogueProgress, Task>? initialProgress = null)
-        => LoadRoomVisitAsync(owner, room, owns, token, initialProgress, PreparationContext.Ordinary);
+        => LoadRoomVisitAsync(owner, room, owns, token, requiredMap, initialProgress, PreparationContext.Ordinary);
 
-    private async Task<RoomVisitLoad?> LoadRoomVisitAsync(object owner, Guid room, Func<bool> owns, CancellationToken token,
+    private async Task<RoomVisitLoad?> LoadRoomVisitAsync(object owner, Guid room, Func<bool> owns, CancellationToken token, RequiredMapRead requiredMap,
         Func<InitialCatalogueProgress, Task>? initialProgress, PreparationContext context)
     {
         if (!CanInteract || errorOpen || roomLoadOwner is not null || !owns()) return null;
@@ -55,7 +55,7 @@ public partial class App
         using var timing = OperationTiming.Start("room.entry.reads", parent: roomEntryObservation.Id);
         try
         {
-            var result = await ReadRoomVisitAsync(room, entryStarted, () => CanInteract && ReferenceEquals(roomLoadOwner, owner) && owns(), token, initialProgress, context);
+            var result = await ReadRoomVisitAsync(room, entryStarted, () => CanInteract && ReferenceEquals(roomLoadOwner, owner) && owns(), token, requiredMap, initialProgress, context);
             timing.End(result is null ? TimingOutcome.Retired : result.Entry is null ? TimingOutcome.Missing : TimingOutcome.Complete);
             if (result?.Entry is null) EndObservation(result is null ? TimingOutcome.Retired : TimingOutcome.Missing);
             return result;
@@ -67,12 +67,12 @@ public partial class App
             if (!disposed) { StateHasChanged(); await DrainRefreshAsync(); }
         }
     }
-    private async Task<RoomVisitLoad?> ReadRoomVisitAsync(Guid room, long entryStarted, Func<bool> owns, CancellationToken token,
+    private async Task<RoomVisitLoad?> ReadRoomVisitAsync(Guid room, long entryStarted, Func<bool> owns, CancellationToken token, RequiredMapRead requiredMap,
         Func<InitialCatalogueProgress, Task>? initialProgress, PreparationContext context)
     {
         using var timing = OperationTiming.Start("room.entry.document-map");
         if (initialProgress is not null) await initialProgress(new(InitialLoadingPhase.Room));
-        var opened = await Catalogue.OpenRoomAsync(room, Guid.NewGuid(), owns, token, context);
+        var opened = await Catalogue.OpenRoomAsync(room, Guid.NewGuid(), owns, token, context, requiredMap);
         if (!owns() || token.IsCancellationRequested) return null;
         if (opened is null)
         {
@@ -85,15 +85,15 @@ public partial class App
         RoomDocumentReconciliation.Validate(opened.Document);
         using var mapTiming = OperationTiming.Start("room.map.combined-read-decode-preparation");
         if (initialProgress is not null) await initialProgress(new(InitialLoadingPhase.Map));
-        var map = await Catalogue.LoadRoomVisitMapAsync(room, owns, token, context);
-        if (!owns() || token.IsCancellationRequested) return null;
-        if (map is null) throw new InvalidOperationException("The selected room context could not be loaded.");
-        if (map.RoomId != room || (map.State == RoomMapContextState.Ready) != (map.Surface is not null)
-            || map.Surface is { } surface && (surface.Context.CurrentRoomId != room || !surface.Context.IsRoomContext))
+        var preparedMap = await Catalogue.LoadRoomMapAsync(room, owns, token, context, requiredMap);
+        if (!owns() || token.IsCancellationRequested || Runtime.Retired) return null;
+        if (preparedMap is null) return null; // the owning runtime/visit retired
+        var map = preparedMap.View;
+        if (!map.MatchesRoom(room))
             throw new System.Text.Json.JsonException("Wrong initial room map context.");
         mapTiming.End();
         timing.End();
-        return new(room, opened, map, entryStarted);
+        return new(room, opened, preparedMap, entryStarted);
     }
     public void RegisterRoomWorkspace(object owner, Func<bool> blocksReplacement, Func<Task> reconcileFreshness, Func<RoomActionState> actions)
     {
@@ -124,10 +124,11 @@ public partial class App
     {
         await DrainRefreshAsync();
     }
-    public async Task ReportRoomErrorAsync(Exception exception, string message)
+    public Task ReportRoomErrorAsync(Exception exception, string message) => ReportRoomErrorAsync(exception, message, null);
+    internal async Task ReportRoomErrorAsync(Exception exception, string message, RequiredMapRead? requiredMap)
     {
         Console.Error.WriteLine(exception);
-        await FailAsync(new ReadFailure(message, null, exception), false);
+        await FailReadAsync(exception, message, requiredMap);
         if (!disposed) StateHasChanged();
     }
     public async Task ReportHistoryWarningAsync(string? warning)

@@ -52,11 +52,12 @@ public partial class App
     private async Task PrepareRoomEntryAsync(RoomEntryNavigation attempt, LocationChangingContext context, Guid room, bool sceneCompletion)
     {
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken, lifetime.Token);
+        using var requiredMap = new RequiredMapRead(() => OwnsRoomEntryNavigation(attempt, context) && !cancellation.IsCancellationRequested);
         attempt.ReadCancellation = cancellation;
         executingRoomEntry = attempt;
         try
         {
-            var visit = await LoadRoomVisitAsync(attempt, room, () => OwnsRoomEntryNavigation(attempt, context), cancellation.Token);
+            var visit = await LoadRoomVisitAsync(attempt, room, () => OwnsRoomEntryNavigation(attempt, context), cancellation.Token, requiredMap);
             if (!OwnsRoomEntryNavigation(attempt, context) || !RoomEntrySourceAvailable(sceneCompletion) || visit is null)
             {
                 context.PreventNavigation();
@@ -74,7 +75,7 @@ public partial class App
         {
             context.PreventNavigation();
             if (OwnsRoomEntryNavigation(attempt, context))
-                await ReportRoomErrorAsync(exception, "The room and its context could not be loaded. No editing workspace has been opened.");
+                await ReportRoomErrorAsync(exception, "The room and its context could not be loaded. No editing workspace has been opened.", requiredMap);
         }
         finally
         {

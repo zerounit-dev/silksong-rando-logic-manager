@@ -6,11 +6,13 @@ namespace SilksongRandoLogicManager.Client.Components;
 
 public partial class RoomWorkspaceEditor
 {
-    [Parameter, EditorRequired] public RoomMapContextView MapContext { get; set; } = null!;
+    [Parameter, EditorRequired] public AcceptedMapRead<RoomMapContextView> MapContext { get; set; } = null!;
     private RoomMapContextView roomMap = null!;
     private MapLinksDialog? mapLinks;
     private bool roomLinksOpen, roomLinksOpening, mapReloadNeeded;
-    private bool mapReloadFailed;
+    private bool mapPresentationFailed, mapAcquisitionFailed, mapActionFailed, mapOverlayFailed;
+    private bool VisibleMapOverlay => Current && browserReady && showMapContext && !Archived && !externalRoomDeleted;
+    private bool mapReloadFailed => mapPresentationFailed || mapAcquisitionFailed || mapActionFailed || mapOverlayFailed;
     private int mapReloadsInFlight;
     private long mapGeneration;
     private long roomArtworkRefresh;
@@ -19,24 +21,32 @@ public partial class RoomWorkspaceEditor
     {
         if (Current) roomArtworkFailed = !available;
     }
-    private string? observedMapState;
+    private object? observedMap, observedLocalMap;
     private void LocalRoomMapChanged()
     {
-        if (!Current || Catalogue.ConfirmedMapStateId is not { } state || state == observedMapState) return;
-        _ = AdoptLocalRoomMapAsync();
+        if (!VisibleMapOverlay) Catalogue.RemoveMapOverlayHost(this);
+        if (!Current || Archived || externalRoomDeleted || mapReloadsInFlight != 0) return;
+        _ = AdoptRoomMapAsync();
     }
-    private async Task AdoptLocalRoomMapAsync()
+    private async Task AdoptRoomMapAsync()
     {
-        try { if (Current && !Archived) await ReloadRoomMapAsync(); }
-        catch (OperationCanceledException) when (!Current) { }
+        try
+        {
+            if (!ReferenceEquals(Catalogue.ConfirmedMapWitness, observedLocalMap))
+            { observedLocalMap = Catalogue.ConfirmedMapWitness; mapReloadNeeded = false; }
+            if (!ReferenceEquals(Catalogue.ConfirmedSurfaceWitness, observedMap) && Catalogue.ProjectRoomMap(Entry.RoomId) is { } value)
+            { InstallRoomMap(value); StateHasChanged(); }
+            if (mapAcquisitionFailed != Catalogue.RetainedMapReplacementFailed)
+            { mapAcquisitionFailed = Catalogue.RetainedMapReplacementFailed; StateHasChanged(); }
+            if (mapOverlayFailed != Catalogue.MapOverlayUnavailable)
+            { mapOverlayFailed = Catalogue.MapOverlayUnavailable; StateHasChanged(); }
+        }
         catch (Exception error)
         {
-            if (Current)
-            {
-                mapReloadNeeded = mapReloadFailed = true;
-                StateHasChanged();
-                await Shell.ReportRoomErrorAsync(error, "The room map could not be refreshed. The preceding sampled map has been retained.");
-            }
+            if (!Current || Archived || externalRoomDeleted) return;
+            mapPresentationFailed = true;
+            StateHasChanged();
+            await Shell.ReportRoomErrorAsync(error, "The room map could not be refreshed. The preceding sampled map has been retained.");
         }
     }
     private IJSObjectReference? mapHeightOwner;
@@ -172,76 +182,62 @@ public partial class RoomWorkspaceEditor
         Shell.NavigateRoomAction(this, $"/rooms/{target:D}", () => Current && mapGeneration == generation
             && Catalogue.Rooms.TryGetValue(target, out var room) && !room.Header.Observation.IsArchived);
     }
-    private void InstallRoomMap(RoomMapContextView value)
+    private void InstallRoomMap(AcceptedMapRead<RoomMapContextView> prepared)
     {
-        if (value.RoomId != Entry.RoomId || (value.State == RoomMapContextState.Ready) != (value.Surface is not null)
-            || value.Surface is { } surface && (surface.Context.CurrentRoomId != value.RoomId || !surface.Context.IsRoomContext))
+        var value = prepared.View;
+        if (!value.MatchesRoom(Entry.RoomId))
             throw new System.Text.Json.JsonException("Wrong room map context.");
-        roomMap = value; mapGeneration++;
-        mapReloadFailed = false;
+        roomMap = value; observedMap = prepared.Witness; mapGeneration++;
+        mapPresentationFailed = false;
     }
     private async Task OpenRoomLinksAsync(AreaMapSurface.MapLinkContextIntent intent)
     {
         if (!Current || AuthoringBlocked || mapLinks is null) return;
         roomLinksOpening = roomLinksOpen = true;
+        using var requiredMap = new RequiredMapRead(() => Current && roomLinksOpening);
         try
         {
             await Shell.RememberLandingInitiatorAsync();
-            if (Current && Shell.CanInteract && !await mapLinks.OpenAsync(intent)) roomLinksOpen = false;
+            if (Current && Shell.CanInteract && !await mapLinks.OpenAsync(intent, requiredMap)) roomLinksOpen = false;
         }
-        catch (Exception exception) { roomLinksOpen = false; if (Current) await Shell.ReportRoomErrorAsync(exception, "Map links could not be loaded."); }
+        catch (Exception exception) { roomLinksOpen = false; if (Current) await Shell.ReportRoomErrorAsync(exception, "Map links could not be loaded.", requiredMap); }
         finally { roomLinksOpening = false; if (Current) { StateHasChanged(); await Shell.DrainRoomRefreshAsync(); } }
     }
     private async Task ReloadRoomMapAsync()
     {
-        var targetState = Catalogue.ConfirmedMapStateId;
-        mapReloadNeeded = true;
+        bool Owns() => Current && !Archived && !externalRoomDeleted;
         mapReloadsInFlight++;
         if (Current) StateHasChanged();
         try
         {
-            var value = await Catalogue.LoadRoomMapAsync(Entry.RoomId, () => Current, lifetime.Token);
-            if (Current && value is not null)
-            { InstallRoomMap(value); observedMapState = targetState; mapReloadNeeded = false; }
+            var value = await Catalogue.RefreshRoomMapAsync(Entry.RoomId, Owns, lifetime.Token);
+            if (Owns() && value is not null)
+            {
+                if (ReferenceEquals(value.Witness, Catalogue.ConfirmedSurfaceWitness))
+                { InstallRoomMap(value); mapReloadNeeded = false; }
+                mapActionFailed = false;
+                roomArtworkRefresh++;
+                Catalogue.SetMapOverlayHost(this, () => VisibleMapOverlay, retry: true);
+            }
         }
-        catch
+        catch (Exception exception)
         {
-            if (Current) mapReloadFailed = true;
-            throw;
+            if (Owns())
+            {
+                if (exception is not (ReadAttemptFault or LocalPublicationReadinessFailure)) mapActionFailed = true;
+                await Shell.ReportRoomErrorAsync(exception, "The room map could not be refreshed. The preceding sampled map has been retained.");
+            }
         }
         finally
         {
             mapReloadsInFlight--;
             if (Current) StateHasChanged();
+            LocalRoomMapChanged();
         }
     }
-    private async Task RetryRoomMapAsync(bool explicitRefresh = false)
-    {
-        if (!Current || !Shell.CanUseRoom || roomLinksOpen || imageBusy || explicitRefresh && mapReloadsInFlight != 0) return;
-        mapReloadsInFlight++;
-        StateHasChanged();
-        try
-        {
-            var value = explicitRefresh
-                ? await Catalogue.RefreshRoomMapAsync(Entry.RoomId, () => Current, lifetime.Token)
-                : await Catalogue.LoadRoomMapAsync(Entry.RoomId, () => Current, lifetime.Token);
-            if (Current && value is not null)
-            {
-                InstallRoomMap(value);
-                if (explicitRefresh) roomArtworkRefresh++;
-                mapReloadNeeded = false;
-            }
-        }
-        catch (Exception exception)
-        {
-            if (Current)
-            {
-                mapReloadFailed = true;
-                await Shell.ReportRoomErrorAsync(exception, "The room map could not be refreshed. The preceding sampled map has been retained.");
-            }
-        }
-        finally { mapReloadsInFlight--; if (Current) StateHasChanged(); }
-    }
+    private Task RetryRoomMapAsync() =>
+        !Current || !Shell.CanUseRoom || Archived || externalRoomDeleted || roomLinksOpen || imageBusy || mapReloadsInFlight != 0
+            ? Task.CompletedTask : ReloadRoomMapAsync();
     private async Task RoomLinksClosedAsync(bool changed)
     {
         roomLinksOpen = false;

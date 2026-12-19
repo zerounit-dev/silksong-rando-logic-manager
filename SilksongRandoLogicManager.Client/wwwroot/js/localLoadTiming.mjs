@@ -11,11 +11,11 @@ export function workerSummary(value) {
         return { executionMs, queueMs, statements, rows, cells, sourceValues, namedRows, extractionMs };
     } catch { return null; }
 }
-export function record(realm, stage, name, request, broker, outcome, wall = null, summary = null) {
+export function record(realm, stage, name, request, outcome, wall = null, summary = null) {
     try {
         const counts = workerSummary(summary);
         const metric = (value, milliseconds = false) => !Number.isFinite(value) || value < 0 || value > Number.MAX_SAFE_INTEGER
             ? 'unavailable' : milliseconds ? value.toFixed(1) : value;
-        console.log(`[v3-local-load] realm=${realm} stage=${stage} query=${name} request=${Number.isSafeInteger(request) && request > 0 ? request : 'unavailable'} broker-request=${Number.isSafeInteger(broker) && broker > 0 ? broker : 'unavailable'} broker-mapping-available=${Number.isSafeInteger(broker) && broker > 0} outcome=${outcome} wall-ms=${metric(wall, true)} worker-summary-available=${counts !== null} worker-execution-before-response-post-wall-ms=${metric(counts?.executionMs, true)} queue-wall-ms=${metric(counts?.queueMs, true)} sql-starts=${metric(counts?.statements)} sql-rows=${metric(counts?.rows)} sql-selected-values=${metric(counts?.cells)} named-source-value-reads=${metric(counts?.sourceValues)} named-output-rows=${metric(counts?.namedRows)} inclusive-extraction-wall-ms=${metric(counts?.extractionMs, true)}`);
+        console.log(`[v3-local-load] realm=${realm} stage=${stage} query=${name} request=${Number.isSafeInteger(request) && request > 0 ? request : 'unavailable'} outcome=${outcome} wall-ms=${metric(wall, true)} worker-summary-available=${counts !== null} worker-execution-before-response-post-wall-ms=${metric(counts?.executionMs, true)} queue-wall-ms=${metric(counts?.queueMs, true)} sql-starts=${metric(counts?.statements)} sql-rows=${metric(counts?.rows)} sql-selected-values=${metric(counts?.cells)} named-source-value-reads=${metric(counts?.sourceValues)} named-output-rows=${metric(counts?.namedRows)} inclusive-extraction-wall-ms=${metric(counts?.extractionMs, true)}`);
     } catch { } // Console/formatting must never replace the real result.
 }

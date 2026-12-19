@@ -9,34 +9,59 @@ internal sealed class LogicCacheHistory
 {
     private sealed record Entry(DateTime ChangedUtc, bool Deleted);
     private readonly Dictionary<(LogicCacheTable Table, string Key), Entry> latest = [];
+    private readonly MapGeometryPreparation? geometry;
     private LogicCacheCheckpoint checkpoint;
     internal LogicCacheSql.SchemaManifest Schema { get; }
     internal AppliedCompletionIndex Completion { get; }
-    internal LogicCacheCheckpoint Checkpoint => checkpoint;
+    internal LogicCacheCheckpoint Checkpoint => geometry?.Current is { } current
+        ? checkpoint with { MapGeometryStartedUtc = current.Version.StartedUtc } : checkpoint;
 
-    internal LogicCacheHistory(LogicCacheSql.SchemaManifest schema, AppliedCompletionIndex completion)
+    internal LogicCacheHistory(LogicCacheSql.SchemaManifest schema, AppliedCompletionIndex completion,
+        MapGeometryPreparation? geometry = null)
     {
         Schema = schema;
         Completion = completion;
         var started = DateTime.UtcNow;
         checkpoint = new(1, Guid.NewGuid(), started, started, LogicCacheSql.Fingerprint(schema));
+        this.geometry = geometry;
+        if (geometry is not null) geometry.Register(geometry.Reserve(checkpoint.RunId));
     }
 
+    internal async Task<bool> GeometryAffectedAsync(Data.LogicDbContext db,
+        IReadOnlyList<LogicChangeCapture.Change> final, CancellationToken token) =>
+        geometry is { CoverageLost: false } && await MapGeometryChanges.AffectsAsync(db, final, token);
+
+    internal MapGeometryPreparation.Registration? ReserveGeometry() =>
+        geometry is { CoverageLost: false } owner ? owner.Reserve(checkpoint.RunId) : null;
+    internal void InvalidateUncertainGeometry() => geometry?.LoseCoverage();
+
     internal void PublishCommitted(IReadOnlyList<LogicChangeCapture.Change> changes,
-        AppliedCompletionIndex.Pending completion)
+        AppliedCompletionIndex.Pending completion, MapGeometryPreparation.Registration? preparedGeometry)
     {
-        completion.PublishCommitted();
-        if (changes.Count == 0) return;
-        var now = DateTime.UtcNow;
-        foreach (var change in changes)
-            latest[(change.Table, change.Key)] = new(now, change.After is null);
-        checkpoint = checkpoint with { ThroughUtc = now };
+        try
+        {
+            completion.PublishCommitted();
+            if (changes.Count == 0) return;
+            var now = DateTime.UtcNow;
+            foreach (var change in changes)
+                latest[(change.Table, change.Key)] = new(now, change.After is null);
+            checkpoint = checkpoint with { ThroughUtc = now };
+        }
+        catch
+        {
+            // A committed write with failed cache publication must neither
+            // certify the old contour nor expose a new stamp with incomplete
+            // patch coverage. The original reliable receipt still stands.
+            if (preparedGeometry is not null) InvalidateUncertainGeometry();
+            throw;
+        }
+        if (preparedGeometry is not null) geometry!.Register(preparedGeometry);
     }
 
     internal async Task<LogicCacheChanges> ReadAsync(SqliteConnection connection,
         SqliteTransaction transaction, LogicCacheCheckpoint? known, CancellationToken token)
     {
-        var through = checkpoint;
+        var through = Checkpoint;
         if (known is null || known.Format != through.Format || known.RunId != through.RunId
             || known.Schema != through.Schema || known.StartedUtc != through.StartedUtc
             || known.ThroughUtc < through.StartedUtc || known.ThroughUtc > through.ThroughUtc)

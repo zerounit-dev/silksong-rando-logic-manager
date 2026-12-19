@@ -1,29 +1,89 @@
-// Final named-read extraction, called only after the owner's release/state/CAS
-// admission. No storage lifetime, synchronization cells or business rules live here.
-// Each scalar is read directly from SQLite into a named result, never a cell graph.
+// Fixed local result layouts paired with LocalNamedReadReader. Nothing here owns
+// storage, synchronization or feature admission. Every section writes as it reads.
 const quote = name => `"${name.replaceAll('"', '""')}"`;
 const vocabulary = ['Predicates', 'Crests', 'Methods', 'Items', 'Countables', 'Souls'];
 const children = ['Subrooms', 'RoomTransitions', 'SubroomConnections', 'CheckLocations', 'RequirementExplanations'];
+const orderedChildren = new Set([...children, ...vocabulary.map(x => `Requirement${x}`)]);
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+const utf8 = new TextEncoder();
 
-export function extractNamedQuery(db, sqlite, request, current, observation = null, clock = () => performance.now()) {
-    const c = sqlite.capi;
-    function select(table, names, map, where = '', bind = [], ordered = true, accept = null) {
+export class NamedPayloadEncodingError extends Error {}
+class Writer {
+    bytes = new Uint8Array(4096);
+    view = new DataView(this.bytes.buffer);
+    used = 0;
+    reserve(n) {
+        const at = this.used, end = at + n;
+        // .NET byte[] and the signed widths used by this layout.
+        if (end > 0x7fffffff) throw new NamedPayloadEncodingError('The named local result exceeds the byte-array boundary.');
+        if (end > this.bytes.length) {
+            try {
+                const next = new Uint8Array(Math.max(end, Math.min(this.bytes.length * 2, 0x7fffffff)));
+                next.set(this.bytes);
+                this.bytes = next;
+                this.view = new DataView(next.buffer);
+            } catch (cause) { throw new NamedPayloadEncodingError('Could not allocate the named local result.', { cause }); }
+        }
+        this.used = end;
+        return at;
+    }
+    byte(x) { const at = this.reserve(1); this.view.setUint8(at, x); }
+    int(x) { const at = this.reserve(4); this.view.setInt32(at, x, true); }
+    long(x) { const at = this.reserve(8); this.view.setBigInt64(at, x, true); }
+    real(x) {
+        if (x === null) this.byte(0);
+        else if (typeof x === 'bigint') { this.byte(1); this.long(x); }
+        else {
+            this.byte(2);
+            const at = this.reserve(8);
+            this.view.setFloat64(at, x === 0 ? 0 : x, true); // Former Number.toString normalized -0.
+        }
+    }
+    text(x) {
+        if (x === null) { this.int(-1); return; }
+        // The pinned SQLite getString already decodes the source with TextDecoder.
+        if (!x.length) { this.int(0); return; }
+        const at = this.reserve(4);
+        // Common ASCII path needs one byte per code unit, not a temporary array.
+        for (let offset = 0; offset < x.length;) {
+            const start = this.reserve(x.length - offset);
+            const result = utf8.encodeInto(x.slice(offset), this.bytes.subarray(start));
+            this.used = start + result.written;
+            if (result.read === 0) {
+                this.reserve(Math.max(4, this.bytes.length - start + 1));
+                this.used = start;
+            }
+            offset += result.read;
+        }
+        this.view.setInt32(at, this.used - at - 4, true);
+    }
+    list(emit) {
+        const at = this.reserve(4);
+        const count = emit();
+        if (count > 0x7fffffff) throw new NamedPayloadEncodingError('Too many named local rows.');
+        this.view.setInt32(at, count, true);
+    }
+    finish() {
+        try { return this.bytes.buffer.slice(0, this.used); }
+        catch (cause) { throw new NamedPayloadEncodingError('Could not finish the named local result.', { cause }); }
+    }
+}
+
+export function extractNamedQuery(db, sqlite, request, observation = null, clock = () => performance.now()) {
+    const c = sqlite.capi, w = new Writer();
+    function select(table, names, emit, where = '', bind = [], ordered = true) {
         const started = observation ? clock() : 0;
         if (observation) observation.statements++;
         const order = !ordered ? '' : ['Rooms', 'RoomGroups'].includes(table) ? 'ORDER BY SortOrder,FriendlyName,Id'
-            : [...children, ...vocabulary.map(x => `Requirement${x}`)].includes(table) ? 'ORDER BY SortOrder,Id' : '';
+            : orderedChildren.has(table) ? 'ORDER BY SortOrder,Id' : '';
         const statement = db.prepare(`SELECT ${names.map(quote).join(',')} FROM ${quote(table)} ${where} ${order}`);
         try {
             if (bind.length) statement.bind(bind);
-            const result = [];
-            // Fixed source columns, resolved once per statement. This accessor never
-            // leaves the worker or stores a second representation of a source row.
             const indexes = new Map(names.map((name, index) => [name, index]));
             function index(name) {
                 const i = indexes.get(name);
                 if (i === undefined) throw new Error('Missing named SQLite source column.');
-                if (observation) observation.sourceValues = (observation.sourceValues ?? 0) + 1;
+                if (observation) observation.sourceValues++;
                 return i;
             }
             function type(i) { return c.sqlite3_column_type(statement.pointer, i); }
@@ -32,7 +92,9 @@ export function extractNamedQuery(db, sqlite, request, current, observation = nu
                 const i = index(name), t = type(i);
                 if (nullable && t === c.SQLITE_NULL) return null;
                 if (t !== c.SQLITE_TEXT) return invalid();
-                return statement.getString(i);
+                const value = statement.getString(i);
+                if (typeof value !== 'string') return invalid();
+                return value;
             }
             function integer(name, nullable = false) {
                 const i = index(name), t = type(i);
@@ -42,188 +104,197 @@ export function extractNamedQuery(db, sqlite, request, current, observation = nu
             }
             const r = {
                 text, integer,
-                int(name) { const x = integer(name); if (x < -2147483648n || x > 2147483647n) return invalid(); return Number(x); },
-                bool(name, nullable = false) { const x = integer(name, nullable); if (x === null) return null;
-                    if (x !== 0n && x !== 1n) return invalid(); return x === 1n; },
-                real(name, nullable = false) {
+                s(name) { w.text(text(name)); },
+                n(name) { w.text(text(name, true)); },
+                l(name) { w.long(integer(name)); },
+                i(name) { const x = integer(name); if (x < -2147483648n || x > 2147483647n) invalid(); w.int(Number(x)); },
+                b(name, nullable = false) {
+                    const x = integer(name, nullable);
+                    if (x !== null && x !== 0n && x !== 1n) invalid();
+                    w.byte(x === null ? 2 : Number(x));
+                    return x === 1n;
+                },
+                d(name, nullable = false) {
                     const i = index(name), t = type(i);
-                    if (nullable && t === c.SQLITE_NULL) return null;
-                    if (t === c.SQLITE_INTEGER) return c.sqlite3_column_int64(statement.pointer, i).toString();
-                    if (t !== c.SQLITE_FLOAT) return invalid();
-                    // Infinities stay strings; JSON must never replace them with null.
-                    return statement.getFloat(i).toString();
+                    if (nullable && t === c.SQLITE_NULL) w.real(null);
+                    else if (t === c.SQLITE_INTEGER) w.real(c.sqlite3_column_int64(statement.pointer, i));
+                    else if (t === c.SQLITE_FLOAT) w.real(statement.getFloat(i));
+                    else invalid();
                 }
             };
+            let count = 0;
             while (statement.step()) {
                 if (observation) { observation.rows++; observation.cells += names.length; }
-                const item = map(r);
-                if (accept) accept(item, r);
-                else result.push(item);
-                if (observation) {
-                    observation.namedRows = (observation.namedRows ?? 0) + 1;
-                }
+                emit(r, count++);
+                if (observation) observation.namedRows++;
             }
-            return result;
+            return count;
         } finally {
             try { statement.finalize(); }
             finally { if (observation) observation.extractionMs += clock() - started; }
         }
     }
+    const list = (...args) => w.list(() => select(...args));
     const groupNames = ['Id','FriendlyName','SortOrder','ZoneReferenceText','ResolvedMapZoneId','IsVirtual','UpdatedUtc'];
-    const group = r => ({ id: r.text('Id'), friendlyName: r.text('FriendlyName'), sortOrder: r.int('SortOrder'),
-        zoneReferenceText: r.text('ZoneReferenceText', true), resolvedMapZoneId: r.text('ResolvedMapZoneId', true),
-        isVirtual: r.bool('IsVirtual'), updatedUtc: r.text('UpdatedUtc') });
-    const groups = (where = '', bind = []) => select('RoomGroups', groupNames, group, where, bind);
+    function groups(where = '', bind = []) {
+        list('RoomGroups', groupNames, r => {
+            r.s('Id'); r.s('FriendlyName'); r.i('SortOrder'); r.n('ZoneReferenceText');
+            r.n('ResolvedMapZoneId'); r.b('IsVirtual'); r.s('UpdatedUtc');
+        }, where, bind);
+    }
     function definitions() {
-        const result = {};
         for (const kind of vocabulary) {
             const predicate = kind === 'Predicates', output = predicate ? 'OutputSyntax' : 'OutputValue';
-            result[kind.toLowerCase()] = select(`Requirement${kind}`,
-                ['Id','Name','Category','SortOrder','Aliases', ...(predicate ? ['InputSyntax'] : []), output,'Notes'],
-                r => ({ id: r.text('Id'), name: r.text('Name'), category: r.text('Category', true), sortOrder: r.int('SortOrder'),
-                    aliases: r.text('Aliases'), inputSyntax: predicate ? r.text('InputSyntax') : null,
-                    output: r.text(output), notes: r.text('Notes') }));
+            list(`Requirement${kind}`, ['Id','Name','Category','SortOrder','Aliases', ...(predicate ? ['InputSyntax'] : []), output,'Notes'], r => {
+                r.s('Id'); r.s('Name'); r.n('Category'); r.i('SortOrder'); r.s('Aliases');
+                if (predicate) r.s('InputSyntax');
+                r.s(output); r.s('Notes');
+            });
         }
-        return result;
     }
-    const inventory = ordered => select('Rooms', ['Id','CacheFlagUtc','CompletionStatus'], r => ({ id: r.text('Id'),
-        cacheFlagUtc: r.integer('CacheFlagUtc').toString(), completionStatus: r.int('CompletionStatus') }), '', [], ordered);
-    const row = r => ({ entityId: r.text('Id'), updatedUtc: r.text('UpdatedUtc'), isArchived: r.bool('IsArchived') });
+    function inventory(ordered, known = null, changed = null) {
+        list('Rooms', ['Id','CacheFlagUtc','CompletionStatus'], r => {
+            const id = r.text('Id'), flag = r.integer('CacheFlagUtc');
+            w.text(id); w.long(flag); r.i('CompletionStatus');
+            if (known && known.get(id.toUpperCase()) !== flag) changed.push(id);
+        }, '', [], ordered);
+    }
+    const boundsNames = ['DisplayMinX','DisplayMinY','DisplayMaxX','DisplayMaxY'];
     const metadataNames = ['InGameId','InGamePositionX','InGamePositionY','InGamePositionZ','LocalPositionX','LocalPositionY','LocalPositionZ','AnnotationSceneUnitX','AnnotationSceneUnitY'];
-    const metadata = r => ({ inGameId: r.text('InGameId', true), inGamePositionX: r.real('InGamePositionX', true),
-        inGamePositionY: r.real('InGamePositionY', true), inGamePositionZ: r.real('InGamePositionZ', true),
-        localPositionX: r.real('LocalPositionX', true), localPositionY: r.real('LocalPositionY', true), localPositionZ: r.real('LocalPositionZ', true),
-        annotationSceneUnitX: r.real('AnnotationSceneUnitX', true), annotationSceneUnitY: r.real('AnnotationSceneUnitY', true) });
+    const metadata = r => {
+        r.n('InGameId');
+        for (let i = 1; i < metadataNames.length; i++) r.d(metadataNames[i], true);
+    };
     const imageNames = ['SceneMinX','SceneMinY','SceneMaxX','SceneMaxY','SceneImagePixelsPerUnitX','SceneImagePixelsPerUnitY',
         'SceneImagePixelOffsetX','SceneImagePixelOffsetY','UseSceneImage','UseUploadedSceneImage','IsSceneImageStale','SceneImageOriginalHash','SceneImageCropHash'];
+
     switch (request.name) {
-        case 'inventory': return { state: current, rooms: inventory(false) };
-        case 'vocabulary': return { state: current, vocabulary: definitions() };
+        case 'inventory': inventory(false); break;
+        case 'vocabulary': definitions(); break;
         case 'catalogue': {
             if (!Array.isArray(request.knownRooms)) throw new Error('Missing retained Room observations.');
-            const known = new Map();
+            const known = new Map(), changed = [];
             for (const room of request.knownRooms) {
                 if (!uuid(room.id) || typeof room.cacheFlagUtc !== 'string' || !/^[0-9]+$/.test(room.cacheFlagUtc) ||
                     known.has(room.id.toUpperCase())) throw new Error('Invalid retained Room observation.');
-                known.set(room.id.toUpperCase(), room.cacheFlagUtc);
+                known.set(room.id.toUpperCase(), room.cacheFlagUtc.length > 1 && room.cacheFlagUtc[0] === '0' ? null : BigInt(room.cacheFlagUtc));
             }
-            const all = inventory(true);
-            const changed = all.filter(x => known.get(x.id.toUpperCase()) !== x.cacheFlagUtc).map(x => x.id);
-            function selected(table, names, map, accept) {
-                const key = table === 'Rooms' ? 'Id' : 'RoomId';
-                for (let at = 0; at < changed.length; at += 100) {
-                    const batch = changed.slice(at, at + 100);
-                    select(table, names, map, `WHERE ${key} IN (${batch.map(() => '?').join(',')})`, batch, true, accept);
-                }
-            }
-            const requirements = (r, archived) => archived ? null : r.text('Requirements');
-            const rooms = [], owners = new Map();
-            const result = { state: current, inventory: all, groups: groups(), vocabulary: definitions(), rooms };
-            selected('Rooms', ['Id','CacheFlagUtc','IsArchived','FriendlyName','ReferenceId','InGameId','RoomGroupId','SortOrder','CompletionStatus',
-                    'UseSceneImage','UseUploadedSceneImage','IsSceneImageStale','SceneImagePixelsPerUnitX','SceneImagePixelsPerUnitY'], r => {
-                    const id = r.text('Id');
-                    return { transitions: [], connections: [], checks: [],
-                        observation: { roomId: id, cacheFlagUtc: r.integer('CacheFlagUtc').toString() },
-                        identity: { entityId: id, isArchived: r.bool('IsArchived') },
-                        values: { friendlyName: r.text('FriendlyName'), referenceId: r.text('ReferenceId'), inGameId: r.text('InGameId', true) },
-                        roomGroupId: r.text('RoomGroupId', true), sortOrder: r.int('SortOrder'), completionStatus: r.int('CompletionStatus'),
-                        sceneImage: { useSceneImage: r.bool('UseSceneImage'), useUploadedSceneImage: r.bool('UseUploadedSceneImage'), stale: r.bool('IsSceneImageStale'),
-                            pixelsPerUnitX: r.real('SceneImagePixelsPerUnitX', true), pixelsPerUnitY: r.real('SceneImagePixelsPerUnitY', true) } };
-                }, room => {
-                    owners.set(room.observation.roomId.toUpperCase(), room);
-                    rooms.push(room);
+            inventory(true, known, changed);
+            groups();
+            definitions();
+            function selected(table, names, emit) {
+                w.list(() => {
+                    const key = table === 'Rooms' ? 'Id' : 'RoomId';
+                    let count = 0;
+                    for (let at = 0; at < changed.length; at += 100) {
+                        const batch = changed.slice(at, at + 100);
+                        count += select(table, names, (r, index) => emit(r, count + index),
+                            `WHERE ${key} IN (${batch.map(() => '?').join(',')})`, batch);
+                    }
+                    return count;
                 });
-            const attach = family => (item, r) => {
-                const owner = owners.get(r.text('RoomId').toUpperCase());
-                if (!owner) throw new Error('Global-purpose row lacks its selected owner.');
-                owner[family].push(item);
-            };
+            }
+            const owners = new Map();
+            selected('Rooms', ['Id','CacheFlagUtc','IsArchived','FriendlyName','ReferenceId','InGameId','RoomGroupId','SortOrder','CompletionStatus',
+                'UseSceneImage','UseUploadedSceneImage','IsSceneImageStale','SceneImagePixelsPerUnitX','SceneImagePixelsPerUnitY'], (r, index) => {
+                const id = r.text('Id');
+                owners.set(id.toUpperCase(), index);
+                w.text(id); r.l('CacheFlagUtc'); r.b('IsArchived'); r.s('FriendlyName'); r.s('ReferenceId'); r.n('InGameId');
+                r.n('RoomGroupId'); r.i('SortOrder'); r.i('CompletionStatus');
+                r.b('UseSceneImage'); r.b('UseUploadedSceneImage'); r.b('IsSceneImageStale');
+                r.d('SceneImagePixelsPerUnitX', true); r.d('SceneImagePixelsPerUnitY', true);
+            });
+            function owner(r) {
+                const index = owners.get(r.text('RoomId').toUpperCase());
+                if (index === undefined) throw new Error('Global-purpose row lacks its selected owner.');
+                w.int(index);
+            }
+            const requirements = (r, archived) => w.text(archived ? null : r.text('Requirements'));
             selected('RoomTransitions', ['Id','RoomId','IsArchived','Alias','DestinationRoomReferenceText','DestinationTransitionAliasText',
-                    'ResolvedDestinationRoomId','ResolvedDestinationTransitionId','Requirements'], r => {
-                    const isArchived = r.bool('IsArchived');
-                    return { entityId: r.text('Id'), isArchived, alias: r.text('Alias'),
-                        destinationRoomReferenceText: r.text('DestinationRoomReferenceText', true), destinationTransitionAliasText: r.text('DestinationTransitionAliasText', true),
-                        resolvedDestinationRoomId: r.text('ResolvedDestinationRoomId', true), resolvedDestinationTransitionId: r.text('ResolvedDestinationTransitionId', true),
-                        requirements: requirements(r, isArchived) };
-                }, attach('transitions'));
+                'ResolvedDestinationRoomId','ResolvedDestinationTransitionId','Requirements'], r => {
+                owner(r); r.s('Id'); const archived = r.b('IsArchived'); r.s('Alias');
+                r.n('DestinationRoomReferenceText'); r.n('DestinationTransitionAliasText');
+                r.n('ResolvedDestinationRoomId'); r.n('ResolvedDestinationTransitionId'); requirements(r, archived);
+            });
             selected('SubroomConnections', ['Id','RoomId','IsArchived','Requirements'], r => {
-                    const isArchived = r.bool('IsArchived');
-                    return { entityId: r.text('Id'), isArchived, requirements: requirements(r, isArchived) };
-                }, attach('connections'));
+                owner(r); r.s('Id'); requirements(r, r.b('IsArchived'));
+            });
             selected('CheckLocations', ['Id','RoomId','IsArchived','FriendlyName','Requirements'], r => {
-                    const isArchived = r.bool('IsArchived');
-                    return { entityId: r.text('Id'), isArchived, friendlyName: r.text('FriendlyName'), requirements: requirements(r, isArchived) };
-                }, attach('checks'));
-            return result;
+                owner(r); r.s('Id'); const archived = r.b('IsArchived'); r.s('FriendlyName'); requirements(r, archived);
+            });
+            break;
         }
         case 'maps': {
-            const boundsNames = ['DisplayMinX','DisplayMinY','DisplayMaxX','DisplayMaxY'];
-            const bounds = r => ({ minX: r.real('DisplayMinX', true), minY: r.real('DisplayMinY', true),
-                maxX: r.real('DisplayMaxX', true), maxY: r.real('DisplayMaxY', true) });
-            return { state: current,
-                maps: select('Maps', ['Id','MapWidth','MapHeight','PixelsPerUnit'], r => ({ id: r.text('Id'),
-                    width: r.real('MapWidth'), height: r.real('MapHeight'), pixelsPerUnit: r.real('PixelsPerUnit') })),
-                zones: select('MapZones', ['Id','MapId','InGameId',...boundsNames], r => ({ id: r.text('Id'), mapId: r.text('MapId'), inGameId: r.text('InGameId'), ...bounds(r) })),
-                pieces: select('MapPieces', ['Id','MapZoneId','InGameId','PieceName','RoomReferenceText','ResolvedRoomId',...boundsNames,'DisplayZ','IsDisplayed','DisplayOutline'],
-                    r => ({ id: r.text('Id'), mapZoneId: r.text('MapZoneId'), objectId: r.text('InGameId'), pieceName: r.text('PieceName'),
-                        roomReferenceText: r.text('RoomReferenceText', true), resolvedRoomId: r.text('ResolvedRoomId', true),
-                        ...bounds(r), z: r.real('DisplayZ', true), isDisplayed: r.bool('IsDisplayed'), outline: r.text('DisplayOutline', true) })),
-                artwork: select('MapArtwork', ['Id','ImageSha256'], r => ({ id: r.text('Id'), imageSha256: r.text('ImageSha256') })) };
+            const bounds = r => { for (const name of boundsNames) r.d(name, true); };
+            list('Maps', ['Id','MapWidth','MapHeight','PixelsPerUnit'], r => {
+                r.s('Id'); r.d('MapWidth'); r.d('MapHeight'); r.d('PixelsPerUnit');
+            });
+            list('MapZones', ['Id','MapId','InGameId',...boundsNames], r => {
+                r.s('Id'); r.s('MapId'); r.s('InGameId'); bounds(r);
+            });
+            list('MapPieces', ['Id','MapZoneId','InGameId','PieceName','RoomReferenceText','ResolvedRoomId',...boundsNames,'DisplayZ','IsDisplayed','DisplayOutline'], r => {
+                r.s('Id'); r.s('MapZoneId'); r.s('InGameId'); r.s('PieceName'); bounds(r); r.d('DisplayZ', true);
+                r.b('IsDisplayed'); r.n('DisplayOutline'); r.n('RoomReferenceText'); r.n('ResolvedRoomId');
+            });
+            list('MapArtwork', ['Id','ImageSha256'], r => { r.s('Id'); r.s('ImageSha256'); });
+            break;
         }
         case 'room': {
             if (!uuid(request.roomId)) throw new Error('Invalid local Room identity.');
             const bind = [request.roomId];
-            const rooms = select('Rooms', ['Id','CacheFlagUtc','UpdatedUtc','IsArchived','FriendlyName','ReferenceId','InGameId','Contributors','Comments',
+            let rooms;
+            w.list(() => rooms = select('Rooms', ['Id','CacheFlagUtc','UpdatedUtc','IsArchived','FriendlyName','ReferenceId','InGameId','Contributors','Comments',
                 'RoomGroupId','SortOrder','CompletionStatus',...imageNames], r => {
-                const observed = row(r);
-                return { observation: { roomId: observed.entityId, cacheFlagUtc: r.integer('CacheFlagUtc').toString() }, row: observed,
-                    values: { friendlyName: r.text('FriendlyName'), referenceId: r.text('ReferenceId'), inGameId: r.text('InGameId', true),
-                        contributors: r.text('Contributors', true), comments: r.text('Comments', true) }, roomGroupId: r.text('RoomGroupId', true),
-                    sortOrder: r.int('SortOrder'), completionStatus: r.int('CompletionStatus'),
-                    sceneImage: { minX: r.real('SceneMinX'), minY: r.real('SceneMinY'), maxX: r.real('SceneMaxX', true), maxY: r.real('SceneMaxY', true),
-                        pixelsPerUnitX: r.real('SceneImagePixelsPerUnitX', true), pixelsPerUnitY: r.real('SceneImagePixelsPerUnitY', true),
-                        pixelOffsetX: r.real('SceneImagePixelOffsetX', true), pixelOffsetY: r.real('SceneImagePixelOffsetY', true),
-                        useSceneImage: r.bool('UseSceneImage'), useUploadedSceneImage: r.bool('UseUploadedSceneImage'), stale: r.bool('IsSceneImageStale'),
-                        originalHash: r.text('SceneImageOriginalHash', true), cropHash: r.text('SceneImageCropHash', true), updatedUtc: observed.updatedUtc } };
-            }, 'WHERE Id=? COLLATE NOCASE', bind);
-            const common = ['Id','RoomId','UpdatedUtc','IsArchived','SortOrder'];
-            const child = (table, names, map) => select(table, [...common,...names], r => ({ roomId: r.text('RoomId'), snapshot: map(r) }), 'WHERE RoomId=? COLLATE NOCASE', bind);
-            // Missing Room still validates returned child identity/ownership in C#,
-            // but must not decode unused child bodies or group/document context.
-            if (!rooms.length) {
-                const absent = table => select(table, ['Id','RoomId'], r => ({ id: r.text('Id'), roomId: r.text('RoomId') }), 'WHERE RoomId=? COLLATE NOCASE', bind);
-                return { state: current, rooms, subrooms: absent('Subrooms'), transitions: absent('RoomTransitions'),
-                    connections: absent('SubroomConnections'), checks: absent('CheckLocations'), explanations: absent('RequirementExplanations') };
+                r.s('Id'); r.l('CacheFlagUtc'); r.s('UpdatedUtc'); r.b('IsArchived');
+                r.s('FriendlyName'); r.s('ReferenceId'); r.n('InGameId'); r.n('Contributors'); r.n('Comments');
+                r.n('RoomGroupId'); r.i('SortOrder'); r.i('CompletionStatus'); r.d('SceneMinX'); r.d('SceneMinY');
+                r.d('SceneMaxX', true); r.d('SceneMaxY', true);
+                r.d('SceneImagePixelsPerUnitX', true); r.d('SceneImagePixelsPerUnitY', true);
+                r.d('SceneImagePixelOffsetX', true); r.d('SceneImagePixelOffsetY', true);
+                r.b('UseSceneImage'); r.b('UseUploadedSceneImage'); r.b('IsSceneImageStale');
+                r.n('SceneImageOriginalHash'); r.n('SceneImageCropHash');
+            }, 'WHERE Id=? COLLATE NOCASE', bind));
+            const where = 'WHERE RoomId=? COLLATE NOCASE';
+            if (!rooms) {
+                for (const table of children) list(table, ['Id','RoomId'], r => { r.s('RoomId'); r.s('Id'); }, where, bind);
+                break;
             }
-            return { state: current, rooms,
-                explanations: child('RequirementExplanations', ['FriendlyName','ReferenceId','Link','Notes'], r => ({
-                    observation: row(r), sortOrder: r.int('SortOrder'), values: {
-                        friendlyName: r.text('FriendlyName'), referenceId: r.text('ReferenceId'), link: r.text('Link'), notes: r.text('Notes') } })),
-                subrooms: child('Subrooms', ['FriendlyName','ReferenceId','Notes','SceneUnitX','SceneUnitY','SceneUnitWidth','SceneUnitHeight','EnableAnnotation'], r => ({
-                    observation: row(r), sortOrder: r.int('SortOrder'), values: { friendlyName: r.text('FriendlyName'), referenceId: r.text('ReferenceId'), notes: r.text('Notes', true) },
-                    geometry: { x: r.real('SceneUnitX', true), y: r.real('SceneUnitY', true), width: r.real('SceneUnitWidth', true), height: r.real('SceneUnitHeight', true), enableAnnotation: r.bool('EnableAnnotation') } })),
-                transitions: child('RoomTransitions', ['Alias','FriendlyName','SourceSubroomReferenceText','DestinationRoomReferenceText','DestinationTransitionAliasText',
-                    'Requirements','Notes','IsTodo','IsVerified','IsUnsafeArrival',...metadataNames,'EnableAnnotation','RequirementsParseSucceeded','ResolvedSourceSubroomId','ResolvedDestinationRoomId','ResolvedDestinationTransitionId'], r => ({
-                    observation: row(r), sortOrder: r.int('SortOrder'), values: { alias: r.text('Alias'), friendlyName: r.text('FriendlyName'), sourceSubroomReferenceText: r.text('SourceSubroomReferenceText', true),
-                        destinationRoomReferenceText: r.text('DestinationRoomReferenceText', true), destinationTransitionAliasText: r.text('DestinationTransitionAliasText', true),
-                        requirements: r.text('Requirements'), notes: r.text('Notes'), isTodo: r.bool('IsTodo'), isVerified: r.bool('IsVerified', true), isUnsafeArrival: r.bool('IsUnsafeArrival') },
-                    metadata: metadata(r), enableAnnotation: r.bool('EnableAnnotation'), requirementsParseSucceeded: r.bool('RequirementsParseSucceeded', true),
-                    resolvedSourceSubroomId: r.text('ResolvedSourceSubroomId', true), resolvedDestinationRoomId: r.text('ResolvedDestinationRoomId', true), resolvedDestinationTransitionId: r.text('ResolvedDestinationTransitionId', true) })),
-                connections: child('SubroomConnections', ['Alias','FriendlyName','SourceSubroomReferenceText','DestinationSubroomReferenceText','Requirements','Notes','IsTodo','IsVerified',
-                    'SceneUnitX','SceneUnitY','EnableAnnotation','RequirementsParseSucceeded','ResolvedSourceSubroomId','ResolvedDestinationSubroomId'], r => ({
-                    observation: row(r), sortOrder: r.int('SortOrder'), values: { alias: r.text('Alias'), friendlyName: r.text('FriendlyName'), sourceSubroomReferenceText: r.text('SourceSubroomReferenceText'),
-                        destinationSubroomReferenceText: r.text('DestinationSubroomReferenceText'), requirements: r.text('Requirements'), notes: r.text('Notes'), isTodo: r.bool('IsTodo'), isVerified: r.bool('IsVerified', true) },
-                    sceneUnitX: r.real('SceneUnitX', true), sceneUnitY: r.real('SceneUnitY', true), enableAnnotation: r.bool('EnableAnnotation'), requirementsParseSucceeded: r.bool('RequirementsParseSucceeded', true),
-                    resolvedSourceSubroomId: r.text('ResolvedSourceSubroomId', true), resolvedDestinationSubroomId: r.text('ResolvedDestinationSubroomId', true) })),
-                checks: child('CheckLocations', ['FriendlyName','SubroomReferenceText','Requirements','Notes','LocationType','IsTodo','IsVerified',...metadataNames,
-                    'EnableAnnotation','RequirementsParseSucceeded','ResolvedSubroomId'], r => ({ observation: row(r), sortOrder: r.int('SortOrder'),
-                    values: { friendlyName: r.text('FriendlyName'), subroomReferenceText: r.text('SubroomReferenceText', true), requirements: r.text('Requirements'), notes: r.text('Notes'),
-                        locationType: r.text('LocationType', true), isTodo: r.bool('IsTodo'), isVerified: r.bool('IsVerified', true) }, metadata: metadata(r),
-                    enableAnnotation: r.bool('EnableAnnotation'), requirementsParseSucceeded: r.bool('RequirementsParseSucceeded', true), resolvedSubroomId: r.text('ResolvedSubroomId', true) })),
-                groups: groups('WHERE Id IN (SELECT RoomGroupId FROM Rooms WHERE Id=? COLLATE NOCASE)', bind),
-                roomOrder: select('Rooms', ['Id'], r => r.text('Id')),
-                groupOrder: select('RoomGroups', ['Id'], r => r.text('Id')) };
+            const common = ['Id','RoomId','UpdatedUtc','IsArchived','SortOrder'];
+            const child = (table, names, emit) => list(table, [...common,...names], r => {
+                r.s('RoomId'); r.s('Id'); r.s('UpdatedUtc'); r.b('IsArchived'); r.i('SortOrder'); emit(r);
+            }, where, bind);
+            child('RequirementExplanations', ['FriendlyName','ReferenceId','Link','Notes'], r => {
+                r.s('FriendlyName'); r.s('ReferenceId'); r.s('Link'); r.s('Notes');
+            });
+            child('Subrooms', ['FriendlyName','ReferenceId','Notes','SceneUnitX','SceneUnitY','SceneUnitWidth','SceneUnitHeight','EnableAnnotation'], r => {
+                r.s('FriendlyName'); r.s('ReferenceId'); r.n('Notes'); r.d('SceneUnitX', true); r.d('SceneUnitY', true);
+                r.d('SceneUnitWidth', true); r.d('SceneUnitHeight', true); r.b('EnableAnnotation');
+            });
+            child('RoomTransitions', ['Alias','FriendlyName','SourceSubroomReferenceText','DestinationRoomReferenceText','DestinationTransitionAliasText',
+                'Requirements','Notes','IsTodo','IsVerified','IsUnsafeArrival',...metadataNames,'EnableAnnotation','RequirementsParseSucceeded',
+                'ResolvedSourceSubroomId','ResolvedDestinationRoomId','ResolvedDestinationTransitionId'], r => {
+                r.s('Alias'); r.s('FriendlyName'); r.n('SourceSubroomReferenceText'); r.n('DestinationRoomReferenceText'); r.n('DestinationTransitionAliasText');
+                r.s('Requirements'); r.s('Notes'); r.b('IsTodo'); r.b('IsVerified', true); r.b('IsUnsafeArrival'); metadata(r);
+                r.b('EnableAnnotation'); r.b('RequirementsParseSucceeded', true);
+                r.n('ResolvedSourceSubroomId'); r.n('ResolvedDestinationRoomId'); r.n('ResolvedDestinationTransitionId');
+            });
+            child('SubroomConnections', ['Alias','FriendlyName','SourceSubroomReferenceText','DestinationSubroomReferenceText','Requirements','Notes','IsTodo','IsVerified',
+                'SceneUnitX','SceneUnitY','EnableAnnotation','RequirementsParseSucceeded','ResolvedSourceSubroomId','ResolvedDestinationSubroomId'], r => {
+                r.s('Alias'); r.s('FriendlyName'); r.s('SourceSubroomReferenceText'); r.s('DestinationSubroomReferenceText');
+                r.s('Requirements'); r.s('Notes'); r.b('IsTodo'); r.b('IsVerified', true); r.d('SceneUnitX', true); r.d('SceneUnitY', true);
+                r.b('EnableAnnotation'); r.b('RequirementsParseSucceeded', true); r.n('ResolvedSourceSubroomId'); r.n('ResolvedDestinationSubroomId');
+            });
+            child('CheckLocations', ['FriendlyName','SubroomReferenceText','Requirements','Notes','LocationType','IsTodo','IsVerified',...metadataNames,
+                'EnableAnnotation','RequirementsParseSucceeded','ResolvedSubroomId'], r => {
+                r.s('FriendlyName'); r.n('SubroomReferenceText'); r.s('Requirements'); r.s('Notes'); r.n('LocationType');
+                r.b('IsTodo'); r.b('IsVerified', true); metadata(r); r.b('EnableAnnotation'); r.b('RequirementsParseSucceeded', true); r.n('ResolvedSubroomId');
+            });
+            groups('WHERE Id IN (SELECT RoomGroupId FROM Rooms WHERE Id=? COLLATE NOCASE)', bind);
+            list('Rooms', ['Id'], r => r.s('Id'));
+            list('RoomGroups', ['Id'], r => r.s('Id'));
+            break;
         }
         default: throw new Error('Unknown named confirmed-cache query.');
     }
+    return w.finish();
 }

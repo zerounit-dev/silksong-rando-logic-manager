@@ -60,8 +60,9 @@ public sealed partial class ConfirmedCatalogue
         => OpenRoomAsync(roomId, visitId, owns, token, PreparationContext.Ordinary);
 
     internal Task<RoomEditing.RoomVisitEntry?> OpenRoomAsync(Guid roomId, Guid visitId, Func<bool> owns, CancellationToken token,
-        PreparationContext context)
-        => PrepareRoomReadAsync(cancellation => OpenPreparedRoomAsync(roomId, visitId, owns, cancellation, context), owns, token, context);
+        PreparationContext context, RequiredMapRead? requiredVisit = null)
+        => PrepareRoomReadAsync(cancellation => OpenPreparedRoomAsync(roomId, visitId, owns, cancellation, context),
+            owns, token, context, requiredVisit: requiredVisit);
 
     private async Task<RoomEditing.RoomVisitEntry?> OpenPreparedRoomAsync(Guid roomId, Guid visitId, Func<bool> owns, CancellationToken token,
         PreparationContext context)

@@ -375,7 +375,7 @@
         decodeTiming.End(TimingOutcome.ResponseDecoded);
         return result;
     }
-    private sealed class SceneApiException(string message, bool corrective, string? trace) : Exception(message)
+    private sealed class SceneApiException(string message, bool corrective, string? trace) : Exception(message), IResponseDiagnosticOnly
     { public bool Corrective => corrective; public string? Trace => trace; }
     public async ValueTask DisposeAsync()
     {

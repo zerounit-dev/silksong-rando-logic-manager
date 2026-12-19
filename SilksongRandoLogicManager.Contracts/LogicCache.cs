@@ -22,7 +22,9 @@ public enum LogicCacheCellType { Null, Integer, Real, Text, Blob }
 public sealed record LogicCacheCell(LogicCacheCellType Type, string? Value);
 
 public sealed record LogicCacheCheckpoint(int Format, Guid RunId, DateTime StartedUtc,
-    DateTime ThroughUtc, string Schema);
+    DateTime ThroughUtc, string Schema, DateTime? MapGeometryStartedUtc = null);
+
+public sealed record MapGeometryVersion(Guid RunId, DateTime StartedUtc);
 
 /// <summary>Values follow Columns exactly and include every persisted column.
 /// Key is the exact persisted Id text, not a re-formatted GUID.</summary>

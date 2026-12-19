@@ -107,7 +107,7 @@ public partial class RoomWorkspaceEditor
                 deferredRoomPull = false;
                 ReconcileSceneSelectionAfterPull();
                 StateHasChanged();
-                if (mapReloadNeeded && !Archived) await RetryRoomMapAsync();
+                if (mapReloadNeeded && !Archived) Catalogue.OfferRetainedMap();
             }
         }
         catch (ConfirmedCatalogue.RoomTrackingUnavailableException)
@@ -132,7 +132,12 @@ public partial class RoomWorkspaceEditor
         }
     }
     private Task RetryRoomPullAsync()
-    { roomPullFailed = false; deferredRoomPull = true; return ReconcileFreshnessAsync(); }
+    {
+        if (!Current || roomPullInFlight) return Task.CompletedTask;
+        roomPullFailed = false;
+        deferredRoomPull = true;
+        return ReconcileFreshnessAsync();
+    }
     private void ReconcileSceneSelectionAfterPull()
     {
         if (sceneSelection is { } selected)

@@ -84,8 +84,10 @@ public partial class RoomWorkspaceEditor
         if (workspace.AdmittedQueue is { } queue) queue.IntentAppended += ObserveAppendedRoomIntent;
         InstallRoomMap(MapContext);
         Catalogue.Changed += LocalRoomMapChanged;
+        Catalogue.MapOverlayChanged += LocalRoomMapChanged;
         Shell.RegisterRoomWorkspace(this, WorkspaceBlocksDeparture, ReconcileFreshnessAsync, RoomQueueActionState);
         Shell.RegisterClientUpdateRisk(this, ClientUpdateWorkAtRisk);
+        LocalRoomMapChanged();
     }
     protected override void OnParametersSet()
     {
@@ -94,6 +96,7 @@ public partial class RoomWorkspaceEditor
     }
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        Catalogue.SetMapOverlayHost(this, () => VisibleMapOverlay, observedMap);
         if (!Current) return;
         // Capture at entry: setup below only requests the enabled DOM rerender.
         var enabledRender = EntryControlsReady && !Shell.GeneralErrorOpen;
@@ -210,6 +213,7 @@ public partial class RoomWorkspaceEditor
         if (!Current || !Shell.CanInteract) return;
         if (showMapContext && workspace.IsAdmitted && !TransferKeyboardBeforeAction()) return;
         showMapContext = !showMapContext;
+        if (!showMapContext) Catalogue.RemoveMapOverlayHost(this);
         await JS.InvokeVoidAsync("saveRoomMapContextVisibility", showMapContext);
     }
     private void Depart(string target) { if (!DepartureBlocked) Navigation.NavigateTo(target); }
@@ -622,6 +626,7 @@ public partial class RoomWorkspaceEditor
         if (disposed) return;
         disposed = true;
         Catalogue.Changed -= LocalRoomMapChanged;
+        Catalogue.MapOverlayChanged -= LocalRoomMapChanged;
         Shell.EndRoomSwitch(Switch, Entry.Owner);
         try { await RetirePresentationAsync(); }
         finally { lifetime.Dispose(); nativeReference?.Dispose(); }

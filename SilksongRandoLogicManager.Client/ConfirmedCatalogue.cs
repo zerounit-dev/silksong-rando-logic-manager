@@ -46,6 +46,7 @@ public sealed partial class ConfirmedCatalogue(HttpClient http, MapDataOwner map
     private long epoch, generation;
     private bool disposed, mutation, queued, forceQueued;
     private Task<bool>? flight;
+    private List<RequiredMapRead>? flightReaders;
     public event Action? Changed;
     public ImmutableDictionary<Guid, ConfirmedRoomFacts> Rooms { get; private set; } = ImmutableDictionary<Guid, ConfirmedRoomFacts>.Empty;
     public RoomEditing.RoomDiagnosticIndex.Facts Diagnostics { get; private set; } = RoomEditing.RoomDiagnosticIndex.Empty;
@@ -65,17 +66,29 @@ public sealed partial class ConfirmedCatalogue(HttpClient http, MapDataOwner map
     public Task RefreshAsync(bool force = false, Func<InitialCatalogueProgress, Task>? initialProgress = null)
         => RefreshAsync(PreparationContext.Ordinary, force, initialProgress);
 
-    internal Task<bool> RefreshAsync(PreparationContext context, bool force = false, Func<InitialCatalogueProgress, Task>? initialProgress = null)
+    internal Task<bool> RefreshAsync(PreparationContext context, bool force = false, Func<InitialCatalogueProgress, Task>? initialProgress = null,
+        RequiredMapRead? requiredVisit = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         runtime.RequireActive();
         if (mutation) { queued = true; forceQueued |= force; return Task.FromResult(false); }
-        if (flight is { IsCompleted: false }) { queued = true; forceQueued |= force; return flight; }
+        if (flight is { IsCompleted: false } running)
+        {
+            if (requiredVisit is not null) flightReaders!.Add(requiredVisit);
+            queued = true; forceQueued |= force; return running;
+        }
         force |= forceQueued; queued = forceQueued = false;
-        return flight = RefreshBatchAsync(force, initialProgress, context);
+        // Presentation association only. A required Room visit can await this
+        // same common leg before it reaches its independent map demand.
+        var readers = new List<RequiredMapRead>();
+        if (requiredVisit is not null) readers.Add(requiredVisit);
+        var pending = RefreshBatchAsync(force, initialProgress, context, readers);
+        flightReaders = readers;
+        return flight = pending;
     }
 
-    private async Task<bool> RefreshBatchAsync(bool force, Func<InitialCatalogueProgress, Task>? initialProgress, PreparationContext context)
+    private async Task<bool> RefreshBatchAsync(bool force, Func<InitialCatalogueProgress, Task>? initialProgress,
+        PreparationContext context, List<RequiredMapRead> readers)
     {
         // At most one coalesced follow-up. Continuous external activity cannot loop.
         if (force)
@@ -83,7 +96,7 @@ public sealed partial class ConfirmedCatalogue(HttpClient http, MapDataOwner map
             await browser.SynchronizeAsync(lifetime.Token);
             await browser.RefreshImagesAsync(lifetime.Token);
         }
-        var adopted = await ReadLocalAsync(initialProgress, context);
+        var adopted = await ReadLocalAsync(readers, initialProgress, context);
         if (!disposed && !mutation && queued)
         {
             var nextForce = forceQueued; queued = forceQueued = false;
@@ -92,13 +105,11 @@ public sealed partial class ConfirmedCatalogue(HttpClient http, MapDataOwner map
                 await browser.SynchronizeAsync(lifetime.Token);
                 await browser.RefreshImagesAsync(lifetime.Token);
             }
-            adopted = await ReadLocalAsync(context: context);
+            adopted = await ReadLocalAsync(readers, context: context);
         }
-        // A real notification may join the last pass after its adoption but
-        // before this flight completes. Consume only a still-unsettled input,
-        // not another generic queued refresh or another forced network read.
+        // Consume only an unsettled local input after the coalesced pass.
         while (adopted ? !HasCurrentLocal || localSettlementPending : CanAdoptLocal)
-            adopted = await ReadLocalAsync(context: context);
+            adopted = await ReadLocalAsync(readers, context: context);
         return adopted;
     }
 
@@ -126,6 +137,7 @@ public sealed partial class ConfirmedCatalogue(HttpClient http, MapDataOwner map
             // was installing native/queue state. Drain its deferred local checkpoint
             // after admission releases, without awaiting SQL for feature success.
             if (!disposed && !runtime.Retired && queued && browser.CanAdoptLocal) _ = PrepareBackgroundLocalAsync();
+            OfferRetainedMap();
         }
     }
 
@@ -136,7 +148,7 @@ public sealed partial class ConfirmedCatalogue(HttpClient http, MapDataOwner map
         internal MutationAdmission(ConfirmedCatalogue store, long owner) { this.store = store; this.owner = owner; }
     }
 
-    public void RetireRuntime() { epoch++; generation++; queued = forceQueued = false; }
+    public void RetireRuntime() { epoch++; generation++; queued = forceQueued = false; mapOverlayHosts.Clear(); RetireMapOverlay(); }
     private bool Owns(long capturedEpoch, long capturedGeneration) => !disposed && !runtime.Retired && capturedEpoch == epoch && capturedGeneration == generation;
     private static ConfirmedManager PrepareManager(ConfirmedVocabulary common) => new(common,
         common.Kinds.Select(kind => kind.ToImmutableDictionary(x => x.Value.Id,
@@ -174,7 +186,7 @@ public sealed partial class ConfirmedCatalogue(HttpClient http, MapDataOwner map
     public void Dispose()
     {
         if (disposed) return;
-        disposed = true; queued = forceQueued = false; epoch++; generation++; lifetime.Cancel(); lifetime.Dispose();
+        disposed = true; queued = forceQueued = false; epoch++; generation++; mapOverlayHosts.Clear(); RetireMapOverlay(); lifetime.Cancel(); lifetime.Dispose();
         if (cacheEventsAttached)
         {
             browser.LocalChanged -= LocalCheckpointChanged;

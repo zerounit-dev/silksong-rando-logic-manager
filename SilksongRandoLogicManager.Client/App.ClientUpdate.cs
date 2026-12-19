@@ -13,6 +13,7 @@ public partial class App
     {
         ClientRuntime.UpdateFailure.RequiredCode => "Application code unavailable",
         ClientRuntime.UpdateFailure.Preparation => "Application not ready",
+        ClientRuntime.UpdateFailure.CacheUnsupported => "Local cache unavailable",
         ClientRuntime.UpdateFailure.ReloadStart => "Reload could not start",
         _ => "Reload required"
     };
@@ -20,6 +21,7 @@ public partial class App
     {
         ClientRuntime.UpdateFailure.RequiredCode => "Required application code could not be loaded. Reload to try loading the application again.",
         ClientRuntime.UpdateFailure.Preparation => "The application could not finish preparing a usable local installation. Try again to reload and prepare it again.",
+        ClientRuntime.UpdateFailure.CacheUnsupported => "This browser or hosting context does not provide the secure storage features the local cache requires.",
         ClientRuntime.UpdateFailure.IntentRead => "This tab could not check whether an application reload was requested. Try again to reload the application.",
         ClientRuntime.UpdateFailure.ReloadStart => "This tab could not start the application reload. Try again.",
         _ => Runtime.ServerVersion is { } server && server != ApplicationBuild.Version

@@ -16,33 +16,36 @@ public partial class Home
     private Guid? openedQuery;
     private bool disposed, loading, openingLinks;
     private long generation, artworkRefresh;
-    private string? observedMapState;
+    private object? observedMap;
     private bool Current => !disposed && Shell.CanInteract && App.IsHomeRoute(Navigation.ToBaseRelativePath(Navigation.Uri));
     private bool ToolsBlocked => loading || openingLinks || !Shell.CanUseLanding(this) || linksOpen;
 
     protected override async Task OnInitializedAsync()
     {
         Catalogue.Changed += LocalMapChanged;
-        landing = Shell.TakeInitialLanding();
-        if (landing is null) await RefreshMapAsync(false);
+        Catalogue.MapOverlayChanged += LocalMapChanged;
+        Navigation.LocationChanged += OverlayLocationChanged;
+        if (Shell.TakeInitialLanding() is { } initial)
+        {
+            (landing, observedMap) = (initial.View, initial.Witness);
+            LocalMapChanged();
+        }
+        else await RefreshMapAsync(false);
     }
 
     private void LocalMapChanged()
     {
-        if (!Current || Catalogue.ConfirmedMapStateId is not { } state || state == observedMapState) return;
+        if (!Current || loading || ReferenceEquals(Catalogue.ConfirmedSurfaceWitness, observedMap)) return;
         _ = AdoptLocalMapAsync(generation);
     }
     private async Task AdoptLocalMapAsync(long operation)
     {
         bool Owns() => Current && operation == generation;
-        var targetState = Catalogue.ConfirmedMapStateId;
         try
         {
-            var value = await Catalogue.LoadLandingAsync(Owns, lifetime.Token);
-            if (Owns() && value is not null)
-            { landing = value; observedMapState = targetState; StateHasChanged(); }
+            if (Catalogue.ProjectLanding() is { } value && Owns() && ReferenceEquals(value.Witness, Catalogue.ConfirmedSurfaceWitness))
+            { (landing, observedMap) = (value.View, value.Witness); StateHasChanged(); }
         }
-        catch (OperationCanceledException) when (!Owns()) { }
         catch (Exception error) { if (Owns()) await Shell.ReportLandingErrorAsync(error, "The map could not be refreshed. The current map, if available, has been retained."); }
     }
 
@@ -60,20 +63,31 @@ public partial class Home
         if (!Current || loading || linksOpen || !Shell.LockLanding(this)) return;
         using var timing = OperationTiming.Start("map.home.combined-read-decode-preparation");
         var operation = ++generation; loading = true;
+        using var requiredMap = new RequiredMapRead(() => Current && operation == generation);
         try
         {
             var value = explicitRefresh
                 ? await Catalogue.RefreshLandingMapAsync(() => Current && operation == generation, lifetime.Token)
-                : await Catalogue.LoadLandingAsync(() => Current && operation == generation, lifetime.Token);
+                : await Catalogue.LoadLandingAsync(() => Current && operation == generation, lifetime.Token, PreparationContext.Ordinary, requiredMap);
             if (Current && operation == generation && value is not null)
             {
-                landing = value;
-                if (explicitRefresh) artworkRefresh++;
+                if (ReferenceEquals(value.Witness, Catalogue.ConfirmedSurfaceWitness))
+                    (landing, observedMap) = (value.View, value.Witness);
+                if (explicitRefresh)
+                {
+                    artworkRefresh++;
+                    Catalogue.SetMapOverlayHost(this, () => Current, retry: true);
+                }
                 timing.End();
             }
         }
-        catch (Exception exception) { if (Current && operation == generation) await Shell.ReportLandingErrorAsync(exception, "The map could not be refreshed. The current map, if available, has been retained."); }
-        finally { if (operation == generation) loading = false; await Shell.ReleaseLandingAsync(this); }
+        catch (Exception exception) { if (Current && operation == generation) await Shell.ReportLandingErrorAsync(exception, "The map could not be refreshed. The current map, if available, has been retained.", requiredMap); }
+        finally
+        {
+            if (operation == generation) loading = false;
+            LocalMapChanged();
+            await Shell.ReleaseLandingAsync(this);
+        }
     }
     private void NavigateRoom(AreaMapSurface.LinkedMapRoomIntent intent)
     { if (Current && !ToolsBlocked && !Shell.NavigationBlocked && !Shell.GeneralErrorOpen) Navigation.NavigateTo($"/rooms/{intent.TargetRoomId}"); }
@@ -82,14 +96,15 @@ public partial class Home
         if (!Current || ToolsBlocked || mapLinks is null || !Shell.LockLanding(this)) return;
         using var timing = OperationTiming.Start("map.home.open-links");
         openingLinks = true;
+        using var requiredMap = new RequiredMapRead(() => Current && openingLinks);
         StateHasChanged();
         try
         {
             await Shell.RememberLandingInitiatorAsync();
-            if (Current) linksOpen = await mapLinks.OpenAsync(intent);
+            if (Current) linksOpen = await mapLinks.OpenAsync(intent, requiredMap);
             timing.End(!Current ? TimingOutcome.Retired : linksOpen ? TimingOutcome.Complete : TimingOutcome.FailedOrRetired);
         }
-        catch (Exception exception) { if (Current) await Shell.ReportLandingErrorAsync(exception, "Map links could not be loaded."); }
+        catch (Exception exception) { if (Current) await Shell.ReportLandingErrorAsync(exception, "Map links could not be loaded.", requiredMap); }
         finally { openingLinks = false; if (!linksOpen) await Shell.ReleaseLandingAsync(this); if (Current) StateHasChanged(); }
     }
     private async Task LinksClosedAsync(bool changed)
@@ -99,14 +114,25 @@ public partial class Home
     }
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        Catalogue.SetMapOverlayHost(this, () => Current, observedMap);
         if (!Current || !Shell.CanInteract) return;
         try { await OpenQueryLinksAsync(); }
         catch (Exception exception) { if (Current && !Shell.GeneralErrorOpen) await Shell.ReportLandingErrorAsync(exception, "The map dialog could not be displayed."); }
     }
+    private void OverlayLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs args)
+    {
+        if (!Current) Catalogue.RemoveMapOverlayHost(this);
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (disposed) return;
-        disposed = true; Catalogue.Changed -= LocalMapChanged; generation++; lifetime.Cancel();
+        disposed = true;
+        Navigation.LocationChanged -= OverlayLocationChanged;
+        Catalogue.RemoveMapOverlayHost(this);
+        Catalogue.Changed -= LocalMapChanged;
+        Catalogue.MapOverlayChanged -= LocalMapChanged;
+        generation++; lifetime.Cancel();
         try { await Shell.ReleaseLandingAsync(this); }
         finally { lifetime.Dispose(); }
     }

@@ -11,11 +11,11 @@
     <header class="map-wireframe-header"><h1>Silksong Logic</h1></header>
     @if (landing is null)
     {
-        @if (loading) { <div class="lp-loading" role="status" aria-label="Loading map"><i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i></div> }
+        @if (loading) { <text>@MapLoading</text> }
     }
     else if (landing.Surface is { } map)
     {
-        <AreaMapSurface View="map" ArtworkRefresh="artworkRefresh" KeyboardActivation="true" LinkedRoomActivated="NavigateRoom" MapLinkRequested="OpenLinksAsync">
+        <AreaMapSurface View="map" OverlayPending="@(landing.State == LandingAreaMapState.LoadingGeometry)" ArtworkRefresh="artworkRefresh" KeyboardActivation="true" LinkedRoomActivated="NavigateRoom" MapLinkRequested="OpenLinksAsync">
             <LeadingControls>@MapTools</LeadingControls>
             <TrailingControls>@RefreshControl</TrailingControls>
         </AreaMapSurface>
@@ -33,6 +33,7 @@
                                  Closed="LinksClosedAsync" Settled="Shell.DrainLandingAsync" />
 
 @code {
+    private RenderFragment MapLoading => @<div class="lp-loading" role="status" aria-label="Loading map"><i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i></div>;
     private RenderFragment MapTools => @<text>
         @if (Shell.NavigationBlocked || Shell.GeneralErrorOpen)
         {

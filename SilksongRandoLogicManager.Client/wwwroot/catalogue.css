@@ -52,8 +52,32 @@ html:has(.load-ui1), body:has(.load-ui1) { min-width: 0; overflow: auto; }
 .room-editor-v2 .room-meta-status > .v3-icon-slot > i { position: absolute; }
 .v3-dialog { box-sizing: border-box; color: inherit; }
 .v3-dialog::backdrop { background: rgb(23 23 23 / 22%); }
-.v3-error[open] { z-index: 3000; }
-.v3-error .v3-diagnostic-details { box-sizing: border-box; width: 100%; min-width: 0; max-block-size: min(40vh, 18rem); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; padding: .5rem; border: 1px solid var(--ui-border-control); font-family: "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
+.v3-error[open] { display: flex; flex-direction: column; overflow: clip; z-index: 3000; }
+.v3-error[open]:not(:modal) { position: fixed; inset-block: 0; block-size: fit-content; max-inline-size: calc(100% - 2rem); }
+.v3-error .v3-diagnostic-report,
+.v3-error .v3-diagnostic-content { display: contents; }
+.v3-error .v3-diagnostic-intro { flex: none; overflow-wrap: anywhere; }
+.v3-error .v3-diagnostic-details { box-sizing: border-box; width: 100%; min-width: 0; min-block-size: 0; max-block-size: min(40vh, 18rem); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; padding: .5rem; border: 1px solid var(--ui-border-control); font-family: "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
+.v3-error .v3-diagnostic-feedback,
+.v3-error .confirmation-actions { flex: none; }
+/* When the introduction competes for height, scroll it with the trace, not
+   around another scrolling box. */
+@media (max-height: 32rem), (max-width: 30rem) and (max-height: 42rem) {
+    .v3-error .v3-diagnostic-content { display: block; min-block-size: 0; overflow: auto; }
+    .v3-error .v3-diagnostic-details { max-block-size: none; overflow: visible; outline-offset: -2px; }
+}
+/* Prioritize the fixed action row over even the feedback reservation when
+   height is tight. Swap the scroll owner without moving/recreating any nodes. */
+@media (max-height: 10rem), (max-width: 18rem) and (max-height: 16rem) {
+    .v3-error .v3-diagnostic-report { display: block; min-block-size: 0; overflow: auto; }
+    .v3-error .v3-diagnostic-content { display: contents; overflow: visible; }
+}
+@media (max-height: 8rem) {
+    .v3-error[open] { padding: .5rem; }
+    .v3-error[open], .v3-error[open]:not(:modal) { max-inline-size: calc(100% - 1rem); }
+    .v3-error .confirmation-actions { gap: .25rem; }
+    .v3-error .confirmation-actions button { min-inline-size: 0; max-inline-size: 100%; line-height: 1.2; overflow-wrap: anywhere; }
+}
 .v3-error .v3-diagnostic-feedback { display: grid; min-width: 0; }
 .v3-error .v3-diagnostic-feedback > p { grid-area: 1 / 1; min-width: 0; overflow-wrap: anywhere; }
 .v3-error .v3-diagnostic-feedback-size { visibility: hidden; user-select: none; pointer-events: none; }

@@ -7,7 +7,7 @@ namespace SilksongRandoLogicManager.Client;
 public partial class App
 {
     private object? landingOwner;
-    private LandingAreaMapView? initialLanding;
+    private AcceptedMapRead<LandingAreaMapView>? initialLanding;
     internal static bool IsHomeRoute(string path) => path.Split('?', '#')[0].Trim('/').Length == 0;
     public bool CanUseLanding(object owner) => CanInteract && !errorOpen && !RoomEntryPreparing && !busy && editor is null && editorLoading is null
         && requirementPageLock is null && sceneOperationOwner is null && (landingOwner is null || ReferenceEquals(landingOwner, owner));
@@ -23,19 +23,20 @@ public partial class App
         if (!disposed) { StateHasChanged(); await DrainRefreshAsync(); }
     }
     public Task DrainLandingAsync() => DrainRefreshAsync();
-    public LandingAreaMapView? TakeInitialLanding()
+    public AcceptedMapRead<LandingAreaMapView>? TakeInitialLanding()
     { var value = initialLanding; initialLanding = null; return value; }
-    private async Task LoadInitialLandingAsync()
+    private async Task LoadInitialLandingAsync(RequiredMapRead requiredMap)
     {
         if (!IsHomeRoute(Navigation.ToBaseRelativePath(Navigation.Uri))) return;
         await ReportInitialProgressAsync(new(InitialLoadingPhase.Map));
         initialLanding = await Catalogue.LoadLandingAsync(() => !disposed && IsHomeRoute(Navigation.ToBaseRelativePath(Navigation.Uri)), lifetime.Token,
-            PreparationContext.Startup);
+            PreparationContext.Startup, requiredMap);
     }
-    public async Task ReportLandingErrorAsync(Exception exception, string message)
+    public Task ReportLandingErrorAsync(Exception exception, string message) => ReportLandingErrorAsync(exception, message, null);
+    internal async Task ReportLandingErrorAsync(Exception exception, string message, RequiredMapRead? requiredMap)
     {
         Console.Error.WriteLine(exception);
-        await FailAsync(new ReadFailure(message, null, exception), false);
+        await FailReadAsync(exception, message, requiredMap);
         if (!disposed) StateHasChanged();
     }
     public Task RememberLandingInitiatorAsync() => module!.InvokeVoidAsync("rememberInitiator").AsTask();

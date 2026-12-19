@@ -81,6 +81,9 @@ builder.Services.AddSingleton<SceneClassificationService>();
 builder.Services.AddScoped<MapLinkService>();
 builder.Services.AddScoped<MapBundleService>();
 builder.Services.AddSingleton<MapArtworkFiles>();
+builder.Services.AddSingleton<MapGeometryPreparation>();
+builder.Services.AddHostedService<MapGeometryPreparation>(services => services.GetRequiredService<MapGeometryPreparation>());
+builder.Services.AddResponseCompression(options => options.EnableForHttps = true);
 builder.Services.AddSingleton<SceneImageFileService>();
 builder.Services.AddScoped<SceneImageCaptureService>();
 builder.Services.AddScoped<RoomImageOperationsService>();
@@ -115,6 +118,38 @@ app.UseConfiguredAccess();
 app.UseRateLimiter();
 app.UseAuthorization();
 app.UseApplicationVersionAdmission();
+app.UseWhen(context => context.GetEndpoint()?.Metadata.GetMetadata<V3CatalogueHttp.MapGeometryResponse>() is not null,
+    branch =>
+    {
+        branch.Use(async (context, next) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            await next();
+        });
+        branch.UseResponseCompression();
+    });
+
+// SharedArrayBuffer is needed only by the V3 document and its SQLite workers.
+// Keep the captured SDK routes, authentication, redirects, tools and APIs as-is.
+var databaseWorkerPath = new PathString(ApplicationModules.Url("js/logicCacheWorker.mjs"));
+var databaseIoPath = new PathString(ApplicationModules.Url("lib/sqlite/sqlite3-opfs-async-proxy.js"));
+var browserCacheDocument = new object();
+app.Use(async (context, next) =>
+{
+    var path = context.Request.Path;
+    var document = context.GetEndpoint()?.Metadata.Contains(browserCacheDocument) == true || path == "/index.html";
+    if (document || path == databaseWorkerPath || path == databaseIoPath)
+        context.Response.OnStarting(() =>
+        {
+            if (context.Response.StatusCode is >= 200 and < 300 or StatusCodes.Status304NotModified)
+            {
+                context.Response.Headers["Cross-Origin-Embedder-Policy"] = "require-corp";
+                if (document) context.Response.Headers["Cross-Origin-Opener-Policy"] = "same-origin";
+            }
+            return Task.CompletedTask;
+        });
+    await next();
+});
 
 await app.InitializeAccountsAsync();
 await using (var scope = app.Services.CreateAsyncScope())
@@ -129,7 +164,7 @@ await using (var scope = app.Services.CreateAsyncScope())
         (Microsoft.Data.Sqlite.SqliteConnection)dbContext.Database.GetDbConnection(),
         (Microsoft.Data.Sqlite.SqliteTransaction)initialization.GetDbTransaction(), CancellationToken.None);
     await initialization.CommitAsync();
-    publication.InitializeCache(manifest, completion);
+    publication.InitializeCache(manifest, completion, app.Services.GetRequiredService<MapGeometryPreparation>());
     // Dispose the committed initialization transaction before pinning the observed baseline.
     await initialization.DisposeAsync();
     await publication.InitializeRecordHistoryAsync(app.Services.GetRequiredService<RecordHistoryStore>(), dbContext, manifest);
@@ -161,7 +196,7 @@ app.MapAccountHttp();
 app.MapV3Catalogue();
 app.MapPublishingReview();
 
-app.MapFallbackToFile("{*path:nonfile:clientUi}", "index.html");
+app.MapFallbackToFile("{*path:nonfile:clientUi}", "index.html").WithMetadata(browserCacheDocument);
 
 app.MapStaticAssets();
 app.MapGet(MapArtworkFiles.Route, MapArtworkFiles.DownloadAsync).RequireAuthorization(AccessPolicies.Normal);

@@ -12,7 +12,7 @@ public sealed class ClientRuntime(IJSRuntime js)
     public string? ServerVersion { get; private set; }
     public bool Installing { get; private set; }
     public bool Discarding { get; private set; }
-    public enum UpdateFailure { Preparation, RequiredCode, IntentRead, ReloadStart }
+    public enum UpdateFailure { Preparation, RequiredCode, IntentRead, ReloadStart, CacheUnsupported }
     public UpdateFailure? InstallationFailure { get; private set; }
     public bool WorkAtRetirement { get; private set; } = true;
     private bool installIntentRead, installationStartup, intentStartedDocument, automaticAttempted, observingRetirement;
