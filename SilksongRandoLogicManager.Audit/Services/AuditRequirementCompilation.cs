@@ -61,7 +61,7 @@ internal sealed class AuditRequirementCompilation
                     break;
                 case AuditProgramKind.Application: result = compiled[node.Children[0]]; break;
                 case AuditProgramKind.AuthoredAnd: result = Combine(compiled[node.Children[0]], compiled[node.Children[1]], token); break;
-                case AuditProgramKind.BoundAll: case AuditProgramKind.Route:
+                case AuditProgramKind.BoundAll: case AuditProgramKind.LaneProduct:
                     result = Free(); foreach (var child in node.Children) result = Combine(result, compiled[child], token); break;
                 case AuditProgramKind.Alternative:
                     var admitted = Arena.False; var cases = new Dictionary<AuditConditionKey, Dictionary<int, AuditRelation>>();

@@ -17,7 +17,7 @@ public sealed partial class SceneDumpParser
 
     public SceneDumpReview ParseForWorkbench(Stream stream) => ParseCore(stream, true);
 
-    private SceneDumpReview ParseCore(Stream stream, bool readPlacement, bool captureSyntaxValidated = false)
+    private SceneDumpReview ParseCore(Stream stream, bool readPlacement, bool captureSyntaxValidated = false, bool readFishing = false)
     {
         priorSpawnerHierarchy = null;
         ArgumentNullException.ThrowIfNull(stream);
@@ -33,6 +33,8 @@ public sealed partial class SceneDumpParser
         checkFsms = readPlacement ? new(ReferenceEqualityComparer.Instance) : null;
         checkComponentClaims = readPlacement ? new(ReferenceEqualityComparer.Instance) : null;
         checkOwnerClaims = readPlacement ? new(ReferenceEqualityComparer.Instance) : null;
+        fishingFsms = readFishing ? new(ReferenceEqualityComparer.Instance) : null;
+        fishingIncompleteChildren = readFishing ? [] : null;
 
         using var limited = new ByteLimitedStream(stream, MaximumBytes);
         using var text = new StreamReader(limited, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 8192, leaveOpen: true);
@@ -103,6 +105,7 @@ public sealed partial class SceneDumpParser
         };
         ScenePlacementWorldResolver.Apply(review);
         SceneEnemySpawnNotesResolver.Apply(review);
+        if (readFishing) ResolveFishing(review);
         return review;
     }
 
@@ -458,6 +461,7 @@ public sealed partial class SceneDumpParser
         if (placementIdentities is { } capture)
             capture.Objects.Add(node.Id, new(placementObject && componentsReliable && childrenReliable &&
                 instanceId is int and not 0 && !string.IsNullOrWhiteSpace(name) && !IsMissingEvidence(name), placementPoint));
+        if (!childrenReliable) fishingIncompleteChildren?.Add(node.Id);
         if (checkOwnerClaims is not null)
             checkOwnerClaims.Add(node, new(checkNames!, checkLocators!, checkOwners!,
                 checkUnknownComponents || !members.Contains("components"), uniqueComponentArray, validCheckOwner, checkScene,
@@ -614,8 +618,9 @@ public sealed partial class SceneDumpParser
                 var dataClaim = fleaData is null ? null : new FleaComponentData();
                 if (dataClaim is not null) fleaData!.Add(dataClaim);
                 evidence.CheckDataObject = json.Peek() == '{';
-                checkFields = checkComponents is not null && (type.Length == 0 || CheckComponentFields.ContainsKey(type))
-                    ? new("component", type.Length == 0 ? null : type) : null;
+                checkFields = checkComponents is not null && (type.Length == 0 || CheckComponentFields.ContainsKey(type) ||
+                    fishingFsms is not null && type is (FishingRegion or FishingLava))
+                    ? new("component", type.Length == 0 ? null : type, fishingFsms is not null) : null;
                 var fsmCount = evidence.CheckFsmDeclarations;
                 ScanComponentData(evidence, false, true, $"{context}.data", fleaDataClaim: dataClaim, check: checkFields);
                 if (checkFsms is not null && fsmCount == evidence.CheckFsmDeclarations)
@@ -696,6 +701,8 @@ public sealed partial class SceneDumpParser
                 // data.fsm members (including malformed ones) cannot supply a fact.
                 if (type == "PlayMakerFSM" && evidence.CheckFsmDeclarations == 1 && evidence.CheckFsm is { } checkFsm)
                     checkFsms!.Add(component, checkFsm);
+                if (type == "PlayMakerFSM" && evidence.CheckFsmDeclarations == 1 && evidence.FishingFsm is { } fishingFsm)
+                    fishingFsms!.Add(component, fishingFsm);
             }
         }
         return component;
@@ -943,6 +950,7 @@ public sealed partial class SceneDumpParser
 
     private sealed class SceneComponentEvidence
     {
+        public FishingFsm? FishingFsm;
         public CheckFsm? CheckFsm;
         public int CheckFsmDeclarations;
         public bool CheckFsmNameUnknown;
@@ -1001,6 +1009,7 @@ public sealed partial class SceneDumpParser
         string? fsmName = null, startState = null;
         var global = new ActivationState();
         List<PlacementState> placementStates = [];
+        FishingRouteClaims? fishingRoutes = null;
         var placementStateNames = new HashSet<string>(StringComparer.Ordinal);
         Dictionary<string, CheckState?>? checkStates = checkFsms is null ? null : new(StringComparer.Ordinal);
         List<CheckState>? checkStateClaims = checkFsms is null ? null : [];
@@ -1029,7 +1038,11 @@ public sealed partial class SceneDumpParser
                 return;
             }
             if (property == "activeStateName") { activeState = WorldText(activationHeader, allowEmpty: true); return; }
-            if (property == "variables") { activationVariables = ReadActivationVariables(flea); return; }
+            if (property == "variables")
+            {
+                activationVariables = ReadActivationVariables(flea, fishingFsms is not null && fsmName is (null or Splash or Volt));
+                return;
+            }
             if (property == "handleTriggerEnter2D" && flea is not null)
             {
                 flea.HandlesTrigger = WorldBoolean(new()) is true;
@@ -1054,6 +1067,7 @@ public sealed partial class SceneDumpParser
                 return;
             }
             if (property != "states") { json.SkipValue(); return; }
+            if (fishingFsms is not null && fsmName is (null or Splash)) fishingRoutes = new();
             if (checkStates is not null && json.Peek() != '[') validCheckHeader = false;
             WorldArray(world, () =>
             {
@@ -1068,6 +1082,7 @@ public sealed partial class SceneDumpParser
                 var checkActions = checkStates is null ? null : new List<CheckAction>();
                 var localTouch = flea is null ? null : new FleaTouchTransition();
                 var fleaActions = default(FleaActions);
+                bool fishingActionEnvelope = false;
                 var fleaStateClaims = flea is null ? null : new FleaStateClaims();
                 var stateFields = WorldMembers(tests, stateProperty =>
                 {
@@ -1087,7 +1102,8 @@ public sealed partial class SceneDumpParser
                             placementHeader.Invalid = true;
                     }
                     else if (stateProperty == "actionData")
-                        fleaActions = ParseActionData(component.FsmJournal, tests, stateReads, activation, placementActions, checkActions);
+                        fleaActions = ParseActionData(component.FsmJournal, tests, stateReads, activation, placementActions,
+                            checkActions, out fishingActionEnvelope);
                     else if (stateProperty == "transitions")
                     {
                         if (localTouch is not null) localTouch.Arrays++;
@@ -1095,6 +1111,10 @@ public sealed partial class SceneDumpParser
                     }
                     else json.SkipValue();
                 }, stateHeader);
+                // Keep each readable claim even when the action wrapper or shared table proof fails.
+                fishingRoutes?.Observe(checkNames!, !stateHeader.Invalid && stateFields.Contains("$type") &&
+                    fishingActionEnvelope && activation.ValidCheckActions
+                    ? VerifiedFishingEdges(activation) : null);
                 if (!stateFields.Contains("name") || !stateFields.Contains("actionData")) tests.Invalid = true;
                 world.FsmUncertain |= tests.Invalid || tests.FsmUncertain;
                 world.HasExportError |= tests.HasExportError;
@@ -1131,6 +1151,8 @@ public sealed partial class SceneDumpParser
         if (checkStates is not null && component.PlacementFsmNames.Count == previousFsmNames)
             component.CheckFsmNameUnknown = true;
         if (!fsmFields.Contains("states")) world.Invalid = true;
+        if (fishingFsms is not null && validCheckHeader && fsmFields.Contains("$type"))
+            component.FishingFsm = ProjectFishingFsm(fsmName, startState, global, fishingRoutes, activationVariables);
         component.HasSleepingFleaRescue = flea is not null && fsmName == FleaFsmName && activeState == FleaSleepingState &&
             fsmFields.Contains("$type") && !flea.Invalid && flea.Complete;
         if (!activationHeader.Invalid && activeState is not null && noGlobalTransitions)
@@ -1157,7 +1179,7 @@ public sealed partial class SceneDumpParser
     }
 
     private FleaActions ParseActionData(SceneJournalEvidence evidence, WorldDataEvidence world, List<string> reads, ActivationState activation,
-        List<PlacementAction>? placementActions, List<CheckAction>? checkActions)
+        List<PlacementAction>? placementActions, List<CheckAction>? checkActions, out bool verifiedActionEnvelope)
     {
         List<string?> names = [], parameterNames = [], parameterTypes = [];
         List<bool?> enabled = [];
@@ -1251,6 +1273,7 @@ public sealed partial class SceneDumpParser
                 default: if (!ReadActivationPool(property, activationPools, fleaObjects is not null)) json.SkipValue(); break;
             }
         }, actionHeader, journalBoundary);
+        verifiedActionEnvelope = !actionHeader.Invalid && actionFields.Contains("$type");
         if (checkActions is not null)
         {
             activation.ValidCheckActions = DecodeCheckActions(checkActions, activationPools, placementFields, badPlacementFields, names, enabled, starts,
@@ -1560,6 +1583,7 @@ public sealed class SceneDumpReview(string sceneName, IReadOnlyList<SceneDumpObj
     public SceneUnitSize? SceneUnitSize { get; } = sceneUnitSize;
     public SceneDumpBoundsCandidate? BoundsCandidate { get; internal init; }
     public IReadOnlyList<SceneSpawnerCandidate> Spawners { get; internal set; } = [];
+    public IReadOnlyList<SceneFishingPool> FishingPools { get; internal set; } = [];
 }
 
 public sealed record SceneUnitSize(double Width, double Height);
@@ -1580,6 +1604,7 @@ public sealed class SceneDumpObject(
     public int Depth { get; internal set; }
     public string HierarchyPath { get; internal set; } = string.Empty;
     public string EnemyIdentityPath { get; internal set; } = string.Empty;
+    internal string? PairedEnemyIdentityPath { get; set; }
     public string Name { get; } = name;
     public string? Tag { get; } = tag;
     public int? Layer { get; } = layer;

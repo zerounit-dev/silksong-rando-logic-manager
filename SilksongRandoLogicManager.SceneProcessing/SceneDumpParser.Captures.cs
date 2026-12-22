@@ -13,7 +13,7 @@ public sealed partial class SceneDumpParser
 
     // The workbench already owns these bounded raw buffers. The scan and working
     // reader share them without copying documents or keeping a second object tree.
-    public SceneDumpReview ParseWorkbenchSelection(ArraySegment<byte> first, ArraySegment<byte>? second)
+    public SceneDumpReview ParseWorkbenchSelection(ArraySegment<byte> first, ArraySegment<byte>? second, bool readFishing = false)
     {
         priorSpawnerHierarchy = null;
         if (first.Count + (long)(second?.Count ?? 0) > MaximumBytes)
@@ -22,7 +22,7 @@ public sealed partial class SceneDumpParser
         if (second is null && !StartsWithCombinedMember(first))
         {
             using var stream = Open(first);
-            return ParseForWorkbench(stream);
+            return ParseCore(stream, readPlacement: true, readFishing: readFishing);
         }
 
         try
@@ -47,9 +47,17 @@ public sealed partial class SceneDumpParser
 
             ValidateSameLoad(load, ready, separatelySelected: second is not null);
             using var stream = Open((ready ?? load).Bytes);
-            var review = ParseCore(stream, readPlacement: true, captureSyntaxValidated: true);
+            var review = ParseCore(stream, readPlacement: true, captureSyntaxValidated: true, readFishing: readFishing);
             if (ready is not null)
-                priorSpawnerHierarchy = Correlate(load, ready);
+            {
+                var prior = Correlate(load, ready);
+                // Keep only the ID override on working objects, regardless of
+                // current classification: any row may be promoted in Explore.
+                foreach (var node in SceneTransport.Flatten(review.RootObjects))
+                    if (prior.Find(node) is { Path: var path } && path != node.EnemyIdentityPath)
+                        node.PairedEnemyIdentityPath = path;
+                priorSpawnerHierarchy = prior;
+            }
             return review;
         }
         catch (JsonException)

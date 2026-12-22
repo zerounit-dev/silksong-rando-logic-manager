@@ -20,13 +20,17 @@ public sealed record SceneLayoutView(bool HasValidBounds, double SceneMinX, doub
     public string? BoundsImageDiagnostic { get; init; }
 }
 public sealed record SceneSubroomFrameView(Guid EntityId, string Label, string? Title, double X, double Y, double Width, double Height);
+public enum SceneCheckDotTone { Default, Environment, Other, Spawner }
 public sealed record SceneMarkerView(Guid EntityId, string Kind, string Label, string? Title, double X, double Y)
 {
     public bool IsEnemy { get; init; }
+    public SceneCheckDotTone CheckDotTone { get; init; }
+    public bool IsOneWayConnection { get; init; }
 }
 /// <summary>Resolved-ID-only live-canvas relationship with complete renderable endpoint geometry.</summary>
 public sealed record SceneRelationshipThreadView(Guid MarkerEntityId, Guid FrameEntityId, double MarkerX, double MarkerY,
     double FrameX, double FrameY, double FrameWidth, double FrameHeight)
 {
     public bool IsOneWayConnection { get; init; }
+    public bool IsCheckLocation { get; init; }
 }

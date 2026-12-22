@@ -104,6 +104,7 @@ public sealed partial class SceneDumpParser
         "unlock" or "tollMachine" or "dialogueFsm" or "targetFSM" or "targetFsm" or
         "m_Target" or "SpawnPrefab" or "CallPlate" or "LeverControl" or "Lever" or "Root" or "giveOnFirstTalk" or "activateObj" or
         "appearAfter" or "extraEffects" or "spriteRenderer" => RefShape,
+        "reelbugGroup" or "reelbugGroupPersistent" => RefShape,
         "wholeParts" or "openChildren" or "unlockables" or "connectedGates" or "fsmGates" or "waves" or
         "RepresentingObjects" or "CallPlates" or "giveOnFirstTalkItems" or "items" => RefListShape,
         "OnPickupStart" or "OnPickup" or "OnPickedUp" or "OnPreviouslyPickedUp" or "OnPickupEnd" or "onBreak" or "onOpen" or "onOpened" or "OnActivated" or
@@ -113,7 +114,7 @@ public sealed partial class SceneDumpParser
         _ => field
     };
 
-    private sealed class CheckFields(string shape, string? componentHint = null)
+    private sealed class CheckFields(string shape, string? componentHint = null, bool readFishing = false)
     {
         private static readonly HashSet<string> RootFields = CheckComponentFields.Values
             .SelectMany(fields => fields).ToHashSet(StringComparer.Ordinal);
@@ -138,7 +139,11 @@ public sealed partial class SceneDumpParser
         {
             if (field == "error") { Error = true; return null; }
             var selected = shape == "component" ? field == "$type" ||
-                (componentHint is null ? RootFields.Contains(field) : CheckComponentFields[componentHint].Contains(field)) :
+                (readFishing && ((componentHint is (null or FishingRegion or FishingLava) &&
+                    field is ("reelbugGroup" or "reelbugGroupPersistent" or "reelbugGroupPersistentChance" or "rejectReelbugLure")) ||
+                    (componentHint is (null or FishingLava) && field == "isLavaFall")) ||
+                 (componentHint is null ? RootFields.Contains(field) :
+                    CheckComponentFields.TryGetValue(componentHint, out var own) && own.Contains(field))) :
                 CheckChildFields.TryGetValue(shape, out var children) && children.Contains(field);
             if (!selected) return null;
             var value = new CheckFields(CheckChildShape(field));

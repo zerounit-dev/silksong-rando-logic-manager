@@ -291,7 +291,7 @@ internal sealed class AuditApplicationBinder(PreparedAuditRoom room, Cancellatio
             kind == AuditBindingKind.Sprint || directionalBody ? AuditDirection.Omitted : ParseDirection(a.Direction), a.Quantity);
         AuditPartPlan Part(AuditPrerequisiteEvidence own, ImmutableArray<int> path, AuditDirection d = AuditDirection.Omitted,
             AuditNameRef? name = null) => new(name is null ? [] : [name], d == AuditDirection.Omitted ? AuditPartRole.Identity : AuditPartRole.Direction,
-                d, own, path, arena[own.Root].Condition);
+                d, own, path);
         var variants = ImmutableArray.CreateBuilder<AuditVisibleVariant>();
         if (direction is not null && named is null)
         {

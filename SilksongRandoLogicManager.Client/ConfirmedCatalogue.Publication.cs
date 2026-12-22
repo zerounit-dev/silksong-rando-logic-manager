@@ -73,6 +73,21 @@ public sealed partial class ConfirmedCatalogue
     // A StateId witnesses the local SQL read, not a later synchronous feature install.
     private object? localInstallProof;
     private bool incorporatingCatalogue;
+
+    internal RoomMetadata? PublishedRoomImage(RoomDocumentObservation observation, bool archived)
+    {
+        // The tab's current observation only vetoes lagging publication. Never
+        // return a raw value that hasn't been installed for this Room revision.
+        if (disposed || RuntimeRetired || incorporatingCatalogue
+            || !Rooms.TryGetValue(observation.RoomId, out var room)
+            || room.Observation != observation || room.Header.Observation.IsArchived != archived
+            || room.Header.Metadata is not { ImageExists: bool published } metadata
+            || !browser.Images.TryGetValue(observation.RoomId, out var current) || current != published)
+            return null;
+
+        return metadata;
+    }
+
     private void Install(Candidate value, Action? incorporate = null, object? localProof = null)
     {
         runtime.RequireActive();

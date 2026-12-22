@@ -2,7 +2,7 @@
 @implements IDisposable
 @inject SceneReviewProjectionService ReviewProjection
 
-<div @ref="previewElement" class="scene-preview" hidden="@Hidden" aria-label="Read-only scene position preview">
+<div @ref="previewElement" class="scene-preview" hidden="@(Hidden || FishingFilter)" aria-label="Read-only scene position preview">
     <svg viewBox="@PreviewViewBox" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Visible scene object positions">
         @if (View.Frame is { } frame)
         {
@@ -36,7 +36,12 @@
 <div class="scene-review-tools" hidden="@Hidden">
     <input class="scene-search" placeholder="search object names" @bind:get="search" @bind:set="SetSearch" @bind:event="oninput" autocomplete="off" aria-label="Search scene object names" />
     <div class="scene-review-filters" aria-label="Filter scene classifications">
-        @foreach (var option in Enum.GetValues<SceneReviewFilter>().Where(option => option != SceneReviewFilter.Spawners || spawnerSources.Count != 0))
+        @foreach (var option in Enum.GetValues<SceneReviewFilter>().Where(option => option switch
+        {
+            SceneReviewFilter.Spawners => spawnerSources.Count != 0,
+            SceneReviewFilter.Fishing => View.FishingEnabled,
+            _ => true
+        }))
         {
             <button type="button" class="@(filter == option ? "active" : null)" aria-pressed="@(filter == option)" @onclick="(() => SetFilter(option))">@option.ToString().ToLowerInvariant()</button>
         }
@@ -48,7 +53,7 @@
 {
     <p class="scene-upload-error" role="alert">@Error</p>
 }
-<div class="scene-review-scroll" hidden="@Hidden">
+<div class="scene-review-scroll" hidden="@(Hidden || FishingFilter)">
     <table class="scene-review-table">
         <thead><tr><th>Object / hierarchy</th><th>Position</th><th>Persistence</th><th>Autoclassification</th><th>Classification</th><th>Disposition</th></tr></thead>
         <tbody>
@@ -79,6 +84,12 @@
         </tbody>
     </table>
 </div>
+@if (!Hidden && FishingFilter)
+{
+    <div class="scene-review-scroll">
+        <SceneFishingReviewPanel SceneName="@View.Review.SceneName" Drafts="VisibleFishing" Frame="View.FishingFrame" ImageUrl="@View.FishingImage" />
+    </div>
+}
 
 @code {
     [Parameter, EditorRequired] public SceneReviewExploreView View { get; set; } = default!;
@@ -107,6 +118,20 @@
     private double PreviewHoverRadius => Math.Max(spatialPreview.Bounds.Width, spatialPreview.Bounds.Height) * .015;
     private bool CanInteract => !retired && preparedReview == View.Review && AcceptReview(View.Review);
     private bool CanEditDraft => CanInteract && AcceptDraft(View.Review);
+    private bool FishingFilter => View.FishingEnabled && filter == SceneReviewFilter.Fishing;
+    private IReadOnlyList<SceneFishingDraft> VisibleFishing
+    {
+        get
+        {
+            var term = search.Trim();
+            return term.Length == 0 ? View.Fishing : View.Fishing.Where(d =>
+                d.Pool.SurfacePath.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                d.Pool.RegionPath?.Contains(term, StringComparison.OrdinalIgnoreCase) == true ||
+                d.Pool.Group?.Contains(term, StringComparison.OrdinalIgnoreCase) == true ||
+                d.Pool.PersistentGroup?.Contains(term, StringComparison.OrdinalIgnoreCase) == true ||
+                d.Title.Contains(term, StringComparison.OrdinalIgnoreCase)).ToArray();
+        }
+    }
 
     public bool TryGetPreviewElement(SceneDumpReview currentReview, out ElementReference element)
     {
@@ -280,5 +305,5 @@
         public int Priority { get; } = priority;
         public bool Matches { get; set; }
     }
-    private enum SceneReviewFilter { All, Unclassified, Classified, Exits, Checks, Enemies, Spawners }
+    private enum SceneReviewFilter { All, Unclassified, Classified, Exits, Checks, Enemies, Spawners, Fishing }
 }

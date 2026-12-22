@@ -64,7 +64,7 @@ public static class RoomEntryProtocol
         _ => false
     });
 
+    // Raw file existence is live presentation evidence, not Room document coverage.
     public static bool Matches(RoomPresentObservation present, RoomCompleteDocument document) =>
-        present.Observation == document.Observation && present.IsArchived == document.Header.Observation.IsArchived
-        && present.Metadata == document.Header.Metadata;
+        present.Observation == document.Observation && present.IsArchived == document.Header.Observation.IsArchived;
 }

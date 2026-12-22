@@ -5,6 +5,7 @@ public static class CheckLocationTypeCatalogue
 {
     public const string Start = "start";
     public const string Spawner = "spawner";
+    public const string Reelbugs = "reelbugs";
 
     private static readonly IReadOnlyList<CheckLocationTypeDefinition> definitions = Array.AsReadOnly(
     new CheckLocationTypeDefinition[]
@@ -22,9 +23,10 @@ public static class CheckLocationTypeCatalogue
         new("bench", "Bench", "environment", "A bench or the persistent availability of a bench facility. It remains a Bench even when payment or another prerequisite is required.", "Whiteward Bench, paid bench unlock", 10, true),
         new("travel", "Travel", "environment", "A travel-network access point or the persistent availability of a travel facility. It remains Travel even when payment or another prerequisite is required.", "Bellway access point, Ventrica access point", 11, true),
         new("lore", "Lore", "environment", "A readable or inspectable world spot whose interaction conveys lore or knowledge rather than awarding a collectible.", "Lore tablet, plaque, inscription, readable record", 12, false),
-        new("event", "Event", "other", "A persistent progression or world-state milestone that has no more specific category.", "Wish start, wish progress, wish completion, rewardless turn-in", 13, true),
-        new(Start, "Start", "other", "An unconditional player starting position, not a persisted completion. Use the assigned node and a free requirement; do not use Start for arrivals gated by progress.", "Opening ledge", 14, false),
-        new("logic-point", "Logic Point", "other", "A virtual, geographically anchored reference used by logic. Reaching or using it does not inherently imply persistent state, an acquisition, combat completion, or a farmable resource.", "Temporary position used only as a logic reference, location-only prerequisite, virtual room reference marker", 15, false)
+        new(Reelbugs, "Reelbugs", "environment", "A world spot where the player can fish. The row represents the spot, not an item picked up there.", "A spot where Hornet can cast a line.", 13, false),
+        new("event", "Event", "other", "A persistent progression or world-state milestone that has no more specific category.", "Wish start, wish progress, wish completion, rewardless turn-in", 14, true),
+        new(Start, "Start", "other", "An unconditional player starting position, not a persisted completion. Use the assigned node and a free requirement; do not use Start for arrivals gated by progress.", "Opening ledge", 15, false),
+        new("logic-point", "Logic Point", "other", "A virtual, geographically anchored reference used by logic. Reaching or using it does not inherently imply persistent state, an acquisition, combat completion, or a farmable resource.", "Temporary position used only as a logic reference, location-only prerequisite, virtual room reference marker", 16, false)
     });
 
     public static IReadOnlyList<CheckLocationTypeDefinition> Definitions => definitions;

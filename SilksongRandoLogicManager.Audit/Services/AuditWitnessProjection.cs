@@ -57,9 +57,9 @@ internal sealed record AuditWitnessProjection(AuditMddArena Arena, AuditRelation
             var descriptor = query.Fields[field]; starts[field] = attributes.Count;
             if (descriptor.Track == AuditWitnessTrack.Full && complete)
                 for (var value = 1; value < joint.Schema.Domains[field]; value++)
-                    attributes.Add(new(new(descriptor.Key, AuditFullRequirementQuery.Decode(descriptor.Key, value)!.Value)));
+                    attributes.Add(new(new(descriptor.Key, AuditConstraintVectorQuery.Decode(descriptor.Key, value)!.Value)));
             else if (descriptor.Track == AuditWitnessTrack.SelectedOwn)
-                attributes.Add(new(new(descriptor.Key, AuditFullRequirementQuery.Decode(descriptor.Key, descriptor.OwnValue!.Value)!.Value)));
+                attributes.Add(new(new(descriptor.Key, AuditConstraintVectorQuery.Decode(descriptor.Key, descriptor.OwnValue!.Value)!.Value)));
             else if (descriptor.Track == AuditWitnessTrack.OriginalEvidence)
                 foreach (var disposition in Enum.GetValues<AuditEvidenceDisposition>())
                     attributes.Add(new(null, new(descriptor.Key, descriptor.RawValue!.Value), descriptor.OwnValue, disposition));
@@ -68,7 +68,7 @@ internal sealed record AuditWitnessProjection(AuditMddArena Arena, AuditRelation
         var memo = new Dictionary<(int Field, int Root, int Full), AuditRelation>();
         bool Supports(AuditConditionKey key, int own, int full)
         {
-            var a = AuditFullRequirementQuery.Decode(key, own); var b = AuditFullRequirementQuery.Decode(key, full);
+            var a = AuditConstraintVectorQuery.Decode(key, own); var b = AuditConstraintVectorQuery.Decode(key, full);
             return a is { } av && b is { } bv && AuditFixedHeaders.CoversSameKey(new(key, av), new(key, bv));
         }
         AuditRelation Emit(int start, int width, int? present, AuditRelation suffix)

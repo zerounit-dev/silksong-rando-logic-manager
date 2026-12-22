@@ -84,7 +84,7 @@
         var alternative = cell.Options.Length > 1;
         string? summary = cell.Summary switch
         { AuditDirectionSummary.Both => "Both", AuditDirectionSummary.Either => "Either", AuditDirectionSummary.Any => "Any", AuditDirectionSummary.All => "All", _ => null };
-        var title = (cell.IncludeCompactTitleHeading ? cell.Header + ": " : "") +
+        var title = cell.Header + ": " +
             string.Join(" OR ", cell.Options.Select(option => OptionName(option, facts)));
         return @<span class="@((body.Length == 0 ? "audit-condition-badge audit-compact-technique " : "audit-joined-requirement audit-compact-requirement ") + (met ? "audit-condition-met" : "audit-condition-missing"))" role="group" aria-label="@title" title="@title">
             <span class="audit-badge-starter"><span class="audit-joined-header audit-condition-label @(met ? "audit-condition-met" : "audit-condition-missing")" aria-hidden="true">@cell.Header</span>@if (body.Length > 0)

@@ -266,9 +266,16 @@ html:has(#app .v3-shell), body:has(#app .v3-shell) { min-width: 0; height: auto;
 .scene-layout-check.scene-layout-enemy { fill: #842029; }
 .scene-layout-connection { fill: #7044be; stroke: #e2d9f3; stroke-width: .12px; cursor: pointer; }
 .scene-layout-connection text { fill: #fff; font-size: 3.75px; font-weight: 700; pointer-events: none; user-select: none; }
+/* Live scene only. The foreground inherits the same fill as its source group. */
+[data-scene-layout-canvas] :is(.scene-layout-exit, .scene-layout-connection) text { font-size: 2.5px; }
+[data-scene-layout-canvas] .scene-layout-check[data-scene-marker-tone="environment"] { fill: #42bd78; }
+[data-scene-layout-canvas] .scene-layout-check[data-scene-marker-tone="other"] { fill: #B8A9FF; }
+[data-scene-layout-canvas] .scene-layout-check[data-scene-marker-tone="spawner"] { fill: #ef8f36; }
+[data-scene-layout-canvas] .scene-layout-connection[data-scene-marker-tone="one-way"] { fill: #aa3276; }
 .scene-layout-subroom-body { fill: rgb(180 185 190 / 42%); stroke: #f8f9fa; stroke-width: 2px; vector-effect: non-scaling-stroke; rx: 2px; }
 .scene-layout-relationship-thread { fill: none; stroke: #ffd700; stroke-width: 2px; opacity: .9; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 1px rgb(0 0 0 / 85%)); pointer-events: none; }
 .scene-layout-relationship-thread.scene-layout-relationship-thread-one-way { stroke: #ff00cc; }
+.scene-layout-relationship-thread.scene-layout-relationship-thread-check { stroke: #FFC46B; }
 .scene-layout-subroom { cursor: pointer; }
 /* RH2 copies visible appearance only; opacity preserves original SVG hit testing
    and prevents translucent fills/labels compositing twice. No original stroke or
@@ -530,6 +537,12 @@ html:has(#app .v3-shell), body:has(#app .v3-shell) { min-width: 0; height: auto;
 .row-actions .action-slot { display: inline-flex; width: 1.35rem; min-width: 1.35rem; justify-content: center; }
 .row-actions button { width: 1.35rem; min-width: 1.35rem; min-height: 1.2rem; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; font-size: .62rem; line-height: 1; }
 .annotation-crosshairs { display: inline-block; }
+.room-editor-v2 .row-actions .annotation-crosshairs.annotation-crosshairs-hidden { position: relative; }
+.room-editor-v2 .row-actions .annotation-crosshairs.annotation-crosshairs-hidden::after {
+    content: ""; position: absolute; pointer-events: none;
+    top: 50%; left: 50%; width: 1.15em; height: .12em; border-radius: 1em;
+    background: currentColor; transform: translate(-50%, -50%) rotate(-45deg);
+}
 .room-editor-v2 .row-actions .annotation-crosshairs.row-target-annotation-unavailable { color: var(--appearance-warning,#ffc107); }
 .room-editor-v2 .row-actions .annotation-crosshairs.row-target-game-unavailable { color: var(--appearance-muted,#adb5bd); }
 .room-editor-v2 .row-actions .annotation-crosshairs.row-target-displaced { color: var(--appearance-info,#0dcaf0); }
@@ -688,6 +701,16 @@ html:has(#app .v3-shell), body:has(#app .v3-shell) { min-width: 0; height: auto;
 .scene-evidence-recorded { color: var(--appearance-muted,#6c757d); }
 .scene-assigned-record { background: var(--appearance-muted-panel,#e2e2df); color: var(--appearance-muted,#67655e); }
 .scene-apply-cell input { accent-color: #198754; }
+.scene-fishing-review .scene-preview { margin: 0 0 .4rem; }
+.scene-fishing-review .scene-reconcile-table .scene-fishing-group { padding-inline-start: 1.1rem; }
+.scene-fishing-review .scene-reconcile-table th:nth-child(3):last-child { width: auto; }
+.scene-fishing-target-choice { flex-wrap: wrap; }
+.scene-fishing-target-choice > select { flex: 1 1 0; min-width: 0; }
+.scene-fishing-target-evidence > summary { width: max-content; list-style: none; color: var(--appearance-muted,#6c757d); cursor: pointer; }
+.scene-fishing-target-evidence > summary::-webkit-details-marker { display: none; }
+.scene-fishing-target-evidence[open] { flex-basis: 100%; min-width: 0; }
+.scene-fishing-findings { margin: 0; padding-inline-start: 1.1rem; font-size: .68rem; overflow-wrap: anywhere; }
+.scene-fishing-findings li + li { margin-block-start: .25rem; }
 .scene-archive-cell input { accent-color: #b8860b; }
 .scene-decision-error, .scene-hidden-change { color: var(--appearance-danger,#842029); display: block; text-decoration: none; }
 .scene-duplicate-target { outline: 1px solid var(--appearance-danger,#842029); outline-offset: -1px; }

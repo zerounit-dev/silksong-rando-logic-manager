@@ -28,6 +28,7 @@
   <ItemGroup>
     <RazorComponent Include="..\Silksong Rando Logic Manager\Silksong Rando Logic Manager\Components\SceneWorkbench.razor" Link="Components\SceneWorkbench.razor" />
     <RazorComponent Include="..\Silksong Rando Logic Manager\Silksong Rando Logic Manager\Components\SceneReviewExplore.razor" Link="Components\SceneReviewExplore.razor" />
+    <RazorComponent Include="..\Silksong Rando Logic Manager\Silksong Rando Logic Manager\Components\SceneFishingReviewPanel.razor" Link="Components\SceneFishingReviewPanel.razor" />
     <RazorComponent Include="..\Silksong Rando Logic Manager\Silksong Rando Logic Manager\Components\RoomEditorV2\SceneContextPanePresentation.razor" Link="Components\RoomEditorV2\SceneContextPanePresentation.razor" />
     <RazorComponent Include="..\Silksong Rando Logic Manager\Silksong Rando Logic Manager\Components\RequirementCatalogue\RequirementSyntaxGuideContent.razor" Link="Components\RequirementCatalogue\RequirementSyntaxGuideContent.razor" />
     <RazorComponent Include="..\Silksong Rando Logic Manager\Silksong Rando Logic Manager\Components\RequirementCatalogue\RequirementSyntaxGuideModal.razor" Link="Components\RequirementCatalogue\RequirementSyntaxGuideModal.razor" />

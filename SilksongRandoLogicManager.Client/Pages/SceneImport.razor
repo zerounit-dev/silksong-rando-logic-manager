@@ -30,7 +30,7 @@
             <button type="button" disabled="@(!App.CanUseScene(this))" @onclick="AcknowledgeUncertainAsync">I checked the existing room; enable an explicit resubmission</button>
         }
         <button class="scene-cancel-button" disabled="@(applying || !App.CanUseScene(this))" @onclick="RestartEvidenceAsync">Restart current-record review</button>
-        <SceneWorkbench @key="reviewKey" Review="review" Preview="evidence.Preview" ForeignMatches="evidence.ForeignMatches" Busy="applying" ApplyUnavailable="uncertain" CanInteract="CanInteract" CanEditDraft="CanEditDraft" Apply="ApplyAsync" Cancelled="CancelReviewAsync" Failed="FailAsync" />
+        <SceneWorkbench @key="reviewKey" Review="review" Preview="evidence.Preview" ForeignMatches="evidence.ForeignMatches" Busy="applying" ApplyUnavailable="uncertain" CanInteract="CanInteract" CanEditDraft="CanEditDraft" FishingEnabled="true" Apply="ApplyAsync" Cancelled="CancelReviewAsync" Failed="FailAsync" />
     }
     else if (review is not null && !preparing)
     {
@@ -178,7 +178,7 @@
         SceneDumpReview parsed;
         var parser = new SceneDumpParser();
         using (var parseTiming = OperationTiming.Start("scene.parse"))
-        { parsed = parser.ParseWorkbenchSelection(buffers[0], buffers.Length == 2 ? buffers[1] : (ArraySegment<byte>?)null); parseTiming.End(); }
+        { parsed = parser.ParseWorkbenchSelection(buffers[0], buffers.Length == 2 ? buffers[1] : (ArraySegment<byte>?)null, readFishing: true); parseTiming.End(); }
         // The parser retains only extracted facts for classification and review.
         Array.Clear(buffers);
         using (var classifyTiming = OperationTiming.Start("scene.classify"))
@@ -193,11 +193,14 @@
     {
         using var timing = OperationTiming.Start("scene.evidence.prepare-read-match");
         var diagnosticGeneration = generation;
-        var keys = SceneTransport.Flatten(parsed.RootObjects).SelectMany(n => new[] { n.Name, n.EnemyIdentityPath }
+        // Include the Enemy key even before a manual classification change so
+        // Explore can reuse this evidence without another preview read.
+        var keys = SceneTransport.Flatten(parsed.RootObjects).SelectMany(n => new[] { n.Name, SceneDumpIdentity.GameId(n, SceneDumpClassification.Enemy) }
             .Concat(n.Components.Select(c => c.ItemDataId))).Where(k => !string.IsNullOrWhiteSpace(k)).Cast<string>().Distinct(StringComparer.Ordinal).ToArray();
         var destinations = SceneTransport.Flatten(parsed.RootObjects).SelectMany(n => n.Components.Where(c => c.Type == "TransitionPoint").Select(c => c.TargetScene))
             .Where(k => !string.IsNullOrWhiteSpace(k)).Cast<string>().Distinct(StringComparer.Ordinal).ToArray();
-        var data = await PostAsync<SceneReviewEvidence>("preview", new ScenePreviewRequest(parsed.SceneName, keys, destinations), token);
+        var data = await PostAsync<SceneReviewEvidence>("preview", new ScenePreviewRequest(parsed.SceneName, keys, destinations)
+            { IncludeFishing = true }, token);
         using var matching = OperationTiming.Start("scene.evidence.match");
         var matches = SceneTransport.Flatten(parsed.RootObjects).Select(n => Match(n, data)).ToArray();
         matching.End();

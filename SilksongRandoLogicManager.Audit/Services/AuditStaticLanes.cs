@@ -111,12 +111,6 @@ internal sealed class AuditStaticLanes
             { var work = Build(child); yield return work; children.AddRange(work.Result); }
             FoldDirections(children); frame.Result = children; yield break;
         }
-        if (node.Kind == AuditProgramKind.Route)
-        {
-            var children = new List<Lane>();
-            foreach (var child in node.Children) { var work = Build(child); yield return work; children.AddRange(work.Result); }
-            frame.Result = children; yield break;
-        }
         if (node.Kind != AuditProgramKind.Alternative) { frame.Result = []; yield break; }
         var branches = new List<List<Lane>>();
         foreach (var child in Flatten(index, AuditProgramKind.Alternative))

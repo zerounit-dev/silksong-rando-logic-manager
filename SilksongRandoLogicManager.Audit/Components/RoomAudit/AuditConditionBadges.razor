@@ -8,13 +8,15 @@
     [Parameter, EditorRequired] public AuditFactContext Context { get; set; } = null!;
 
     private RenderFragment Badges(AuditFactContext facts) => @<span class="audit-condition-badges" aria-label="Scenario requirements">
-    @foreach (var condition in Conditions)
+    @for (var index = 0; index < Conditions.Count; index++)
     {
+        var condition = Conditions[index];
         var met = condition.Matches(facts);
-        @if (Conditions.ToList().IndexOf(condition) > 0) { <span aria-hidden="true">+</span> }
-        <span class="audit-condition-badge @AuditRequirementGroups.ConditionClass(condition, facts)" title="@((condition with { Manual = false }).Summary)">
+        var label = condition.Summary;
+        @if (index > 0) { <span aria-hidden="true">+</span><span class="audit-sr-only"> AND </span> }
+        <span class="audit-condition-badge @AuditRequirementGroups.ConditionClass(condition, facts)" title="@label">
             <span class="audit-sr-only">@(met ? "Met: " : "Missing / not matched: ")</span>
-            <span class="audit-condition-label">@((condition with { Manual = false }).Summary)</span>
+            <span class="audit-condition-label">@label</span>
         </span>
     }
     </span>;

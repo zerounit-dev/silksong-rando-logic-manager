@@ -183,7 +183,7 @@ internal sealed class AuditGuardedFamily
                     }
                 }
                 break;
-            case AuditProgramKind.AuthoredAnd: case AuditProgramKind.BoundAll: case AuditProgramKind.Route:
+            case AuditProgramKind.AuthoredAnd: case AuditProgramKind.BoundAll: case AuditProgramKind.LaneProduct:
                 // Authored binary AND starts from its LEFT operand, not an extra
                 // empty Combine. Bound-All/route deliberately start from empty.
                 var first = 0;
@@ -218,17 +218,17 @@ internal sealed class AuditGuardedFamily
     }
 }
 
-// Full normalized requirements query. Key order is static; the two dash-presence
+// Normalized fixed-header query. Key order is static; the two dash-presence
 // coordinates precede Run so the finite product state can apply M2's exact rule.
-internal sealed class AuditFullRequirementQuery : AuditFamilyQuery
+internal sealed class AuditConstraintVectorQuery : AuditFamilyQuery
 {
     internal ImmutableArray<AuditConditionKey> Keys { get; }
     private readonly ImmutableDictionary<AuditConditionKey, int> indices;
     internal override AuditFiniteSchema Schema { get; }
-    internal AuditFullRequirementQuery(AuditRequirementProgram program, IReadOnlySet<AuditConditionKey>? included = null)
+    internal AuditConstraintVectorQuery(AuditRequirementProgram program, IReadOnlySet<AuditConditionKey> included)
     {
         var encountered = program.Nodes.Where(node => node.Condition is not null).Select(node => node.Condition!.Value.Key)
-            .Where(key => included is null || included.Contains(key)).Distinct().ToImmutableArray();
+            .Where(included.Contains).Distinct().ToImmutableArray();
         Keys = encountered.Where(IsDashSide).Concat(encountered.Where(key => !IsDashSide(key))).ToImmutableArray();
         indices = Keys.Select((key, index) => (key, index)).ToImmutableDictionary(pair => pair.key, pair => pair.index);
         Schema = new(Keys.Select(key => key.Kind switch

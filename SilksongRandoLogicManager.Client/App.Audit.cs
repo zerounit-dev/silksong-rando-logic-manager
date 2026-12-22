@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
 using Silksong_Rando_Logic_Manager.Components.RoomAudit;
 using Silksong_Rando_Logic_Manager.Services;
+using SilksongRandoLogicManager.Contracts;
 
 namespace SilksongRandoLogicManager.Client;
 
@@ -72,5 +73,6 @@ public partial class App
             token.ThrowIfCancellationRequested();
             return Task.FromResult(result);
         }
+
     }
 }

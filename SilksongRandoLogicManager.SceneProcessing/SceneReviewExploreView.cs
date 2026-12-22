@@ -15,7 +15,13 @@ public sealed record SceneReviewExploreView(
     IReadOnlyDictionary<Guid, int> AssignmentCounts,
     IReadOnlyDictionary<Guid, SceneReviewPoint> Points,
     SceneReviewBounds? Frame,
-    string? ImageUrl);
+    string? ImageUrl)
+{
+    public bool FishingEnabled { get; init; }
+    public IReadOnlyList<SceneFishingDraft> Fishing { get; init; } = [];
+    public SceneReviewBounds? FishingFrame { get; init; }
+    public string? FishingImage { get; init; }
+}
 
 public sealed record SceneReviewClassificationChange(SceneDumpReview Review, SceneDumpObject Node, SceneDumpClassification Classification);
 public sealed record SceneReviewDispositionChange(SceneDumpReview Review, SceneDumpObject Node, Guid? RecordId);

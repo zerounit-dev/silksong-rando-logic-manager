@@ -113,10 +113,38 @@ public sealed class LogicBrowserCache(IJSRuntime js, HttpClient http, SessionAcc
         Current = state;
         return true;
     }
+    private static void LogReply(long requestId, string operation, string stage, string outcome, string query = "none")
+    {
+        try
+        {
+            if (requestId is <= 0 or > 9_007_199_254_740_991) return;
+            if (operation == "query")
+            {
+                if (query is not ("catalogue" or "maps" or "room" or "vocabulary" or "inventory")) return;
+            }
+            else
+            {
+                if (operation is not ("state" or "inspect" or "prepare-install" or "install" or "patch")) return;
+                query = "none";
+            }
+            // Stage and outcome come only from fixed literals in the receiving paths.
+            Console.WriteLine(FormattableString.Invariant(
+                $"[v3-cache-reply] realm=Managed stage={stage} op={operation} query={query} request={requestId} outcome={outcome}"));
+        }
+        catch { } // Console/formatting failure cannot change the application outcome.
+    }
+    private bool ObserveRead(LocalCacheState? state, long revision, string operation, string query = "none", bool conflict = false)
+    {
+        var observed = Observe(state, revision);
+        LogReply(revision, operation, "state-observe", !observed ? "SkippedOrRetired" : conflict ? "ObservedConflict" : "Observed", query);
+        return observed;
+    }
     private async Task<LocalCacheReply<T>> RequestAsync<T>(object request, CancellationToken token, string operation, string query = "Unknown",
         Action<LocalCacheReply<T>>? receive = null)
     {
         runtime.RequireActive();
+        // Keep the preexisting failure context for the install preparation leg.
+        var failureOperation = operation == "prepare-install" ? "install" : operation;
         var measured = operation == "query" && query is "catalogue" or "maps";
         using var moduleWork = measured ? OperationTiming.Start("local-named-read-module-availability") : null;
         try
@@ -130,6 +158,7 @@ public sealed class LogicBrowserCache(IJSRuntime js, HttpClient http, SessionAcc
             runtime.RequireActive();
             token.ThrowIfCancellationRequested();
             var result = new LocalCacheReply<T>(reply.RequestId, reply.Result);
+            LogReply(reply.RequestId, operation, "managed-return", reply.Success ? "Returned" : "Unsuccessful", query);
             var received = false;
             try
             {
@@ -145,24 +174,28 @@ public sealed class LogicBrowserCache(IJSRuntime js, HttpClient http, SessionAcc
                 }
             }
             if (!reply.Success) throw new LocalCacheFailure(ErrorDiagnostics.RequestContext(
-                ErrorDiagnostics.FromLocal(reply.Failure, reply.OriginalJavaScript), operation, query));
+                ErrorDiagnostics.FromLocal(reply.Failure, reply.OriginalJavaScript), failureOperation, query));
             return result;
         }
         catch (OperationCanceledException) { throw; }
         catch (LocalCacheFailure error)
         {
-            throw new LocalCacheFailure(ErrorDiagnostics.RequestContext(error.Diagnostic, operation, query), error);
+            throw new LocalCacheFailure(ErrorDiagnostics.RequestContext(error.Diagnostic, failureOperation, query), error);
         }
-        catch (Exception error) { throw new LocalCacheFailure(ErrorDiagnostics.RequestContext(ErrorDiagnostics.Capture(error, "interop"), operation, query), error); }
+        catch (Exception error) { throw new LocalCacheFailure(ErrorDiagnostics.RequestContext(ErrorDiagnostics.Capture(error, "interop"), failureOperation, query), error); }
     }
     private static T DecodeNamed<T>(LocalCacheReply<LocalNamedResult> reply, string query, Func<LocalNamedReadReader, T> decode)
     {
         try
         {
-            return decode(new(reply.Result.Payload ?? throw new JsonException("Missing named local SQLite payload.")));
+            var decoded = decode(new(reply.Result.Payload ?? throw new JsonException("Missing named local SQLite payload.")));
+            // This is reader work only, never an accepted observation or publication.
+            LogReply(reply.RequestId, "query", "typed-decode", "Decoded", query);
+            return decoded;
         }
         catch (Exception error)
         {
+            LogReply(reply.RequestId, "query", "typed-decode", "Failed", query);
             var diagnostic = ErrorDiagnostics.RequestContext(ErrorDiagnostics.Capture(error, "decode"), "query", query);
             throw new LocalCacheFailure(diagnostic with { RequestId = reply.RequestId }, error);
         }
@@ -172,7 +205,7 @@ public sealed class LogicBrowserCache(IJSRuntime js, HttpClient http, SessionAcc
     internal async Task<LocalCacheState?> ReadStateAsync(CancellationToken token, LocalReadAttempt? attempt)
     {
         var observed = await RequestAsync<LocalCacheState?>(new { operation = "state" }, token, "state");
-        Observe(observed.Result, observed.RequestId);
+        ObserveRead(observed.Result, observed.RequestId, "state");
         attempt?.Sample(observed.Result, observed.RequestId);
         return observed.Result;
     }
@@ -196,7 +229,7 @@ public sealed class LogicBrowserCache(IJSRuntime js, HttpClient http, SessionAcc
             {
                 if (!admitted()) return CacheReplacementOutcome.AdmissionChanged;
                 if (pendingPublications != 0) return CacheReplacementOutcome.PublicationsPending;
-                var prepared = await RequestAsync<LocalCacheState?>(new { operation = "prepare-install" }, timeout.Token, "install");
+                var prepared = await RequestAsync<LocalCacheState?>(new { operation = "prepare-install" }, timeout.Token, "prepare-install");
                 var captured = prepared.Result;
                 if (!admitted()) return CacheReplacementOutcome.AdmissionChanged;
                 if (pendingPublications != 0) return CacheReplacementOutcome.PublicationsPending;
@@ -227,7 +260,7 @@ public sealed class LogicBrowserCache(IJSRuntime js, HttpClient http, SessionAcc
     {
         var observed = await RequestAsync<LocalNamedResult>(new { operation = "query", name = "vocabulary", expectedStateId = expected?.StateId }, token, "query", "vocabulary");
         var (state, conflict) = (observed.Result.State?.Freeze(), observed.Result.Conflict);
-        Observe(state, observed.RequestId);
+        ObserveRead(state, observed.RequestId, "query", "vocabulary", conflict);
         if (conflict || state is null)
             throw new InvalidOperationException("The local confirmed facts changed during preparation. Read the current local checkpoint before trying again.");
         return DecodeNamed(observed, "vocabulary", reader => reader.Vocabulary());
@@ -240,7 +273,7 @@ public sealed class LogicBrowserCache(IJSRuntime js, HttpClient http, SessionAcc
         // header cannot supply movement evidence for the next attempt.
         if (!conflict && state is { } returned && returned != expected)
             throw new JsonException("The local maps reply did not match its expected checkpoint.");
-        var newest = Observe(state, observed.RequestId);
+        var newest = ObserveRead(state, observed.RequestId, "query", "maps", conflict);
         if (conflict && state is not null && state.StateId != expected.StateId &&
             (newest || Current?.StateId != expected.StateId))
             throw new LocalReadInvalidatedException();
@@ -258,7 +291,7 @@ public sealed class LogicBrowserCache(IJSRuntime js, HttpClient http, SessionAcc
     {
         var observed = await RequestAsync<LocalNamedResult>(new { operation = "query", name = "room", roomId, expectedStateId = expected?.StateId }, token, "query", "room");
         var (state, conflict) = (observed.Result.State?.Freeze(), observed.Result.Conflict);
-        Observe(state, observed.RequestId);
+        ObserveRead(state, observed.RequestId, "query", "room", conflict);
         if (conflict && state is not null && expected is not null && state.StateId != expected.StateId)
             throw new LocalReadInvalidatedException();
         if (conflict || state is null)
@@ -279,19 +312,34 @@ public sealed class LogicBrowserCache(IJSRuntime js, HttpClient http, SessionAcc
             new { operation = "query", name = "catalogue", expectedStateId = expected.StateId, knownRooms = observations }, token, "query", "catalogue",
             receive: reply =>
             {
-                state = reply.Result.State?.Freeze();
-                if (!reply.Result.Conflict && state is { } current && current.StateId == expected.StateId)
-                    read = DecodeNamed(reply, "catalogue", reader => reader.Catalogue(current));
+                try
+                {
+                    state = reply.Result.State?.Freeze();
+                    if (reply.Result.Conflict)
+                        LogReply(reply.RequestId, "query", "catalogue-receive", "Conflict", "catalogue");
+                    else if (state is { } current && current.StateId == expected.StateId)
+                    {
+                        read = DecodeNamed(reply, "catalogue", reader => reader.Catalogue(current));
+                        LogReply(reply.RequestId, "query", "catalogue-receive", "CallbackReturned", "catalogue");
+                    }
+                    else
+                        LogReply(reply.RequestId, "query", "catalogue-receive", "Skipped", "catalogue");
+                }
+                catch
+                {
+                    LogReply(reply.RequestId, "query", "catalogue-receive", "Failed", "catalogue");
+                    throw;
+                }
             });
         if (state is not null && state.StateId != expected.StateId)
         {
             if (!observed.Result.Conflict) throw new JsonException("The local catalogue reply did not match its expected checkpoint.");
-            if (Observe(state, observed.RequestId) || Current?.StateId != expected.StateId)
+            if (ObserveRead(state, observed.RequestId, "query", "catalogue", conflict: true) || Current?.StateId != expected.StateId)
                 throw new LocalReadInvalidatedException();
             throw new InvalidOperationException("An older catalogue conflict did not establish a changed checkpoint.");
         }
         if (observed.Result.Conflict || state is null || read is null) throw new InvalidOperationException("The local common catalogue is unavailable.");
-        Observe(state, observed.RequestId);
+        ObserveRead(state, observed.RequestId, "query", "catalogue");
         attempt?.Sample(state, observed.RequestId);
         LocalCatalogueValidation.Success(read);
         return read;
@@ -301,7 +349,7 @@ public sealed class LogicBrowserCache(IJSRuntime js, HttpClient http, SessionAcc
     {
         var observed = await RequestAsync<LocalNamedResult>(new { operation = "query", name = "inventory", expectedStateId = expected?.StateId }, token, "query", "inventory");
         var (state, conflict) = (observed.Result.State?.Freeze(), observed.Result.Conflict);
-        Observe(state, observed.RequestId);
+        ObserveRead(state, observed.RequestId, "query", "inventory", conflict);
         if (conflict || state is null)
             throw new InvalidOperationException("The local Room inventory changed during preparation. Read the current local checkpoint before trying again.");
         return new(state, DecodeNamed(observed, "inventory", reader => reader.Inventory()));
@@ -381,7 +429,7 @@ public sealed class LogicBrowserCache(IJSRuntime js, HttpClient http, SessionAcc
         await synchronization.WaitAsync(timeout.Token);
         try
         {
-            var prepared = await RequestAsync<LocalCacheState?>(new { operation = "prepare-install", currentRuntimeInstallation = true }, timeout.Token, "install");
+            var prepared = await RequestAsync<LocalCacheState?>(new { operation = "prepare-install", currentRuntimeInstallation = true }, timeout.Token, "prepare-install");
             using var startupResponse = await http.GetAsync("/api/v3/cache/startup", timeout.Token);
             startupResponse.EnsureSuccessStatusCode();
             var startup = await startupResponse.Content.ReadFromJsonAsync<LogicCacheStartup>(Json, timeout.Token)
@@ -518,7 +566,7 @@ public sealed class LogicBrowserCache(IJSRuntime js, HttpClient http, SessionAcc
             LocalCacheReply<InstallReply> observed;
             if (changes.RequiresDatabase)
             {
-                var preparation = await RequestAsync<LocalCacheState?>(new { operation = "prepare-install" }, token, "install");
+                var preparation = await RequestAsync<LocalCacheState?>(new { operation = "prepare-install" }, token, "prepare-install");
                 if (preparation.Result?.StateId != captured?.StateId)
                 {
                     await RebaseAsync(preparation.Result);
@@ -589,12 +637,28 @@ public sealed class LogicBrowserCache(IJSRuntime js, HttpClient http, SessionAcc
         catch (Exception error) { if (!disposed) Failed?.Invoke(error); }
         finally { imageDemands.Remove(roomId); }
     }
-    private async Task NotifyAsync(LocalCacheState? state)
+    private async Task NotifyAsync(LocalCacheState? state, long visibilityRequest = 0)
     {
-        if (disposed || runtime.Retired) return;
-        if (LocalChanged is not { } handlers) return;
+        if (disposed || runtime.Retired)
+        {
+            if (visibilityRequest != 0) LogReply(visibilityRequest, "state", "visibility-notify", "Retired");
+            return;
+        }
+        if (LocalChanged is not { } handlers)
+        {
+            if (visibilityRequest != 0) LogReply(visibilityRequest, "state", "visibility-notify", "Skipped");
+            return;
+        }
         foreach (var handler in handlers.GetInvocationList().Cast<Func<LocalCacheState?, Task>>())
-        { if (disposed || runtime.Retired) return; await handler(state); }
+        {
+            if (disposed || runtime.Retired)
+            {
+                if (visibilityRequest != 0) LogReply(visibilityRequest, "state", "visibility-notify", "Retired");
+                return;
+            }
+            await handler(state);
+        }
+        if (visibilityRequest != 0) LogReply(visibilityRequest, "state", "visibility-notify", "HandlersReturned");
     }
     [JSInvokable]
     public async Task LocalCacheVisible(LocalCacheReply<LocalCacheState?> observed)
@@ -602,8 +666,18 @@ public sealed class LogicBrowserCache(IJSRuntime js, HttpClient http, SessionAcc
         // A guide/map query may already have observed this StateId without installing
         // common RAM facts. That transport observation is not the consumer's applied
         // witness. Each consumer compares its own installed checkpoint before work.
-        if (!Observe(observed.Result, observed.RequestId)) return;
-        await NotifyAsync(observed.Result);
+        LogReply(observed.RequestId, "state", "visibility-return", "Returned");
+        if (!ObserveRead(observed.Result, observed.RequestId, "state"))
+        {
+            LogReply(observed.RequestId, "state", "visibility-notify", "SkippedOrRetired");
+            return;
+        }
+        try { await NotifyAsync(observed.Result, observed.RequestId); }
+        catch
+        {
+            LogReply(observed.RequestId, "state", "visibility-notify", "Failed");
+            throw;
+        }
     }
     [JSInvokable]
     public void LocalCacheUnavailable(DiagnosticSnapshot? failure, string? originalJavaScript)

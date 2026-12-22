@@ -37,9 +37,27 @@ public static class RoomTableDiagnostics
         var exits = transitions.Where(x => x.EntityId is not null && !x.IsArchived).ToArray();
         var paths = connections.Where(x => x.EntityId is not null && !x.IsArchived).ToArray();
         // Invocation-local prepared facts preserve pairwise mixed-ID rules.
+        var savedSubrooms = document.Subrooms.ToDictionary(x => x.Observation.EntityId);
         var savedTransitions = document.Transitions.ToDictionary(x => x.Observation.EntityId);
         var savedConnections = document.Connections.ToDictionary(x => x.Observation.EntityId);
         var savedChecks = document.Checks.ToDictionary(x => x.Observation.EntityId);
+        // The slash describes confirmed visibility, not replayed placement,
+        // metadata, enablement, reorder or native draft values.
+        var savedPathwayFacts = document.Connections.ToDictionary(x => x.Observation.EntityId,
+            x => new PathwayFact(x.Observation.EntityId, x.Values.Alias, x.Values.FriendlyName,
+                x.Values.SourceSubroomReferenceText, x.ResolvedSourceSubroomId,
+                x.Values.DestinationSubroomReferenceText, x.ResolvedDestinationSubroomId, x.Observation.IsArchived));
+        var savedPathways = new PreparedPathways(savedPathwayFacts.Values);
+        var hasSavedSubrooms = document.Subrooms.Any(x => !x.Observation.IsArchived);
+        var savedCanonicalConnections = document.Connections.Where(x => !x.Observation.IsArchived && Text(x.Values.Alias))
+            .GroupBy(x => x.Values.Alias.Trim(), StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.All(member =>
+            {
+                var fact = savedPathwayFacts[member.Observation.EntityId];
+                return AnnotationGroupEligible(fact, PathwaySeverity(fact, savedPathways.Classify(fact).Severity, hasSavedSubrooms));
+            }))
+            .ToDictionary(x => x.Key, x => x.OrderBy(member => member.SortOrder).ThenBy(member => member.Observation.EntityId).First(),
+                StringComparer.OrdinalIgnoreCase);
         var endpoints = new TransitionEndpointCounts();
         foreach (var row in exits)
         {
@@ -71,9 +89,12 @@ public static class RoomTableDiagnostics
             .Concat(document.Checks.Where(x => !x.Observation.IsArchived).Select(x => x.ResolvedSubroomId)).OfType<Guid>().ToHashSet();
         foreach (var row in subrooms)
         {
+            var saved = row.EntityId is { } id ? savedSubrooms.GetValueOrDefault(id) : null;
             Set(row, ("name", DuplicateSeverity(row.Values.FriendlyName, subroomNames)),
-                ("reference", Max(DuplicateSeverity(row.Values.ReferenceId, subroomKeys), row.EntityId is { } id && !used.Contains(id) ? V2Severity.Warning : V2Severity.Neutral)));
-            Target(row, RowTargetCoordinatePresentation.Frame(row.Geometry.X, row.Geometry.Y, row.Geometry.Width, row.Geometry.Height), row.Geometry.EnableAnnotation, false);
+                ("reference", Max(DuplicateSeverity(row.Values.ReferenceId, subroomKeys), row.EntityId is { } subroomId && !used.Contains(subroomId) ? V2Severity.Warning : V2Severity.Neutral)));
+            var hiddenSaved = saved is { Observation.IsArchived: false, Geometry.EnableAnnotation: false }
+                && RowTargetCoordinatePresentation.Frame(saved.Geometry.X, saved.Geometry.Y, saved.Geometry.Width, saved.Geometry.Height) != RowTargetCoordinateState.AnnotationUnavailable;
+            Target(row, RowTargetCoordinatePresentation.Frame(row.Geometry.X, row.Geometry.Y, row.Geometry.Width, row.Geometry.Height), row.Geometry.EnableAnnotation, false, hiddenSaved);
         }
         foreach (var row in transitions)
         {
@@ -106,7 +127,9 @@ public static class RoomTableDiagnostics
             row.InverseRoomId = inverseCount == 1 ? saved!.ResolvedDestinationRoomId : null;
             row.CanPrepareInverse = !row.IsArchived && resolved is not null && (!Text(resolved.Values.DestinationRoomReferenceText) || !Text(resolved.Values.DestinationTransitionAliasText))
                 && uniqueRoomReference && MatchCount(row.Values.Alias, exitAliases) == 1;
-            Target(row, RowTargetCoordinatePresentation.ComparedPoint(row.Metadata.AnnotationSceneUnitX, row.Metadata.AnnotationSceneUnitY, row.Metadata.InGamePositionX, row.Metadata.InGamePositionY), row.EnableAnnotation, true);
+            var hiddenSaved = saved is { Observation.IsArchived: false, EnableAnnotation: false }
+                && UsablePoint(saved.Metadata.AnnotationSceneUnitX, saved.Metadata.AnnotationSceneUnitY);
+            Target(row, RowTargetCoordinatePresentation.ComparedPoint(row.Metadata.AnnotationSceneUnitX, row.Metadata.AnnotationSceneUnitY, row.Metadata.InGamePositionX, row.Metadata.InGamePositionY), row.EnableAnnotation, true, hiddenSaved);
         }
         foreach (var row in connections)
         {
@@ -115,9 +138,10 @@ public static class RoomTableDiagnostics
             row.AttentionDestinationSubroomId = row.IsArchived ? null : saved?.ResolvedDestinationSubroomId;
             var source = IndexedReference(row.Values.SourceSubroomReferenceText, saved?.ResolvedSourceSubroomId, subroomReferences);
             var destination = IndexedReference(row.Values.DestinationSubroomReferenceText, saved?.ResolvedDestinationSubroomId, subroomReferences);
-            var pathway = pathways.Classify(connectionFacts[row]);
+            var fact = connectionFacts[row];
+            var pathway = pathways.Classify(fact);
             var state = pathway.State;
-            var severity = Max(pathway.Severity, activeSubs.Length == 0 || saved?.ResolvedSourceSubroomId is { } sid && sid == saved.ResolvedDestinationSubroomId ? V2Severity.Danger : V2Severity.Neutral);
+            var severity = PathwaySeverity(fact, pathway.Severity, activeSubs.Length > 0);
             Set(row, ("alias", RoomAuthoredAlias.Severity(row.Values.Alias)), ("name", Required(row.Values.FriendlyName)),
                 ("source", ReferenceSeverity(Presence(row.Values.SourceSubroomReferenceText, activeSubs.Length > 0), source)),
                 ("destination", ReferenceSeverity(Presence(row.Values.DestinationSubroomReferenceText, activeSubs.Length > 0), destination)),
@@ -128,10 +152,12 @@ public static class RoomTableDiagnostics
             row.PathwayTitle = state;
             row.PathwayIcon = state switch { "one-way" => "fa-arrow-right connection-state-one-way", "bidirectional" => "fa-arrow-right-arrow-left", "ambiguous reverse match" => "fa-circle-exclamation", _ => "fa-triangle-exclamation" };
             row.CanScaffoldInverse = !row.IsArchived && severity == V2Severity.Neutral && state == "one-way" && saved?.ResolvedSourceSubroomId is not null && saved.ResolvedDestinationSubroomId is not null;
-            var eligible = !row.IsArchived && Alias(row.Values.Alias, []) == V2Severity.Neutral && Required(row.Values.FriendlyName) == V2Severity.Neutral && severity == V2Severity.Neutral;
+            var eligible = AnnotationGroupEligible(fact, severity);
             var canonical = Text(row.Values.Alias) ? canonicalConnections.GetValueOrDefault(row.Values.Alias.Trim()) ?? row : row;
             row.AnnotationMarkerId = eligible ? canonical.EntityId : null;
-            Target(row, RowTargetCoordinatePresentation.Point(canonical.X, canonical.Y), canonical.EnableAnnotation, false, eligible);
+            var savedCanonical = saved is { Observation.IsArchived: false } ? savedCanonicalConnections.GetValueOrDefault(saved.Values.Alias.Trim()) : null;
+            var hiddenSaved = savedCanonical is { EnableAnnotation: false } && UsablePoint(savedCanonical.SceneUnitX, savedCanonical.SceneUnitY);
+            Target(row, RowTargetCoordinatePresentation.Point(canonical.X, canonical.Y), canonical.EnableAnnotation, false, hiddenSaved, eligible);
         }
         foreach (var row in checks)
         {
@@ -146,7 +172,9 @@ public static class RoomTableDiagnostics
                 ("requirements", Requirement(row.Values.Requirements, row.Values.IsTodo, saved?.Values.Requirements, saved?.RequirementsParseSucceeded)),
                 ("type", !archived && !CheckLocationTypeCatalogue.Definitions.Any(x => x.OutputValue == row.Values.LocationType) ? V2Severity.Danger : V2Severity.Neutral));
             Titles(row, ("subroom", subroom));
-            Target(row, RowTargetCoordinatePresentation.ComparedPoint(row.Metadata.AnnotationSceneUnitX, row.Metadata.AnnotationSceneUnitY, row.Metadata.InGamePositionX, row.Metadata.InGamePositionY), row.EnableAnnotation, true);
+            var hiddenSaved = saved is { Observation.IsArchived: false, EnableAnnotation: false }
+                && UsablePoint(saved.Metadata.AnnotationSceneUnitX, saved.Metadata.AnnotationSceneUnitY);
+            Target(row, RowTargetCoordinatePresentation.ComparedPoint(row.Metadata.AnnotationSceneUnitX, row.Metadata.AnnotationSceneUnitY, row.Metadata.InGamePositionX, row.Metadata.InGamePositionY), row.EnableAnnotation, true, hiddenSaved);
         }
 
         V2Severity Requirement(string text, bool todo, string? original, bool? parsed) => text != original || archived
@@ -157,7 +185,8 @@ public static class RoomTableDiagnostics
             return new(row.EntityId ?? row.ClientId, row.Values.Alias, row.Values.FriendlyName,
                 row.Values.SourceSubroomReferenceText, saved?.ResolvedSourceSubroomId, row.Values.DestinationSubroomReferenceText, saved?.ResolvedDestinationSubroomId, row.IsArchived);
         }
-        void Target(RoomTableRow row, RowTargetCoordinateState state, bool enabled, bool game, bool eligible = true)
+        static bool UsablePoint(double? x, double? y) => RowTargetCoordinatePresentation.Point(x, y) != RowTargetCoordinateState.AnnotationUnavailable;
+        void Target(RoomTableRow row, RowTargetCoordinateState state, bool enabled, bool game, bool hiddenSaved, bool eligible = true)
         {
             var kind = row is RoomSubroomRow ? "subroom" : row is RoomTransitionRow ? "exit" : row is RoomConnectionRow ? "connection" : "check";
             var marker = row is RoomConnectionRow c ? c.AnnotationMarkerId : row.EntityId;
@@ -167,10 +196,15 @@ public static class RoomTableDiagnostics
             var action = rendered ? "select annotation" : row.AnnotationAction == "show" ? "show and select annotation" : eligible ? "re-arm placement" : "Connection annotation is unavailable because this connection group is ineligible.";
             if (eligible && document.Scene?.HasValidBounds != true)
                 action = "Annotation action is unavailable because room bounds are absent or invalid.";
-            row.AnnotationClass = RowTargetCoordinatePresentation.CssClass(state);
+            row.AnnotationClass = RowTargetCoordinatePresentation.CssClass(state)
+                + (hiddenSaved && !row.IsArchived && !archived ? " annotation-crosshairs-hidden" : "");
             row.AnnotationTitle = RowTargetCoordinatePresentation.Tooltip(action, state, enabled, game);
         }
     }
+    private static V2Severity PathwaySeverity(PathwayFact fact, V2Severity topology, bool hasSubrooms) =>
+        Max(topology, !hasSubrooms || fact.SourceId is { } source && source == fact.DestinationId ? V2Severity.Danger : V2Severity.Neutral);
+    private static bool AnnotationGroupEligible(PathwayFact fact, V2Severity severity) =>
+        !fact.Archived && Alias(fact.Alias, []) == V2Severity.Neutral && Required(fact.Name) == V2Severity.Neutral && severity == V2Severity.Neutral;
     // Same requires nonblank text and compares trimmed values with OrdinalIgnoreCase.
     // Do not use Key here: canonical-name fallback has its own existing normalization.
     private static Dictionary<string, int> Counts(IEnumerable<string?> values) => values.Where(Text)

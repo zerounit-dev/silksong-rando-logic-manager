@@ -72,8 +72,8 @@ public partial class RoomWorkspaceEditor
         var confirmed = workspace.Queue.Confirmed;
         var known = Catalogue.Rooms.GetValueOrDefault(Entry.RoomId);
         if (confirmed.Document is { } old && (confirmed.ExternallyStale || known is null
-            || known.Observation.CacheFlagUtc != old.Observation.CacheFlagUtc || known.Header.Observation.IsArchived != old.Header.Observation.IsArchived
-            || known.Header.Metadata != old.Header.Metadata)) deferredRoomPull = true;
+            || known.Observation != old.Observation || known.Header.Observation.IsArchived != old.Header.Observation.IsArchived))
+            deferredRoomPull = true;
         if (!deferredRoomPull || roomPullInFlight || roomPullFailed || entryCheckFailed || !CanPullRoom) return;
 
         var generation = ++roomReadGeneration;

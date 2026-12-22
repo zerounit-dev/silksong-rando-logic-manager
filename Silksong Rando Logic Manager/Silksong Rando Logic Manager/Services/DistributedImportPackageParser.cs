@@ -167,6 +167,7 @@ public sealed class DistributedImportPackageParser
         {
             locationType = r.NullableString("locationType");
             if (locationType == "spawn") locationType = CheckLocationTypeCatalogue.Start;
+            if (locationType == "fishing") locationType = CheckLocationTypeCatalogue.Reelbugs;
             if (locationType is not null && !CheckLocationTypeCatalogue.IsRecognized(locationType))
                 throw new PackageFormatException($"{p}.locationType is not a recognized location type.");
         }

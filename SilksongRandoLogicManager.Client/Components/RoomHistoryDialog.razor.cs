@@ -178,6 +178,7 @@ public partial class RoomHistoryDialog
     private static string TypeName(object? value) => value switch
     {
         "spawn" => "Spawn",
+        "fishing" => "Fishing",
         string { Length: > 0 } type =>
             CheckLocationTypeCatalogue.Definitions.FirstOrDefault(item => item.OutputValue == type)?.Name ?? $"Unrecognized: {type}",
         _ => "unknown"

@@ -32,6 +32,7 @@ public sealed partial class SceneDumpParser
 
     private sealed class ActivationVariables
     {
+        public FishingVariables? Fishing;
         public bool Valid;
         public List<FsmValue<SceneWorldReference>?> Objects = [];
         public List<FsmValue<int?>?> Integers = [];
@@ -153,13 +154,14 @@ public sealed partial class SceneDumpParser
             option is "UseOwner" or "SpecifyGameObject" ? new(option == "UseOwner", target) : null;
     }
 
-    private ActivationVariables ReadActivationVariables(FleaRescuePath? flea)
+    private ActivationVariables ReadActivationVariables(FleaRescuePath? flea, bool readFishing)
     {
         var shape = new WorldDataEvidence();
         var result = new ActivationVariables();
         var placementTable = placement is null ? null : new PlacementDeclarations();
         HashSet<string>? checkTables = checkFsms is null ? null : new(StringComparer.Ordinal);
         bool declaredObjects = false, validPlacementWrapper = false, seenWrapper = false;
+        var fishing = readFishing ? new FishingVariables() : null;
         var fields = WorldMembers(shape, property =>
         {
             if (checkTables is not null && property is ("intVariables" or "stringVariables" or "objectVariables" or "enumVariables" or "boolVariables") &&
@@ -185,9 +187,22 @@ public sealed partial class SceneDumpParser
                             var names = new List<string?>();
                             var value = ReadActivationValue("FsmGameObject", ParseWorldReference, names.Add);
                             placementTable.Add(names, value);
+                            fishing?.Region.Observe(names, value);
                             return value;
                         });
                     }
+                    break;
+                case "floatVariables" when fishing is not null:
+                    fishing.FloatsInvalid |= fishing.HasFloats || json.Peek() != '[';
+                    fishing.HasFloats = true;
+                    WorldArray(new WorldDataEvidence(), () =>
+                    {
+                        var names = new List<string?>();
+                        var value = ReadActivationValue("FsmFloat", WorldNumber, names.Add);
+                        fishing.MinX.Observe(names, value);
+                        fishing.MaxX.Observe(names, value);
+                        fishing.Y.Observe(names, value);
+                    });
                     break;
                 case "intVariables": result.Integers = WorldValues(shape, () => ReadActivationValue("FsmInt", WorldInteger)); break;
                 case "stringVariables": result.Strings = WorldValues(shape, () =>
@@ -209,6 +224,11 @@ public sealed partial class SceneDumpParser
         {
             placementTable.Invalid |= !validPlacementWrapper || !declaredObjects || fields.Contains("error");
             result.PlacementObjects = placementTable;
+            if (fishing is not null && validPlacementWrapper && !fields.Contains("error"))
+            {
+                fishing.RegionInvalid = placementTable.Invalid;
+                result.Fishing = fishing;
+            }
         }
         return result;
     }

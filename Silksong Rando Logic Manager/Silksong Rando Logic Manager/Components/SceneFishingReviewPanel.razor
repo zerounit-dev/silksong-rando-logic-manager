@@ -1,0 +1,447 @@
+@using System.Globalization
+@using Silksong_Rando_Logic_Manager.Services
+
+<section class="scene-reconcile-section scene-fishing-review" aria-label="Fishing pools">
+    <h3>Fishing</h3>
+    @if (Conflicts.Count != 0)
+    {
+        <div class="scene-upload-error" role="alert">
+            <div>Selected Fishing proposals changed or are no longer available. Remove each selection before selecting the current proposal.</div>
+            @foreach (var conflict in Conflicts)
+            {
+                <div @key="conflict.PoolId">
+                    @conflict.Decision.Name
+                    @if (conflict.Decision.Subroom == SceneFishingDisposition.New && conflict.Frame is { } frame)
+                    {
+                        <span> — selected frame: @N(frame.X), @N(frame.Y); @N(frame.Width) × @N(frame.Height)</span>
+                    }
+                    <button type="button" class="scene-cancel-button" disabled="@DraftBlocked"
+                            aria-label="Remove Fishing selection for @conflict.Decision.Name"
+                            @onclick="() => RemoveConflict.InvokeAsync(conflict)">remove selection</button>
+                </div>
+            }
+        </div>
+    }
+    @if (Preview is { } viewport)
+    {
+        var previewLabel = ShowImageWithoutOverlay && !Drafts.Any(d => d.NewSubroom is not null)
+            ? "Fishing room image" : "Proposed fishing subroom frames";
+        <div class="scene-preview">
+            <svg viewBox="@($"{N(viewport.X)} {N(viewport.Y)} {N(viewport.Width)} {N(viewport.Height)}")"
+                 preserveAspectRatio="xMidYMid meet" role="img" aria-label="@previewLabel">
+                @if (Frame is { } frame)
+                {
+                    @if (ImageUrl is { } image)
+                    {
+                        <image href="@image" x="@N(frame.X)" y="@N(frame.Y)" width="@N(frame.Width)" height="@N(frame.Height)" preserveAspectRatio="none" class="scene-review-image" />
+                    }
+                    <rect x="@N(frame.X)" y="@N(frame.Y)" width="@N(frame.Width)" height="@N(frame.Height)" class="scene-review-bounds" />
+                }
+                @foreach (var draft in Drafts)
+                {
+                    @if (draft.NewSubroom is { Frame: var box })
+                    {
+                        <g @key="draft.Pool.PoolId" class="scene-layout-subroom" pointer-events="none">
+                            <title>@draft.Title</title>
+                            <rect class="scene-layout-subroom-body" x="@N(box.X)" y="@N(-box.Y-box.Height)" width="@N(box.Width)" height="@N(box.Height)" />
+                            <text x="@N(box.X+box.Width/2)" y="@N(-box.Y-box.Height/2)" text-anchor="middle" dominant-baseline="central">@draft.Title</text>
+                        </g>
+                    }
+                }
+            </svg>
+        </div>
+    }
+    @if (Drafts.Count == 0)
+    {
+        <p>No fishing pools to display.</p>
+    }
+    else if (Incoming.Count != 0)
+    {
+        @if (Editing) { <h4>Incoming</h4> }
+        <table class="scene-reconcile-table @(Editing ? "scene-incoming-table" : null)">
+            <thead>
+                @if (Editing)
+                {
+                    <tr><th>Pool / catch group</th><th>Target / disposition</th><th>Friendly name</th><th>Reference / Game ID</th><th>Position</th><th>Requirements</th><th>Apply</th></tr>
+                }
+                else
+                {
+                    <tr><th>Pool / catch group</th><th>Disposition</th><th>Evidence / check name</th></tr>
+                }
+            </thead>
+            @foreach (var (draft, index) in Incoming.Select((draft, index) => (draft, index)))
+            {
+                var pool = draft.Pool;
+                var stale = Conflicts.Any(c => c.PoolId == pool.PoolId);
+                var blocked = DraftBlocked || stale;
+                var subroomTarget = Editing ? draft.Subrooms.FirstOrDefault(s => s.Id == draft.Decision.SubroomId) : null;
+                var editingSubroom = Editing && draft.Eligible && draft.Decision.Subroom == SceneFishingDisposition.New;
+                <tbody @key="pool.PoolId">
+                    <tr>
+                        <td>
+                            @if (Editing)
+                            {
+                                <strong title="@pool.SurfacePath">@PoolLabel(pool) @(index + 1)</strong>
+                            }
+                            else { <strong>@draft.Title</strong><br />@SceneName }
+                        </td>
+                        <td>
+                            @if (Editing)
+                            {
+                                <select aria-label="Subroom for @pool.Group" disabled="@blocked"
+                                        value="@TargetValue(draft.Decision.Subroom, draft.Decision.SubroomId)"
+                                        @onchange="e => Send(draft, Field.Subroom, e)">
+                                    <option value="">Unresolved</option>
+                                    @if (draft.Frame is not null || draft.Decision.Subroom == SceneFishingDisposition.New)
+                                    {
+                                        <option value="new" disabled="@(draft.Frame is null)">Create new</option>
+                                    }
+                                    @foreach (var subroom in draft.Subrooms)
+                                    {
+                                        <option value="@subroom.Id" disabled="@(!SceneFishingReview.IsUniqueReference(subroom, draft.Subrooms))">@subroom.FriendlyName (@subroom.ReferenceId)</option>
+                                    }
+                                </select>
+                                @if (stale) { <span class="scene-decision-error">Stale selection — remove it to edit this pool.</span> }
+                                else if (draft.Frame is null && draft.Decision.Subroom != SceneFishingDisposition.Existing)
+                                {
+                                    <span>Choose an existing subroom; no usable frame for a new one.</span>
+                                }
+                            }
+                            else
+                            {
+                                @if (stale) { <span class="scene-decision-error">Stale selection — remove it to edit this pool.</span> }
+                                else { @draft.Disposition }
+                                @foreach (var reason in pool.ReviewReasons) { <div>@reason</div> }
+                            }
+                        </td>
+                        @if (Editing)
+                        {
+                            <td>
+                                @if (editingSubroom)
+                                {
+                                    <input aria-label="Name" disabled="@blocked" value="@draft.Decision.SubroomName" @oninput="e => Send(draft, Field.SubroomName, e)" />
+                                }
+                                else { @subroomTarget?.FriendlyName }
+                            </td>
+                            <td>
+                                @if (editingSubroom)
+                                {
+                                    <input aria-label="Reference" disabled="@blocked" value="@draft.Decision.Reference" @oninput="e => Send(draft, Field.Reference, e)" />
+                                }
+                                else { @subroomTarget?.ReferenceId }
+                                @SourceEvidence(pool, "Source paths", showPlacement: true)
+                            </td>
+                            <td>
+                                @if (draft.NewSubroom is { Frame: var frame })
+                                {
+                                    <div class="scene-incoming-change" title="@FrameLabel(frame, compact: false)">@FrameLabel(frame, compact: true)</div>
+                                }
+                                else
+                                {
+                                    @VerifiedPosition(pool)
+                                }
+                            </td>
+                            <td></td>
+                            <td></td>
+                        }
+                        else { <td>@SourceEvidence(pool, BoundsLabel(pool), showPlacement: false)</td> }
+                    </tr>
+                    @if (pool.Group is { } group)
+                    {
+                        var match = draft.Target;
+                        var editingCheck = Editing && match is null && draft.Eligible && draft.Decision.Group == SceneFishingDisposition.New;
+                        var idChanged = Editing && draft.Resolved && match is not null && match.SourceKey != draft.SourceKey;
+                        <tr class="@(idChanged ? "scene-incoming-current" : null)">
+                            <td class="scene-fishing-group">@group</td>
+                            <td>
+                                @if (Editing)
+                                {
+                                    <div class="scene-target-choice scene-fishing-target-choice">
+                                        <select aria-label="Check for @group at @draft.Title" disabled="@blocked"
+                                                value="@TargetValue(draft.Decision.Group, draft.Decision.CheckId)"
+                                                @onchange="e => Send(draft, Field.Check, e)">
+                                            <option value="">Unresolved</option>
+                                            <option value="new">Create new</option>
+                                            @foreach (var check in draft.Checks)
+                                            {
+                                                var compatible = draft.Compatible(check);
+                                                <option value="@check.Id" disabled="@(!compatible)">@check.FriendlyName@(!compatible ? " — different or unresolved subroom" : "")</option>
+                                            }
+                                        </select>
+                                        <details class="scene-fishing-target-evidence">
+                                            <summary class="scene-evidence-status" aria-label="Fishing evidence for @group">
+                                                <i class="fa-solid @(draft.ClaimIssue is null ? "fa-circle-info" : "fa-triangle-exclamation scene-evidence-warning")" aria-hidden="true"></i>
+                                            </summary>
+                                            <div class="scene-incoming-evidence">
+                                                <div>Pool-lure default: @SceneFishingSource.RequirementsFor(pool.Kind)</div>
+                                                @foreach (var claimant in draft.Claimants)
+                                                {
+                                                    <div>@claimant.FriendlyName</div>
+                                                    @if (claimant.InGameId is { } claimId)
+                                                    {
+                                                        <div class="scene-game-id">@DisplayId(claimId).Text</div>
+                                                    }
+                                                }
+                                            </div>
+                                        </details>
+                                    </div>
+                                    @if (match is not null && !draft.Compatible(match))
+                                    {
+                                        <span class="scene-decision-error">Choose the check's current resolved subroom, or choose another check.</span>
+                                    }
+                                    @if (draft.ClaimIssue is { } incomingIssue)
+                                    {
+                                        <span class="scene-decision-error">@incomingIssue</span>
+                                    }
+                                }
+                                else { @draft.Disposition }
+                                @if (draft.Decision.CheckId is { } id && Duplicate(id))
+                                {
+                                    <span class="scene-decision-error" role="alert">Choose a different target for each group</span>
+                                }
+                                @if (!Editing && draft.ClaimIssue is { } issue)
+                                {
+                                    <div class="scene-incoming-evidence">
+                                        <div>@issue</div>
+                                        @foreach (var claimant in draft.Claimants)
+                                        {
+                                            <div title="@claimant.InGameId">@claimant.FriendlyName</div>
+                                        }
+                                    </div>
+                                }
+                            </td>
+                            @if (Editing)
+                            {
+                                <td>
+                                    @if (editingCheck)
+                                    {
+                                        <input aria-label="Check name" disabled="@blocked" value="@draft.Decision.Name" @oninput="e => Send(draft, Field.CheckName, e)" />
+                                    }
+                                    else { @match?.FriendlyName }
+                                </td>
+                                <td>
+                                    @if (match?.SourceKey is { Length: > 0 } currentId)
+                                    {
+                                        var displayed = DisplayId(currentId, compact: true);
+                                        <span class="scene-game-id @(idChanged ? "scene-current-change scene-current-value" : null)" title="@displayed.Full">@displayed.Text</span>
+                                    }
+                                    else if (match is null && draft.SourceKey is { } incomingId)
+                                    {
+                                        var displayed = DisplayId(incomingId, compact: true);
+                                        <span class="scene-game-id @(draft.Resolved ? "scene-incoming-change" : null)" title="@displayed.Full">@displayed.Text</span>
+                                    }
+                                </td>
+                                <td></td>
+                                <td>
+                                    @if (editingCheck)
+                                    {
+                                        <textarea aria-label="Requirements" disabled="@blocked" value="@draft.Decision.Requirements" @oninput="e => Send(draft, Field.Requirements, e)"></textarea>
+                                    }
+                                    else { @match?.Requirements }
+                                </td>
+                                <td class="scene-apply-cell">
+                                    @if (draft.Eligible)
+                                    {
+                                        <input type="checkbox" checked="@draft.Decision.Apply" disabled="@(blocked || !draft.HasMutation)"
+                                               aria-label="Apply @group at @draft.Title"
+                                               @onchange="e => Send(draft, Field.Apply, e)" />
+                                    }
+                                </td>
+                            }
+                            else
+                            {
+                                <td>
+                                    @if (match is not null)
+                                    {
+                                        <div>@match.FriendlyName</div>
+                                    }
+                                    else if (draft.Eligible && draft.Decision.Group == SceneFishingDisposition.New)
+                                    {
+                                        <span class="scene-incoming-change">@draft.Decision.Name</span>
+                                    }
+                                </td>
+                            }
+                        </tr>
+                        @if (idChanged)
+                        {
+                            var displayed = DisplayId(draft.SourceKey, compact: true);
+                            <tr class="scene-incoming-delta">
+                                <td></td><td></td><td></td>
+                                <td><span class="scene-game-id scene-incoming-change" title="@displayed.Full">@displayed.Text</span></td>
+                                <td></td><td></td><td></td>
+                            </tr>
+                        }
+                    }
+                    @if (!Editing && pool.PersistentGroup is { } persistent)
+                    {
+                        <tr>
+                            <td class="scene-fishing-group">@persistent</td>
+                            <td>Persistent group — review only</td><td>Configured chance: @Full(pool.PersistentChance)</td>
+                        </tr>
+                    }
+                </tbody>
+            }
+        </table>
+    }
+    @if (Editing && Findings.Count != 0)
+    {
+        <h4>Not importable from this capture</h4>
+        <ul class="scene-fishing-findings">
+            @foreach (var finding in Findings)
+            {
+                var pool = finding.Pool;
+                var showNormal = IsNonWritable(finding);
+                <li @key="pool.PoolId">
+                    @if (showNormal && (pool.Group is not null || pool.PersistentGroup is null))
+                    {
+                        <div><strong>@(pool.Group ?? PoolLabel(pool))</strong> — @(pool.Restrictions.Count == 0 ? "No verified import proposal." : string.Join("; ", pool.Restrictions))</div>
+                    }
+                    @if (pool.PersistentGroup is { } persistent)
+                    {
+                        <div><strong>@persistent</strong> — Persistent catch group</div>
+                    }
+                    @if (showNormal && pool.Group is null && pool.PersistentGroup is not null && pool.Restrictions.Count != 0)
+                    {
+                        <div>@string.Join("; ", pool.Restrictions)</div>
+                    }
+                    @if (pool.PersistentGroup is not null)
+                    {
+                        <details>
+                            <summary>Configured chance</summary>
+                            <div>@Full(pool.PersistentChance)</div>
+                        </details>
+                    }
+                    @SourceEvidence(pool, "Source paths", showPlacement: true)
+                </li>
+            }
+        </ul>
+    }
+    @if (Editing)
+    {
+        <h4>Existing active items</h4>
+        <table class="scene-reconcile-table scene-existing-table">
+            <thead><tr><th>Friendly name</th><th>Game ID</th><th>Subroom / Requirements</th><th>Archive</th></tr></thead>
+            <tbody>
+                @foreach (var check in Existing)
+                {
+                    var assigned = Drafts.Any(d => d.Decision.CheckId == check.Id);
+                    var displayed = DisplayId(check.SourceKey);
+                    <tr @key="check.Id" class="@(assigned ? "scene-assigned-record" : null)">
+                        <td>@check.FriendlyName</td>
+                        <td><span class="scene-game-id" title="@displayed.Full">@displayed.Text</span></td>
+                        <td>@check.SubroomReferenceText<div>@check.Requirements</div></td>
+                        <td class="scene-archive-cell">
+                            <input type="checkbox" checked="@Archives.Contains(check.Id)" disabled="@(assigned || DraftBlocked)"
+                                   aria-label="Archive @check.FriendlyName" @onchange="e => ArchiveChanged.InvokeAsync((check, e.Value is true))" />
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public string SceneName { get; set; } = "";
+    [Parameter, EditorRequired] public IReadOnlyList<SceneFishingDraft> Drafts { get; set; } = [];
+    [Parameter] public IReadOnlyList<SceneFishingDraft>? ReconcileIncoming { get; set; }
+    [Parameter] public SceneReviewBounds? Frame { get; set; }
+    [Parameter] public string? ImageUrl { get; set; }
+    [Parameter] public bool ShowImageWithoutOverlay { get; set; }
+    [Parameter] public IReadOnlyList<SceneFishingCheck> Existing { get; set; } = [];
+    [Parameter] public IReadOnlySet<Guid> Archives { get; set; } = new HashSet<Guid>();
+    [Parameter] public IReadOnlyList<SceneFishingChoice> Conflicts { get; set; } = [];
+    [Parameter] public bool DraftBlocked { get; set; }
+    [Parameter] public bool AwaitingRoomChoice { get; set; }
+    [Parameter] public EventCallback<SceneFishingChoice> RemoveConflict { get; set; }
+    [Parameter] public EventCallback<Edit> Edited { get; set; }
+    [Parameter] public EventCallback<(SceneFishingCheck Check, bool Archive)> ArchiveChanged { get; set; }
+
+    public enum Field { Subroom, SubroomName, Reference, Check, CheckName, Requirements, Apply }
+    public sealed record Edit(SceneFishingDraft Draft, Field Field, string? Text, bool Checked);
+    private bool Editing => Edited.HasDelegate;
+    private IReadOnlyList<SceneFishingDraft> Incoming => Editing
+        ? ReconcileIncoming ?? Drafts.Where(d => d.Eligible).ToArray() : Drafts;
+    private IReadOnlyList<SceneFishingDraft> Findings => Drafts.Where(d => IsNonWritable(d) || d.Pool.PersistentGroup is not null).ToArray();
+    private bool IsNonWritable(SceneFishingDraft draft) =>
+        !draft.Eligible && (!AwaitingRoomChoice || draft.Pool.Restrictions.Count != 0);
+    private bool Duplicate(Guid id) => Drafts.Count(d => d.Decision.CheckId == id) > 1;
+    private Task Send(SceneFishingDraft draft, Field field, ChangeEventArgs e) =>
+        Edited.InvokeAsync(new(draft, field, e.Value as string, e.Value is true));
+    private static string TargetValue(SceneFishingDisposition disposition, Guid? id) =>
+        disposition == SceneFishingDisposition.New ? "new" : id?.ToString() ?? "";
+
+    private SceneReviewBounds? Preview
+    {
+        get
+        {
+            var frames = Drafts.Select(d => d.NewSubroom?.Frame).OfType<SceneFishingFrame>().ToArray();
+            if (frames.Length == 0)
+                return ShowImageWithoutOverlay && ImageUrl is { Length: > 0 } ? Frame : null;
+            if (Frame is not null) return Frame;
+            var left = frames.Min(f => f.X);
+            var top = frames.Min(f => -f.Y - f.Height);
+            var width = frames.Max(f => f.X + f.Width) - left;
+            var height = frames.Max(f => -f.Y) - top;
+            return double.IsFinite(width) && double.IsFinite(height) ? new(left, top, width, height) : null;
+        }
+    }
+
+    private static string N(double number) => number.ToString("R", CultureInfo.InvariantCulture);
+    private static string Full(double? value) => value is { } number ? N(number) : "unavailable";
+    private static string PoolLabel(SceneFishingPool pool) => pool.Kind == SceneFishingSourceKind.Lava ? "Lava pool" : "Water pool";
+    private RenderFragment SourceEvidence(SceneFishingPool pool, string summary, bool showPlacement) => @<details>
+        <summary>@summary</summary>
+        @if (pool.Kind == SceneFishingSourceKind.Lava)
+        {
+            <div>LavaBox: @pool.SurfacePath</div>
+        }
+        else
+        {
+            <div>Surface: @pool.SurfacePath</div>
+            <div>Water region: @(pool.RegionPath ?? "not verified")</div>
+        }
+        <div>Source X: @Full(pool.MinX)–@Full(pool.MaxX); surface Y: @Full(pool.SurfaceY)</div>
+        @if (showPlacement && pool.PlacementRestriction is { } placement) { <div>@placement</div> }
+    </details>;
+    private static (string? Text, string? Full) DisplayId(string? value, bool compact = false)
+    {
+        if (!SceneFishingSource.TryRead(value, out _, out var path, out var group))
+            return (compact ? SceneWorkbenchTargets.MiddleId(value, enemy: true) : value, value);
+
+        // Match the indexed scene-path name escaping. Slash is literal inside quotes.
+        var escaped = group.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
+        var suffix = $"/\"{escaped}\"";
+        var full = path + suffix;
+        const int compactLimit = 48;
+        if (!compact || full.Length <= compactLimit) return (full, full);
+
+        // TryRead has already validated the indexed path. Omit only whole
+        // ancestors, ignoring escaped quotes and slashes inside quoted names.
+        var inName = false;
+        var separator = -1;
+        for (var i = 0; i < path.Length; i++)
+        {
+            if (path[i] == '\\' && inName) i++;
+            else if (path[i] == '"') inName = !inName;
+            else if (path[i] == '/' && !inName)
+            {
+                separator = i;
+                if (1 + full.Length - i <= compactLimit) break;
+            }
+        }
+        // If even the terminal pair is long, keep it intact and let it wrap.
+        return separator < 0 ? (full, full) : ("…" + full[separator..], full);
+    }
+    private static string FrameLabel(SceneFishingFrame frame, bool compact) => compact
+        ? FormattableString.Invariant($"Frame ({frame.X:0.##}, {frame.Y:0.##}) · {frame.Width:0.##} × {frame.Height:0.##}")
+        : $"Frame ({N(frame.X)}, {N(frame.Y)}) · {N(frame.Width)} × {N(frame.Height)}";
+    private static string? VerifiedPosition(SceneFishingPool pool) =>
+        pool.PlacementRestriction is null &&
+        pool.MinX is { } min && pool.MaxX is { } max && max > min && double.IsFinite(max - min) &&
+        pool.SurfaceY is { } y && double.IsFinite(y)
+            ? FormattableString.Invariant($"X {min:0.##}–{max:0.##} · Y {y:0.##}") : null;
+    private static string BoundsLabel(SceneFishingPool pool) =>
+        pool.MinX is { } min && pool.MaxX is { } max && max > min && pool.SurfaceY is { } y
+            ? FormattableString.Invariant($"Source X {min:0.##}–{max:0.##} · Y {y:0.##}") : "Source bounds unavailable";
+}

@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using Microsoft.JSInterop;
 using Silksong_Rando_Logic_Manager.Components.RoomEditorV2.Contracts;
+using Silksong_Rando_Logic_Manager.Services;
 using SilksongRandoLogicManager.Client.RoomEditing;
 using SilksongRandoLogicManager.Contracts;
 
@@ -13,6 +14,58 @@ public partial class RoomWorkspaceEditor
     private SceneAnnotationPlacementRequest? consumedSceneFocus;
     private long sceneOwnerGeneration;
     private RoomEditorV2.SceneContextPanePresentation? scenePane;
+    private (RoomCompleteDocument Document, RoomMetadata LaggingPublication)? unsettledOwnSceneImage;
+
+    private void RetainUnobservedOwnSceneImage(RoomCompleteDocument? before, RoomCompleteDocument? installed)
+    {
+        // Only an exception at or before the existing observer can leave I holding
+        // a distinct image projection against a still-eligible older publication.
+        if (before is null || installed?.Scene?.Image is not { ImageExists: bool own } image
+            || ReferenceEquals(before.Scene?.Image, image) || !installed.Header.SceneImage.UseSceneImage
+            || Catalogue.PublishedRoomImage(installed.Observation, installed.Header.Observation.IsArchived)
+                is not { ImageExists: bool previous } publication || previous == own)
+            return;
+
+        unsettledOwnSceneImage = (installed, publication);
+    }
+
+    private SceneLayoutView? LiveScenePresentation()
+    {
+        // App's existing Catalogue.Changed render cascades to this mounted visit.
+        // Read at render time, including first mount and Show; no separate render wake.
+        var confirmed = workspace.Confirmed;
+        var document = confirmed.Document;
+        var scene = document?.Scene;
+        if (unsettledOwnSceneImage is { } pending && !ReferenceEquals(pending.Document, document))
+            unsettledOwnSceneImage = null;
+
+        // Native/I can already hold an own image result while response
+        // observation has not yet renewed the tab's image evidence.
+        if (!SceneSetupAllowed() || confirmed.ExternallyStale || observingRoomResponse
+            || document is null || document.Header.Observation.IsArchived || scene?.Image is not { } image)
+            return scene;
+
+        if (Catalogue.PublishedRoomImage(document.Observation, document.Header.Observation.IsArchived)
+            is not { ImageExists: bool exists } published)
+            return scene;
+
+        if (unsettledOwnSceneImage is { } own)
+        {
+            if (ReferenceEquals(own.LaggingPublication, published)) return scene;
+            unsettledOwnSceneImage = null;
+        }
+
+        var settings = document.Header.SceneImage;
+        var availability = SceneLayoutMapper.ImageAvailability(settings.UseSceneImage, settings.UseUploadedSceneImage,
+            image.IsStale, settings.PixelsPerUnitX, settings.PixelsPerUnitY, exists);
+        if (availability.Exists == image.ImageExists && availability.Severity == image.BoundsImageSeverity)
+            return scene;
+
+        var projected = image with { ImageExists = availability.Exists, BoundsImageSeverity = availability.Severity };
+        return projected.IsAvailable == image.IsAvailable && projected.BoundsImageSeverity == image.BoundsImageSeverity
+            ? scene : scene with { Image = projected };
+    }
+
     private bool SceneContextReady => Current && workspace.IsAdmitted && !Archived && !externalRoomDeleted && showMapContext
         && scenePane?.IsReadyOwner(Entry.RoomId, sceneOwnerGeneration) == true;
     private string SceneUnavailableReason => !showMapContext ? "Scene context is hidden." : "Scene context is not ready.";

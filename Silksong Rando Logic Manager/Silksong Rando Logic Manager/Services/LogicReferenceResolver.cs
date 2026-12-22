@@ -63,13 +63,35 @@ public sealed class LogicReferenceResolver(LogicDbContext dbContext, ScopedResol
         if (dbContext.ChangeTracker.HasChanges()) await dbContext.SaveChangesAsync(cancellationToken);
     }
 
-    public async Task<LogicResolutionReport> ResolveAsync(CancellationToken cancellationToken = default)
+    public Task<LogicResolutionReport> ResolveAsync(CancellationToken cancellationToken = default) =>
+        ResolveAsync(null, [], cancellationToken);
+
+    // Fishing Reconcile excludes previously archived Fishing records, including
+    // from the link-refresh pass. Treat archives made by this Apply normally.
+    internal Task<LogicResolutionReport> ResolveFishingApplyAsync(Guid roomId, Guid[] newlyArchivedFishing) =>
+        ResolveAsync(roomId, newlyArchivedFishing, CancellationToken.None);
+
+    private async Task<LogicResolutionReport> ResolveAsync(Guid? fishingRoomId, Guid[] newlyArchivedFishing, CancellationToken cancellationToken)
     {
         var rooms = await dbContext.Rooms.ToListAsync(cancellationToken);
         var subrooms = await dbContext.Subrooms.ToListAsync(cancellationToken);
         var transitions = await dbContext.RoomTransitions.ToListAsync(cancellationToken);
         var connections = await dbContext.SubroomConnections.ToListAsync(cancellationToken);
-        var checks = await dbContext.CheckLocations.ToListAsync(cancellationToken);
+        var checkQuery = dbContext.CheckLocations.AsQueryable();
+        if (fishingRoomId is { } roomId)
+        {
+            // SQL narrows to possible protected rows; only the established
+            // ordinal codec can decide whether a prefix is real provenance.
+            var candidates = await dbContext.CheckLocations.AsNoTracking()
+                .Where(c => c.RoomId == roomId && c.IsArchived && !newlyArchivedFishing.Contains(c.Id) &&
+                    (c.LocationType == CheckLocationTypeCatalogue.Reelbugs || c.InGameId != null && c.InGameId.StartsWith(SceneFishingSource.Prefix)))
+                .Select(c => new { c.Id, c.LocationType, c.InGameId }).ToArrayAsync(cancellationToken);
+            var protectedIds = candidates.Where(c => c.LocationType == CheckLocationTypeCatalogue.Reelbugs || SceneFishingSource.IsReserved(c.InGameId))
+                .Select(c => c.Id).ToArray();
+            if (protectedIds.Length != 0)
+                checkQuery = checkQuery.Where(c => !protectedIds.Contains(c.Id));
+        }
+        var checks = await checkQuery.ToListAsync(cancellationToken);
         var mapPieces = await dbContext.MapPieces.ToListAsync(cancellationToken);
         var roomGroups = await dbContext.RoomGroups.ToListAsync(cancellationToken);
         var mapZones = await dbContext.MapZones.ToListAsync(cancellationToken);

@@ -3,7 +3,7 @@ using System.Collections.Immutable;
 
 namespace Silksong_Rando_Logic_Manager.Services;
 
-internal enum AuditProgramKind { True, False, Unresolved, Condition, AuthoredAnd, BoundAll, Route, Alternative, Application, OwnerSelector, LaneAlternative, Packet }
+internal enum AuditProgramKind { True, False, Unresolved, Condition, AuthoredAnd, BoundAll, LaneProduct, Alternative, Application, OwnerSelector, LaneAlternative, Packet }
 internal sealed record AuditProgramNode(int Index, AuditProgramKind Kind, int FirstChoice, int EndChoice,
     ImmutableArray<int> Children, int? Choice = null, AuditConstraint? Condition = null,
     AuditOccurrenceHandle? Occurrence = null, string? Reason = null);
@@ -50,7 +50,7 @@ internal sealed class AuditRequirementProgram
             var factor = nodes.Count;
             nodes.Add(new(factor, AuditProgramKind.LaneAlternative, lane, lane + 1, children.ToImmutable(), lane)); factors.Add(factor);
         }
-        var root = nodes.Count; nodes.Add(new(root, AuditProgramKind.Route, 0, layout.Schema.Count, factors.ToImmutable()));
+        var root = nodes.Count; nodes.Add(new(root, AuditProgramKind.LaneProduct, 0, layout.Schema.Count, factors.ToImmutable()));
         return new(new(layout.Program.Room, layout.Schema.Domains, nodes.ToImmutable(), root, [], [], layout.Program.Requirements, layout.Program.Owner, layout.Schema), packets.ToImmutable());
     }
     internal int BoundNode(AuditOccurrenceHandle occurrence, ImmutableArray<int> path)
@@ -97,38 +97,6 @@ internal sealed class AuditRequirementProgram
         if (!ReferenceEquals(loaded.Source, row)) throw new InvalidOperationException("Own audit row owner mismatch");
         var builder = new Builder(room, requirements, token); return builder.Finish(builder.Row(loaded.Handle));
     }
-    internal static AuditRequirementProgram SelectedRoute(PreparedAuditRoom room, AuditPhysicalRoute route, AuditRequirementsContext requirements, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        if (!ReferenceEquals(room.Owner, route.Owner) || !room.StartByKey.TryGetValue(route.Origin.Key, out var origin) ||
-            origin != route.Origin || !origin.Valid || !room.TargetByKey.TryGetValue(route.Target, out var target) || !target.Valid)
-            throw new InvalidOperationException("Selected audit route owner/endpoints mismatch");
-        var builder = new Builder(room, requirements, token); var rows = ImmutableArray.CreateBuilder<int>();
-        var current = room.NodeByGuid[origin.NodeId!.Value]; var visited = new HashSet<AuditNodeHandle> { current };
-        foreach (var step in route.Steps)
-        {
-            token.ThrowIfCancellationRequested();
-            var row = room.Row(step);
-            if (!ReferenceEquals(row.Source, step) || !room.EdgeByRowKey.TryGetValue((step.Kind, step.Id), out var handle))
-                throw new InvalidOperationException("Selected audit route step mismatch");
-            var edge = room.Edges[handle.Index];
-            if (!edge.Valid || edge.From != current || !visited.Add(edge.To!.Value))
-                throw new InvalidOperationException("Selected audit route directed sequence mismatch");
-            rows.Add(builder.Row(row.Handle)); current = edge.To.Value;
-        }
-        if (target.Node != current || (target.OwnRow is null) != (route.OwnGate is null))
-            throw new InvalidOperationException("Selected audit route terminal mismatch");
-        if (target.OwnRow is { } terminal)
-        {
-            if (!ReferenceEquals(room.Rows[terminal.Index].Source, route.OwnGate)) throw new InvalidOperationException("Selected audit route own-gate mismatch");
-            rows.Add(builder.Row(terminal));
-        }
-        var identity = string.Join("/", new[] { origin.Key }.Concat(route.Steps.Select(row => row.Id.ToString("D")))
-            .Concat(route.OwnGate is { } own ? [own.Id.ToString("D")] : Array.Empty<string>()));
-        if (route.Identity != identity) throw new InvalidOperationException("Selected audit route identity mismatch");
-        return builder.Finish(builder.Product(AuditProgramKind.Route, rows.ToImmutable()));
-    }
-
     private sealed class Builder(PreparedAuditRoom room, AuditRequirementsContext requirements, CancellationToken token)
     {
         private readonly List<AuditProgramNode> nodes = [];

@@ -102,7 +102,7 @@ else
                         }
                     </div>
                     <div class="room-context-divider" aria-hidden="true"></div>
-                    <SceneContextPanePresentation InteractionAdmission="AdmitSceneInteractionAsync" RoomId="Entry.RoomId" AuthoringAllowed="@(!AuthoringBlocked)" UseCurrentViewportBasis="true" SettleKeyboardNudges="true" NudgeCaptured="CaptureKeyboardNudge" NudgeAdmitted="AdmitKeyboardNudge" NudgeRetryRequested="RetryKeyboardNudgeAsync" View="workspace.Confirmed.Document?.Scene" Placement="scenePlacement" TakePlacementFocus="TakeSceneFocus"
+                    <SceneContextPanePresentation InteractionAdmission="AdmitSceneInteractionAsync" RoomId="Entry.RoomId" AuthoringAllowed="@(!AuthoringBlocked)" UseCurrentViewportBasis="true" SettleKeyboardNudges="true" NudgeCaptured="CaptureKeyboardNudge" NudgeAdmitted="AdmitKeyboardNudge" NudgeRetryRequested="RetryKeyboardNudgeAsync" View="LiveScenePresentation()" Placement="scenePlacement" TakePlacementFocus="TakeSceneFocus"
                         @ref="scenePane" SelectedItem="sceneSelection" ActionBox="SceneActionBox" ActionRequested="SceneActionAsync" OwnerMounted="SceneMountedAsync" OwnerReady="SceneReadyAsync" OwnerFailed="SceneFailedAsync" BrowserSetupAllowed="SceneSetupAllowed" LayerVisibilityChanged="SceneLayerVisibilityAsync"
                         PointerDropAdmission="AdmitPointerDrop" PointerDropReceipts="RenderPointerDropReceipts"
                         SelectionChanged="SceneSelectionAsync" PlacementCommitted="ScenePlacementAsync" PlacementCancelled="SceneCancelPlacementAsync" MarkerDragCommitted="SceneMoveAsync" SceneNudgeCommitted="SceneMoveAsync" FrameGeometryCommitted="SceneRectangleAsync" Capture="OpenImageAsync" />

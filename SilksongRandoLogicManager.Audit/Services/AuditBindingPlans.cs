@@ -14,8 +14,7 @@ internal sealed record AuditPresentationQualifiers(string? Difficulty, int? Rank
 // occurrence IDs. Explanation instantiation qualifies them by the source occurrence.
 internal sealed record AuditBoundSelection(ImmutableArray<int> ChoicePath, int Child);
 internal sealed record AuditPartPlan(ImmutableArray<AuditNameRef> Names, AuditPartRole Role,
-    AuditDirection Direction, AuditPrerequisiteEvidence Own, ImmutableArray<int> OwnPath,
-    AuditConstraint? Represents = null);
+    AuditDirection Direction, AuditPrerequisiteEvidence Own, ImmutableArray<int> OwnPath);
 internal sealed record AuditPresentationComponent(AuditPresentationForm Form, ImmutableArray<AuditNameRef> Heading,
     AuditPresentationQualifiers Qualifiers, ImmutableArray<AuditPartPlan> Parts, bool Joinable);
 internal sealed record AuditVisibleVariant(int Refinement, ImmutableArray<AuditBoundSelection> Selections,

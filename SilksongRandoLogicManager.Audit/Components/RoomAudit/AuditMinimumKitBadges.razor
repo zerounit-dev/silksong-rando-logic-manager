@@ -1,0 +1,29 @@
+@using System.Collections.Immutable
+
+<AuditRequirementGroup Header="Header" Context="Facts">
+    <div class="audit-flat-alternative" role="group" aria-label="All requirements together">
+        @if (Body.Length > 0) { <AuditConditionBadges Conditions="Body" Context="Facts" /> }
+        else if (Header.IsEmpty) { <span class="audit-contribution-empty"><span>No requirements</span></span> }
+    </div>
+</AuditRequirementGroup>
+
+@code {
+    [Parameter, EditorRequired] public ImmutableArray<AuditCondition> Header { get; set; }
+    [Parameter, EditorRequired] public ImmutableArray<AuditCondition> Body { get; set; }
+    [Parameter, EditorRequired] public AuditFactContext Facts { get; set; } = null!;
+    private ImmutableArray<AuditCondition> previousHeader, previousBody;
+    private AuditFactContext? previousFacts;
+    private bool changed;
+
+    // Disclosure and map previews do not change these inputs. Real scenario
+    // evaluation supplies a new fact context, so badge colors still rebind.
+    protected override void OnParametersSet()
+    {
+        changed = previousHeader != Header || previousBody != Body || !ReferenceEquals(previousFacts, Facts);
+        previousHeader = Header;
+        previousBody = Body;
+        previousFacts = Facts;
+    }
+
+    protected override bool ShouldRender() => changed;
+}

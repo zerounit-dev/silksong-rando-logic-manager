@@ -35,7 +35,7 @@
             <p>Select a destination in the table or right-click a point on the map, with Origin set to None. Right-click the same point again to clear the destination.</p>
             <h4>Route exploration</h4>
             <p>Choose both an origin and a destination to explore routes through the room.</p>
-            <p>Hover over a route in the list to preview its arrows on the map. Select it to see the individual traversals and inspect their requirements. Full requirements shows the requirements for the whole route.</p>
+            <p>By requirements shows minimum requirements for the trip. Expand a kit to see the routes it supports. All routes lists every physical path, even if its requirements are not met. Hover over a route to preview it on the map, or select it to see each gate's requirements in Traversal.</p>
         </section>
         <section><h3>Auto Collect</h3>
             <p>Auto Collect defaults to Off, so you can toggle internal states yourself when checking switches, breakables, and other requirements.</p>
@@ -212,7 +212,7 @@
             <section class="audit-output" aria-label="Room reachability and authored results">
                 <AuditScene @key="@(("scene", generation))" Snapshot="snapshot" Evaluator="evaluator" Evaluation="SceneEvaluation" Access="access" Reverse="reverseAccess" Scenario="scenario" Owner="generation" Origin="@scenario.Start" OriginLabel="@(evaluator.Starts.FirstOrDefault(x => x.Key == scenario.Start)?.Label ?? "None")" DestinationLabel="@(selectedTarget is { } destination ? TargetName(destination) : "None")" Mode="@ModeLabel" DestinationStatus="@(endpointMode == AuditEndpointMode.Routes && selectedTarget is { } goal ? evaluator.TargetStatus(goal, access) : null)" Selected="selectedTarget" Route="routeHighlight" Hovered="@(hoverTarget ?? focusTarget)" Intent="SceneIntentAsync" />
                 <div class="audit-inspection-scroll" aria-label="Room points and route details">
-                <AuditTargetInspector @key="@(("inspector", generation))" Target="selectedTarget" Selection="targetSelection" Scenario="scenario" Evaluator="evaluator" Access="access" EndpointMode="endpointMode" Reverse="reverseAccess" HighlightChanged="@(highlight => SetHighlight(scenarioOwner, highlight))" SceneStep="sceneStep" SceneStepSelection="sceneStepSelection">
+                <AuditTargetInspector @key="@(("inspector", generation))" Target="selectedTarget" Selection="targetSelection" Scenario="scenario" Evaluator="evaluator" Access="access" EndpointMode="endpointMode" Reverse="reverseAccess" HighlightChanged="@(highlight => SetHighlight(scenarioOwner, highlight))" SceneStep="sceneStep" SceneStepSelection="sceneStepSelection" SnapshotLifetime="@(loadCancellation!.Token)">
                 <Workspace>
                 <AuditRoomWarnings Result="roomWarnings" />
                 <section class="audit-room-state" aria-label="Room points">

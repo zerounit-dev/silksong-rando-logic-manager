@@ -17,6 +17,22 @@ async function rejectControl(control) {
     }
 }
 const pending = new Map();
+function recordReplyArrival({ id, value: { operation, name } }) {
+    try {
+        if (!Number.isSafeInteger(id) || id <= 0) return;
+        let query = 'none';
+        switch (operation) {
+            case 'query':
+                if (!['catalogue', 'maps', 'room', 'vocabulary', 'inventory'].includes(name)) return;
+                query = name;
+                break;
+            case 'state': case 'inspect': case 'prepare-install': case 'install': case 'patch':
+                break;
+            default: return;
+        }
+        console.log(`[v3-cache-reply] realm=Tab stage=arrival op=${operation} query=${query} request=${id} outcome=Arrived`);
+    } catch { } // Diagnostics cannot displace the pending result.
+}
 function rejectAll(failure) {
     for (const entry of pending.values()) {
         clearTimeout(entry.timer);
@@ -89,6 +105,7 @@ function connect(operation) {
             return;
         }
         pending.delete(response.id); clearTimeout(entry.timer);
+        recordReplyArrival(entry);
         let result = response.result, failure = response.error ? normalizeFailure(response.failure) : null;
         if (!failure && entry.value.operation === 'query') {
             if (response.query !== entry.value.name || typeof result?.conflict !== 'boolean' ||

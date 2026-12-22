@@ -41,18 +41,6 @@ internal sealed class AuditPreparedWitness
                 (attribute.Effective ?? attribute.Original)!.Value), attribute.Disposition, attribute.Original, attribute.OwnValue)])).ToImmutableArray();
         return Prepare(projected.Family, coordinates, token);
     }
-    internal static AuditPreparedWitness Full(AuditRequirementCompilation compilation, AuditRelation members,
-        ImmutableDictionary<AuditConditionKey, AuditConditionMetadata> metadata, CancellationToken token, bool bodyOnly = false, bool headerOnly = false)
-    {
-        var query = new AuditFullRequirementQuery(compilation.Program);
-        var builder = new AuditGuardedFamily(compilation.Program, compilation.Arena, query, token);
-        var family = builder.Build(compilation.Arena.And(compilation.Complete.Admitted, members));
-        var coordinates = query.Keys.Select((key, field) => new AuditWitnessCoordinate(Enumerable.Range(0, query.Schema.Domains[field])
-            .Select(value => AuditFullRequirementQuery.Decode(key, value) is { } required &&
-                (!bodyOnly || !AuditFixedHeaders.Includes(key, metadata[key])) && (!headerOnly || AuditFixedHeaders.Includes(key, metadata[key])) ?
-                    new AuditWitnessValue(new(key, required), metadata[key].Display(new(key, required))) : null).ToImmutableArray())).ToImmutableArray();
-        return Prepare(family, coordinates, token);
-    }
     internal static AuditPreparedWitness Complete(AuditRequirementCompilation compilation, AuditRelation members,
         ImmutableDictionary<AuditConditionKey, AuditConditionMetadata> metadata, CancellationToken token)
     {
@@ -211,7 +199,7 @@ internal sealed class AuditPreparedWitness
             var summary = value.Condition!.Summary;
             if (value.Match is { } condition) return summary + (condition.Matches(facts) ? " — met" : " — missing / not matched");
             var own = value.Original is { } original && value.OwnValue is { } encoded &&
-                AuditFullRequirementQuery.Decode(original.Key, encoded) is { } required && required != original.Value
+                AuditConstraintVectorQuery.Decode(original.Key, encoded) is { } required && required != original.Value
                     ? "; own normalized requirement: " + (value.Condition with { Value = required }).Summary : "";
             return summary + " — " + (value.Disposition switch
             {

@@ -6,10 +6,11 @@ public sealed class SceneWorkbenchTargets
 {
     private readonly Choices exits, checks, enemies;
 
-    public SceneWorkbenchTargets(SceneImportPreview preview, Guid? roomId)
+    public SceneWorkbenchTargets(SceneImportPreview preview, Guid? roomId, bool reserveFishing = false)
     {
         exits = new(preview.Transitions.Where(record => record.RoomId == roomId), enemy: false);
-        var roomChecks = preview.Checks.Where(record => record.RoomId == roomId).ToArray();
+        var roomChecks = preview.Checks.Where(record => record.RoomId == roomId &&
+            (!reserveFishing || record.LocationType != CheckLocationTypeCatalogue.Reelbugs && !SceneFishingSource.IsReserved(record.InGameId))).ToArray();
         checks = new(roomChecks.Where(record => SceneImportMatching.IsWorkbenchCheckTarget(record.LocationType, enemy: false)), enemy: false);
         enemies = new(roomChecks.Where(record => SceneImportMatching.IsWorkbenchCheckTarget(record.LocationType, enemy: true)), enemy: true);
     }

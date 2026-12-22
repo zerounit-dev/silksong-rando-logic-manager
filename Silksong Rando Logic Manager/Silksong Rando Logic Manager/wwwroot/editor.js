@@ -887,7 +887,7 @@ window.initializeV2SceneImageCapturePreview = (svg, minX, minY, maxX, maxY, scal
     svg.__v2SceneImageCapturePreview?.dispose();
     const base = String(svg.dataset.baseViewbox).split(" ").map(Number);
     if (base.length !== 4 || !base.every(Number.isFinite)) return;
-    let down = null, active = true, disabled = false, frozen = false, annotationsShown = true;
+    let down = null, frame = null, sample = null, active = true, disabled = false, frozen = false, annotationsShown = true;
     // Canonical offsets remain oriented INPUT pixels. Only their displayed native
     // fields are retained pixels; reduction changes never move the source.
     let inputOffsetX = initial.pixelOffsetX, inputOffsetY = initial.pixelOffsetY, ratios = null;
@@ -903,9 +903,25 @@ window.initializeV2SceneImageCapturePreview = (svg, minX, minY, maxX, maxY, scal
         annotationToggle?.setAttribute("title", label);
     };
     const toggleAnnotations = () => { if (!active || !svg.isConnected) return; annotationsShown = !annotationsShown; showAnnotations(); };
-    const point = (x, y) => { const value = svg.createSVGPoint(); value.x = x; value.y = y; return value.matrixTransform(svg.getScreenCTM().inverse()); };
     const value = input => { const text = input?.value; return text == null || text.trim() === "" ? NaN : Number(text); };
     const number = text => String(text ?? "").trim() === "" ? NaN : Number(text);
+    const setAttribute = (node, name, next) => {
+        const text = String(next);
+        if (node.getAttribute(name) !== text) node.setAttribute(name, text);
+    };
+    const setValue = (input, next) => { if (input.value !== next) input.value = next; };
+    const setDisabled = (input, next) => { if (input.disabled !== next) input.disabled = next; };
+    const setDisplay = (node, shown) => {
+        const next = shown ? "" : "none";
+        if (node.style.display !== next) node.style.display = next;
+    };
+    const summary = text => { if (preparationSummary.textContent !== text) preparationSummary.textContent = text; };
+    const sourceNode = () => svg.querySelector("[data-v2-scene-capture-source=true]");
+    const point = (matrix, x, y) => {
+        const at = svg.createSVGPoint();
+        at.x = x; at.y = y;
+        return at.matrixTransform(matrix);
+    };
     const roundEven = n => { const floor = Math.floor(n), fraction = n - floor; return fraction === .5 ? (floor % 2 === 0 ? floor : floor + 1) : Math.round(n); };
     const preparation = () => {
         if (!pending()) { ratios = { x:1, y:1 }; return; }
@@ -915,62 +931,177 @@ window.initializeV2SceneImageCapturePreview = (svg, minX, minY, maxX, maxY, scal
         const target=resolution.value==="recommended" ? recommended : resolution.value==="custom" ? value(customTarget) : Number(resolution.value);
         const w=Number(svg.dataset.sourceWidth), h=Number(svg.dataset.sourceHeight);
         ratios=null;
-        if (resolution.value==="recommended" && recommended===null) { preparationSummary.textContent="Set scene bounds to calculate recommended resolution."; return; }
+        if (resolution.value==="recommended" && recommended===null) { summary("Set scene bounds to calculate recommended resolution."); return; }
         if (!(sx>0 && sy>0 && [sx,sy,w,h].every(Number.isFinite) && w>0 && h>0) || resolution.value!=="keep" && !(target>0 && Number.isFinite(target))) {
-            preparationSummary.textContent="Enter positive finite input calibration and target pixels/unit."; return;
+            summary("Enter positive finite input calibration and target pixels/unit."); return;
         }
         const factor=resolution.value==="keep" ? 1 : Math.min(1,target/sx,target/sy);
         const width=Math.max(1,roundEven(w*factor)), height=Math.max(1,roundEven(h*factor));
         ratios={x:width/w,y:height/h};
         const format=n=>Number(n.toPrecision(8)).toString();
-        preparationSummary.textContent=`${w} × ${h} input → ${width} × ${height} retained; ${format(sx*ratios.x)} / ${format(sy*ratios.y)} retained pixels/unit (X/Y).` +
+        summary(`${w} × ${h} input → ${width} × ${height} retained; ${format(sx*ratios.x)} / ${format(sy*ratios.y)} retained pixels/unit (X/Y).` +
             (resolution.value==="recommended" ? ` Recommended target: ${recommended} pixels/unit.` : "") +
-            (width>16383||height>16383 ? " Exceeds WebP's 16383-pixel axis limit; choose a lower resolution." : " Lossless WebP.");
+            (width>16383||height>16383 ? " Exceeds WebP's 16383-pixel axis limit; choose a lower resolution." : " Lossless WebP."));
+    };
+    const updateOffsets = (x = true, y = true) => {
+        const display = (input, text, ratio) => {
+            const offset = number(text);
+            setValue(input, ratio && Number.isFinite(offset) ? String(offset * ratio) : "");
+        };
+        if (x) display(pixelOffsetX, inputOffsetX, ratios?.x);
+        if (y) display(pixelOffsetY, inputOffsetY, ratios?.y);
+    };
+    const updateOffsetAvailability = () => {
+        const unavailable = disabled || !alignment() || !ratios;
+        setDisabled(pixelOffsetX, unavailable); setDisabled(pixelOffsetY, unavailable);
+    };
+    const updateMinimum = axis => {
+        const isX = axis === "x", at = isX ? value(minX) : -value(minY), maximum = value(isX ? maxY : maxX);
+        const valid = Number.isFinite(at) && Number.isFinite(maximum), imageEnabled = useSceneImage.checked;
+        const hit = disabled || !imageEnabled ? "none" : "stroke";
+        for (const node of svg.querySelectorAll(`[data-v2-scene-minimum='${axis}'],[data-v2-scene-minimum-hit='${axis}']`)) {
+            setDisplay(node, imageEnabled && valid);
+            if (node.style.pointerEvents !== hit) node.style.pointerEvents = hit;
+            if (!valid) continue;
+            setAttribute(node, "x1", isX ? at : 0); setAttribute(node, "x2", isX ? at : maximum);
+            setAttribute(node, "y1", isX ? 0 : at); setAttribute(node, "y2", isX ? -maximum : at);
+        }
     };
     // Do not dispatch bound input events here: a wheel/pointer movement is not a
     // draft edit or server event. Apply reads these local displayed values once.
-    // Keep the reference image itself aligned with browser-local calibration
-    // values. This is direct SVG feedback, not a bound input/.NET callback.
-    const updateSource = () => {
-        if (!active) return;
-        preparation();
-        const source = svg.querySelector("[data-v2-scene-capture-source=true]"), reference = svg.querySelector("[data-v2-scene-capture-reference=true]");
-        const l = value(minX), b = value(minY), r = value(maxX), t = value(maxY), sx = value(scaleX), sy = value(scaleY), px = number(inputOffsetX), py = number(inputOffsetY), imageEnabled = !!useSceneImage.checked;
-        const rect = (node, x, y, w, h, shown) => { if (!node) return; node.style.display = shown ? "" : "none"; if (shown) { node.setAttribute("x", x); node.setAttribute("y", y); node.setAttribute("width", w); node.setAttribute("height", h); } };
-        rect(reference, Math.min(0,r), -Math.max(0,t), Math.abs(r), Math.abs(t), Number.isFinite(r) && Number.isFinite(t));
+    const rect = (node, x, y, w, h, shown) => {
+        if (!node) return;
+        setDisplay(node, shown);
+        if (shown) {
+            setAttribute(node, "x", x); setAttribute(node, "y", y);
+            setAttribute(node, "width", w); setAttribute(node, "height", h);
+        }
+    };
+    const updateArtwork = () => {
+        const source = sourceNode();
+        if (!source) return;
+        const sx = value(scaleX), sy = value(scaleY), px = number(inputOffsetX), py = number(inputOffsetY);
         const sourceWidth = Number(svg.dataset.sourceWidth), sourceHeight = Number(svg.dataset.sourceHeight);
         const imageWidth = sourceWidth / sx, imageHeight = sourceHeight / sy;
         const imageX = -px / sx, imageY = (py - sourceHeight) / sy;
-        rect(source, imageX, imageY, imageWidth, imageHeight, imageEnabled && sx > 0 && sy > 0 && [px,py,imageWidth,imageHeight,imageX,imageY].every(Number.isFinite));
-        for (const input of [minX,minY,maxX,maxY]) input.disabled=disabled||!imageEnabled;
-        for (const input of [scaleX,scaleY]) input.disabled=disabled||!alignment();
-        pixelOffsetX.disabled = disabled || !alignment() || !ratios; pixelOffsetY.disabled = disabled || !alignment() || !ratios;
-        pixelOffsetX.value = ratios && Number.isFinite(px) ? String(px*ratios.x) : "";
-        pixelOffsetY.value = ratios && Number.isFinite(py) ? String(py*ratios.y) : "";
-        interpretation.disabled=disabled||!pending(); resolution.disabled=disabled||!pending();
-        customTarget.disabled=disabled||!pending()||resolution.value!=="custom";
-        for (const axis of ["x", "y"]) for (const node of svg.querySelectorAll(`[data-v2-scene-minimum='${axis}'],[data-v2-scene-minimum-hit='${axis}']`)) {
-            const at = axis === "x" ? l : -b;
-            const maximum = axis === "x" ? t : r;
-            node.style.display = imageEnabled && Number.isFinite(at) && Number.isFinite(maximum) ? "" : "none"; node.style.pointerEvents = disabled || !imageEnabled ? "none" : "stroke";
-            if (!Number.isFinite(at) || !Number.isFinite(maximum)) continue;
-            node.setAttribute("x1", axis === "x" ? at : 0); node.setAttribute("x2", axis === "x" ? at : maximum);
-            node.setAttribute("y1", axis === "y" ? at : 0); node.setAttribute("y2", axis === "y" ? at : -maximum);
-        }
+        rect(source, imageX, imageY, imageWidth, imageHeight, useSceneImage.checked && sx > 0 && sy > 0 && [px,py,imageWidth,imageHeight,imageX,imageY].every(Number.isFinite));
     };
-    const change = (input, next) => { if (!active || !input || !Number.isFinite(next)) return; input.value = String(next); updateSource(); };
+    const updateSource = () => {
+        if (!active) return;
+        preparation();
+        const reference = svg.querySelector("[data-v2-scene-capture-reference=true]");
+        const r = value(maxX), t = value(maxY), imageEnabled = useSceneImage.checked;
+        rect(reference, Math.min(0,r), -Math.max(0,t), Math.abs(r), Math.abs(t), Number.isFinite(r) && Number.isFinite(t));
+        updateArtwork();
+        for (const input of [minX,minY,maxX,maxY]) setDisabled(input, disabled || !imageEnabled);
+        for (const input of [scaleX,scaleY]) setDisabled(input, disabled || !alignment());
+        updateOffsetAvailability();
+        updateOffsets();
+        setDisabled(interpretation, disabled || !pending()); setDisabled(resolution, disabled || !pending());
+        setDisabled(customTarget, disabled || !pending() || resolution.value !== "custom");
+        updateMinimum("x"); updateMinimum("y");
+    };
+    const cancelFrame = () => {
+        if (frame !== null) cancelAnimationFrame(frame);
+        frame = null;
+    };
+    const retire = () => {
+        const gesture = down;
+        down = sample = null;
+        cancelFrame();
+        if (gesture && svg.hasPointerCapture(gesture.id)) svg.releasePointerCapture(gesture.id);
+    };
+    const previewBasis = source => source?.getAttribute("href") + "|" +
+        svg.dataset.sourceWidth + "|" + svg.dataset.sourceHeight + "|" + svg.dataset.pendingUpload + "|" + useSceneImage.checked;
+    const camera = () => String(svg.getAttribute("viewBox")).split(" ").map(Number);
+    const isMinimum = mode => mode === "minimum-x" || mode === "minimum-y";
+    // Numeric/choice listeners run after the browser has changed the control.
+    // Preserve that edit; the listener's full refresh projects the merged draft.
+    const consume = (refreshFollows = false, editedInput = null) => {
+        const next = sample;
+        sample = null;
+        if (!active || frozen || !down || !next || !svg.isConnected) return;
+        const source = sourceNode();
+        if (down.source !== source || down.basis !== previewBasis(source)) { retire(); return; }
+        const { x, y, mode } = down;
+        down.x = next.x; down.y = next.y;
+        if (!isMinimum(mode) && x === next.x && y === next.y) return;
+        // Read once, at consumption, before any geometry writes. Both endpoints
+        // use the same current basis, including after zoom/resize/render.
+        const matrix = svg.getScreenCTM()?.inverse();
+        if (!matrix) return;
+        const current = point(matrix, next.x, next.y);
+        if (!Number.isFinite(current.x) || !Number.isFinite(current.y)) return;
+        if (isMinimum(mode)) {
+            const isX = mode === "minimum-x", input = isX ? minX : minY;
+            const snapped = Math.round(isX ? current.x : -current.y);
+            if (input === editedInput || snapped === value(input)) return;
+            setValue(input, String(snapped));
+            if (refreshFollows) return;
+            updateMinimum(isX ? "x" : "y");
+            if (pending() && resolution.value === "recommended") {
+                const previous = ratios;
+                preparation();
+                if (!!previous !== !!ratios) updateOffsetAvailability();
+                updateOffsets(previous?.x !== ratios?.x, previous?.y !== ratios?.y);
+            }
+            return;
+        }
+        const previous = point(matrix, x, y);
+        const dx = current.x - previous.x, dy = current.y - previous.y;
+        if (![dx,dy].every(Number.isFinite) || (dx === 0 && dy === 0)) return;
+        if (mode === "pan-image") {
+            if (!alignment()) { retire(); return; }
+            const px = number(inputOffsetX), py = number(inputOffsetY);
+            const ox = px - dx * next.scaleX, oy = py + dy * next.scaleY;
+            if (!Number.isFinite(ox) || !Number.isFinite(oy)) return;
+            const changedX = ox !== px, changedY = oy !== py;
+            if (changedX) inputOffsetX = String(ox);
+            if (changedY) inputOffsetY = String(oy);
+            if (refreshFollows || (!changedX && !changedY)) return;
+            if (source && source.style.display !== "none") {
+                const imageX = -ox / next.scaleX, imageY = (oy - Number(svg.dataset.sourceHeight)) / next.scaleY;
+                if (changedX && Number.isFinite(imageX)) setAttribute(source, "x", imageX);
+                if (changedY && Number.isFinite(imageY)) setAttribute(source, "y", imageY);
+            }
+            updateOffsets(changedX, changedY);
+            return;
+        }
+        const [left, top, width, height] = camera();
+        const nextLeft = left - dx, nextTop = top - dy;
+        if ((nextLeft !== left || nextTop !== top) && [nextLeft,nextTop,width,height].every(Number.isFinite))
+            setAttribute(svg, "viewBox", `${nextLeft} ${nextTop} ${width} ${height}`);
+    };
+    const flush = (refreshFollows, editedInput) => {
+        cancelFrame();
+        consume(refreshFollows, editedInput);
+    };
     const wheel = event => {
         if (!active) return; event.preventDefault();
         if (frozen) return;
+        flush();
         if (event.ctrlKey) {
             if (disabled || !alignment()) return;
             const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? svg.clientHeight : 1);
             const x = value(scaleX), y = value(scaleY), factor = Math.exp(Math.max(-.06, Math.min(.06, -pixels * .003)));
-            if (x > 0 && y > 0 && Number.isFinite(x*factor) && Number.isFinite(y*factor)) { change(scaleX, x * factor); change(scaleY, y * factor); }
+            const sx = x * factor, sy = y * factor;
+            if (x > 0 && y > 0 && Number.isFinite(sx) && Number.isFinite(sy) && (sx !== x || sy !== y)) {
+                if (sx !== x) setValue(scaleX, String(sx));
+                if (sy !== y) setValue(scaleY, String(sy));
+                preparation();
+                updateArtwork();
+                updateOffsetAvailability();
+                updateOffsets();
+            }
             return;
         }
-        const view = String(svg.getAttribute("viewBox")).split(" ").map(Number), at = point(event.clientX, event.clientY), factor = Math.exp(Math.max(-.06, Math.min(.06, event.deltaY * .003)));
-        view[2] *= factor; view[3] *= factor; view[0] = at.x - (at.x - view[0]) * factor; view[1] = at.y - (at.y - view[1]) * factor; svg.setAttribute("viewBox", view.join(" ")); updateSource();
+        const factor = Math.exp(Math.max(-.06, Math.min(.06, event.deltaY * .003)));
+        if (factor === 1) return;
+        const matrix = svg.getScreenCTM()?.inverse();
+        if (!matrix) return;
+        const at = point(matrix, event.clientX, event.clientY), [left, top, width, height] = camera();
+        const next = [at.x - (at.x - left) * factor, at.y - (at.y - top) * factor, width * factor, height * factor];
+        if (next.every(Number.isFinite)) setAttribute(svg, "viewBox", next.join(" "));
     };
     const start = event => {
         if (!active || frozen || event.button !== 0) return;
@@ -978,39 +1109,57 @@ window.initializeV2SceneImageCapturePreview = (svg, minX, minY, maxX, maxY, scal
         if (!minimum && event.ctrlKey && event.shiftKey) return;
         const mode = minimum ? `minimum-${minimum}` : event.ctrlKey ? "pan-image" : "inspect";
         if (disabled && mode !== "inspect" || mode === "pan-image" && !alignment() || minimum && !useSceneImage.checked) return;
-        event.preventDefault(); down = { id:event.pointerId, x:event.clientX, y:event.clientY, mode }; svg.setPointerCapture(event.pointerId);
+        event.preventDefault();
+        if (down) { flush(); retire(); }
+        const source = sourceNode();
+        down = { id:event.pointerId, x:event.clientX, y:event.clientY, mode, source, basis:previewBasis(source) };
+        svg.setPointerCapture(event.pointerId);
     };
     const move = event => {
         if (!active || frozen || !down || event.pointerId !== down.id) return;
-        const previous = point(down.x, down.y), current = point(event.clientX, event.clientY);
-        if (down.mode === "minimum-x") change(minX, Math.round(current.x));
-        else if (down.mode === "minimum-y") change(minY, Math.round(-current.y));
-        else if (down.mode === "pan-image") {
-            if (!alignment()) { down=null; return; }
-            const x=number(inputOffsetX)-(current.x-previous.x)*value(scaleX), y=number(inputOffsetY)+(current.y-previous.y)*value(scaleY);
-            if (Number.isFinite(x)&&Number.isFinite(y)) { inputOffsetX=String(x); inputOffsetY=String(y); updateSource(); }
+        // A minimum is absolute: returning to the frame origin after a real
+        // move still snaps. Only reject a repeat of the latest observed point.
+        if (isMinimum(down.mode)) {
+            const latest = sample ?? down;
+            if (latest.x === event.clientX && latest.y === event.clientY) return;
         }
-        else { const view = String(svg.getAttribute("viewBox")).split(" ").map(Number); view[0] -= current.x - previous.x; view[1] -= current.y - previous.y; svg.setAttribute("viewBox", view.join(" ")); updateSource(); }
-        down.x = event.clientX; down.y = event.clientY;
+        sample = { x:event.clientX, y:event.clientY };
+        if (down.mode === "pan-image") { sample.scaleX = value(scaleX); sample.scaleY = value(scaleY); }
+        if (frame !== null) return;
+        const scheduled = requestAnimationFrame(() => {
+            if (frame !== scheduled) return;
+            frame = null;
+            consume();
+        });
+        frame = scheduled;
     };
-    const end = event => { if (down?.id === event.pointerId) { if (svg.hasPointerCapture(event.pointerId)) svg.releasePointerCapture(event.pointerId); down = null; } };
+    const end = event => { if (down?.id === event.pointerId) { flush(); retire(); } };
+    const cancel = event => { if (down?.id === event.pointerId) retire(); };
+    const lostCapture = event => {
+        if (event.target === svg && !svg.hasPointerCapture(event.pointerId)) cancel(event);
+    };
     const numeric = event => {
         if (!active || disabled || frozen) return;
         const input=event.currentTarget;
-        if (input===pixelOffsetX && ratios && alignment()) inputOffsetX=Number.isFinite(value(input)) ? String(value(input)/ratios.x) : input.value;
-        if (input===pixelOffsetY && ratios && alignment()) inputOffsetY=Number.isFinite(value(input)) ? String(value(input)/ratios.y) : input.value;
+        const offsetAxis = input === pixelOffsetX ? "x" : input === pixelOffsetY ? "y" : null;
+        const ratio = offsetAxis && alignment() ? ratios?.[offsetAxis] : null;
+        const offset = ratio ? (Number.isFinite(value(input)) ? String(value(input) / ratio) : input.value) : null;
+        flush(true, input);
+        if (offsetAxis === "x" && offset !== null) inputOffsetX = offset;
+        if (offsetAxis === "y" && offset !== null) inputOffsetY = offset;
         updateSource();
     };
     const prepareChoice = () => {
         if (!active || disabled || frozen || !pending()) return;
+        flush(true);
+        retire();
         if (native()) { scaleX.value="64"; scaleY.value="64"; inputOffsetX="0"; inputOffsetY="0"; }
-        if (down) { if(svg.hasPointerCapture(down.id)) svg.releasePointerCapture(down.id); down=null; }
         updateSource();
     };
     const numericInputs=[minX,minY,maxX,maxY,scaleX,scaleY,pixelOffsetX,pixelOffsetY,customTarget];
     for (const input of numericInputs) input.addEventListener("input",numeric);
     interpretation.addEventListener("change",prepareChoice); resolution.addEventListener("change",prepareChoice);
-    svg.addEventListener("wheel", wheel, { passive:false }); svg.addEventListener("pointerdown", start); svg.addEventListener("pointermove", move); svg.addEventListener("pointerup", end); svg.addEventListener("pointercancel", end);
+    svg.addEventListener("wheel", wheel, { passive:false }); svg.addEventListener("pointerdown", start); svg.addEventListener("pointermove", move); svg.addEventListener("pointerup", end); svg.addEventListener("pointercancel", cancel); svg.addEventListener("lostpointercapture", lostCapture);
     annotationToggle?.addEventListener("click", toggleAnnotations);
     updateSource(); showAnnotations();
     svg.__v2SceneImageCapturePreview = {
@@ -1023,21 +1172,27 @@ window.initializeV2SceneImageCapturePreview = (svg, minX, minY, maxX, maxY, scal
             }
             frozen = !!nextFrozen;
             disabled = !!nextDisabled;
-            if (down && (frozen || disabled && down.mode !== "inspect")) { if (svg.hasPointerCapture(down.id)) svg.releasePointerCapture(down.id); down = null; }
+            if (down && (frozen || disabled && down.mode !== "inspect")) retire();
+            else flush(true);
             if (annotationToggle) annotationToggle.disabled = disabled;
             updateSource(); showAnnotations();
         },
         reset: next => {
             if (!active) return;
+            retire();
             for (const [input,key] of [[minX,"minX"],[minY,"minY"],[maxX,"maxX"],[maxY,"maxY"],[scaleX,"pixelsPerUnitX"],[scaleY,"pixelsPerUnitY"]]) input.value = String(next[key]);
             inputOffsetX=next.pixelOffsetX; inputOffsetY=next.pixelOffsetY;
             interpretation.value=next.nativeUpload ? "native" : "advanced"; resolution.value=next.uploadResolution; customTarget.value=next.uploadCustomTarget;
             useSceneImage.checked = next.useSceneImage;
             updateSource();
         },
-        values: () => active ? { minX:minX.value, minY:minY.value, maxX:maxX.value, maxY:maxY.value, pixelsPerUnitX:scaleX.value, pixelsPerUnitY:scaleY.value, pixelOffsetX:String(inputOffsetX), pixelOffsetY:String(inputOffsetY), useSceneImage:useSceneImage.checked,
-            nativeUpload:interpretation.value==="native", uploadResolution:resolution.value, uploadCustomTarget:customTarget.value } : null,
-        dispose: () => { active = false; down = null; for(const input of numericInputs) input.removeEventListener("input",numeric); interpretation.removeEventListener("change",prepareChoice); resolution.removeEventListener("change",prepareChoice); annotationToggle?.removeEventListener("click", toggleAnnotations); svg.removeEventListener("wheel", wheel); svg.removeEventListener("pointerdown", start); svg.removeEventListener("pointermove", move); svg.removeEventListener("pointerup", end); svg.removeEventListener("pointercancel", end); }
+        values: () => {
+            if (!active || !svg.isConnected) return null;
+            flush();
+            return { minX:minX.value, minY:minY.value, maxX:maxX.value, maxY:maxY.value, pixelsPerUnitX:scaleX.value, pixelsPerUnitY:scaleY.value, pixelOffsetX:String(inputOffsetX), pixelOffsetY:String(inputOffsetY), useSceneImage:useSceneImage.checked,
+                nativeUpload:interpretation.value==="native", uploadResolution:resolution.value, uploadCustomTarget:customTarget.value };
+        },
+        dispose: () => { active = false; retire(); for(const input of numericInputs) input.removeEventListener("input",numeric); interpretation.removeEventListener("change",prepareChoice); resolution.removeEventListener("change",prepareChoice); annotationToggle?.removeEventListener("click", toggleAnnotations); svg.removeEventListener("wheel", wheel); svg.removeEventListener("pointerdown", start); svg.removeEventListener("pointermove", move); svg.removeEventListener("pointerup", end); svg.removeEventListener("pointercancel", cancel); svg.removeEventListener("lostpointercapture", lostCapture); }
     };
 };
 window.reconcileV2SceneImageCapturePreview = (svg, disabled, annotationToggle, frozen = false) => svg?.__v2SceneImageCapturePreview?.reconcile?.(disabled, annotationToggle, frozen);
@@ -2114,6 +2269,7 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
               // group: that would also copy command identity and resize targets.
               projection.classList.add(frame ? "scene-layout-subroom" : `scene-layout-${item.dataset.sceneSelectionKind}`, `row-annotation-${strength}`);
               if (item.classList.contains("scene-layout-enemy")) projection.classList.add("scene-layout-enemy");
+              if (!frame && item.dataset.sceneMarkerTone) projection.dataset.sceneMarkerTone = item.dataset.sceneMarkerTone;
               if (item.classList.contains("selected")) projection.classList.add("row-annotation-selected");
               const transform = item.getAttribute("transform");
               if (transform !== null) projection.setAttribute("transform", transform);

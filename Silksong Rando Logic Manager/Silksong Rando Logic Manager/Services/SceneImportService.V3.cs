@@ -14,11 +14,11 @@ public sealed partial class SceneImportService
         var owner = (await admission.AuthorAsync(token)).Owner;
         await using var db = await dbContextFactory.CreateDbContextAsync(token);
         await using var snapshot = await db.Database.BeginTransactionAsync(token);
-        return await ReadV3EvidenceAsync(db, request.SceneName, request.IdentityKeys, request.DestinationKeys, owner, token);
+        return await ReadV3EvidenceAsync(db, request.SceneName, request.IdentityKeys, request.DestinationKeys, owner, token, request.IncludeFishing);
     }
 
     private async Task<SceneReviewEvidence> ReadV3EvidenceAsync(LogicDbContext db, string sceneName,
-        IReadOnlyList<string> keys, IReadOnlyList<string> destinationKeys, string owner, CancellationToken token)
+        IReadOnlyList<string> keys, IReadOnlyList<string> destinationKeys, string owner, CancellationToken token, bool includeFishing)
     {
         // Exact retained comparison happens in .NET, not SQLite's ASCII-only NOCASE.
         var identities = await db.Rooms.AsNoTracking().Where(r => !r.IsArchived).Select(r => new { r.Id, r.InGameId }).ToListAsync(token);
@@ -77,8 +77,30 @@ public sealed partial class SceneImportService
         var names = await db.RequirementSouls.AsNoTracking().Select(s => new SceneImportEnemyName(s.Id, s.OutputValue, s.Name)).ToListAsync(token);
         var roomViews = rooms.Select(r => r.View with { ImageUrl = r.View.ImageEligible && sceneImages?.Exists(r.View.Id) == true
             ? $"/data/scenes/{r.View.Id:D}.webp?v={r.View.ImageVersion}" : null }).ToArray();
-        return new(new(roomViews, [], transitions.Select(t => t.View).ToArray(), checks.Select(c => c.View).ToArray(), names),
+        var fishing = includeFishing ? await ReadFishingAsync(db, ids, token) : null;
+        return new(new(roomViews, [], transitions.Select(t => t.View).ToArray(), checks.Select(c => c.View).ToArray(), names)
+            { Fishing = fishing },
             foreign.Distinct().ToArray(), fingerprint, await ReadDestinationsAsync(db, destinationKeys, token));
+    }
+
+    private static async Task<SceneFishingObservation> ReadFishingAsync(LogicDbContext db, Guid[] ids, CancellationToken token)
+    {
+        var subrooms = await db.Subrooms.AsNoTracking().Where(s => !s.IsArchived && ids.Contains(s.RoomId))
+            .OrderBy(s => s.Id).Select(s => new { View = new SceneFishingSubroom(s.Id, s.RoomId, s.FriendlyName, s.ReferenceId),
+                s.SortOrder, s.SceneUnitX, s.SceneUnitY, s.SceneUnitWidth, s.SceneUnitHeight, s.EnableAnnotation,
+                s.CreatedUtc, s.UpdatedUtc }).ToArrayAsync(token);
+        var sources = await db.CheckLocations.AsNoTracking()
+            .Where(c => !c.IsArchived && ids.Contains(c.RoomId) && c.LocationType == CheckLocationTypeCatalogue.Reelbugs)
+            .OrderBy(c => c.SortOrder).ThenBy(c => c.Id)
+            .Select(c => new { View = new SceneFishingCheck(c.Id, c.RoomId, c.FriendlyName, c.InGameId,
+                c.Requirements, c.SubroomReferenceText, c.ResolvedSubroomId), c.SortOrder, c.UpdatedUtc }).ToArrayAsync(token);
+        using var hash = SHA256.Create();
+        await using (var stream = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write, leaveOpen: true))
+        {
+            await JsonSerializer.SerializeAsync(stream, new { Subrooms = subrooms, Sources = sources }, cancellationToken: token);
+            await stream.FlushFinalBlockAsync(token);
+        }
+        return new(subrooms.Select(s => s.View).ToArray(), sources.Select(c => c.View).ToArray(), Convert.ToHexString(hash.Hash!));
     }
 
     private static async Task<SceneDestinationObservation> ReadDestinationsAsync(LogicDbContext db, IReadOnlyList<string> keys, CancellationToken token)

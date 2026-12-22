@@ -28,7 +28,7 @@ internal static class SceneMutationPreparation
             {
                 var records = node.Classification == SceneDumpClassification.Exit ? evidence.Preview.Transitions : evidence.Preview.Checks;
                 if (instruction.Mode != SceneImportMode.Update || !records.Any(t => t.Id == target && t.RoomId == room?.Id &&
-                    (node.Classification == SceneDumpClassification.Exit || SceneImportMatching.IsWorkbenchCheckTarget(t.LocationType, node.Classification == SceneDumpClassification.Enemy))))
+                    (node.Classification == SceneDumpClassification.Exit || IsCheckTarget(t, node.Classification))))
                     throw Invalid("A selected target is no longer active in this room/category. Choose another target.");
             }
             else if (instruction.Mode != SceneImportMode.Create) throw Invalid("Choose an existing target or Create new.");
@@ -40,7 +40,7 @@ internal static class SceneMutationPreparation
             if (!SceneDumpIdentity.IsImportable(archive.Classification)) throw Invalid("Archive targets must be transitions, checks or enemies.");
             var records = archive.Classification == SceneDumpClassification.Exit ? evidence.Preview.Transitions : evidence.Preview.Checks;
             if (!records.Any(t => t.Id == archive.RecordId && t.RoomId == room?.Id &&
-                (archive.Classification == SceneDumpClassification.Exit || SceneImportMatching.IsWorkbenchCheckTarget(t.LocationType, archive.Classification == SceneDumpClassification.Enemy))))
+                (archive.Classification == SceneDumpClassification.Exit || IsCheckTarget(t, archive.Classification))))
                 throw Invalid("An archive target is no longer active in this room/category.");
         }
         var archives = command.Archives.Where(a => !assigned.Contains(a.RecordId)).Select(a => new SceneArchiveMutation(a.RecordId,
@@ -75,6 +75,8 @@ internal static class SceneMutationPreparation
             var node = nodes[i]; var instruction = row.Instruction;
             var metadata = new SceneMetadata(SceneDumpIdentity.GameId(node), node.WorldPosition?.X, node.WorldPosition?.Y, node.WorldPosition?.Z,
                 node.LocalPosition?.X, node.LocalPosition?.Y, node.LocalPosition?.Z);
+            if (node.Classification != SceneDumpClassification.Exit && SceneFishingSource.IsReserved(metadata.InGameId))
+                throw Invalid("A generic check mutation cannot use a Fishing source identity.");
             if (instruction.Mode == SceneImportMode.Update)
             {
                 var target = instruction.ExistingRecordId!.Value;
@@ -124,9 +126,65 @@ internal static class SceneMutationPreparation
                     proposal.Original, maxima.Width, maxima.Height);
         }
         else if (command.ReplacementDimensions is not null) throw Invalid("Edited maxima require selecting New bounds.");
+        List<SceneFishingPoolMutation> fishing = [];
+        List<SceneArchiveMutation> fishingArchives = [];
+        if (command.FishingChoices.Count != 0 || command.FishingArchives.Count != 0)
+        {
+            var observed = evidence.Preview.Fishing ?? throw Invalid("Fishing review is unavailable.");
+            var original = new SceneWorkbenchBounds(room, review.BoundsCandidate).Original;
+            var effective = bounds is null ? original : original with { MaxX = bounds.MaxX, MaxY = bounds.MaxY };
+            var current = SceneFishingReview.Prepare(review, evidence.Preview, room?.Id, effective, checks.Select(c => c.FriendlyName))
+                .Where(d => d.Eligible).ToDictionary(d => d.Pool.PoolId);
+            var active = observed.Checks.Where(c => c.RoomId == room?.Id).ToDictionary(c => c.Id);
+            var seen = new HashSet<(Guid ObjectId, SceneFishingSourceKind Kind)>();
+            var fishAssigned = new HashSet<Guid>();
+            foreach (var choice in command.FishingChoices)
+            {
+                var decision = choice.Decision;
+                if (!seen.Add(choice.PoolId) || !ReferenceEquals(choice.Observation, observed) || choice.RoomId != room?.Id ||
+                    !current.TryGetValue(choice.PoolId, out var proposal) ||
+                    !Enum.IsDefined(decision.Subroom) || !Enum.IsDefined(decision.Group) ||
+                    (decision.Subroom == SceneFishingDisposition.Existing) != (decision.SubroomId is not null) ||
+                    (decision.Group == SceneFishingDisposition.Existing) != (decision.CheckId is not null) ||
+                    decision.SubroomId is { } subroomId && !proposal.Subrooms.Any(s => s.Id == subroomId) ||
+                    decision.CheckId is { } checkId && !active.ContainsKey(checkId))
+                    throw Invalid("A Fishing target or source is no longer available. Review the pool and group choices.");
+                if (decision.CheckId is { } assignedCheckId && !fishAssigned.Add(assignedCheckId))
+                    throw Invalid("A Fishing check is assigned more than once, including unchecked Apply rows.");
+                var draft = proposal with { Decision = decision };
+                if (!decision.Apply) continue;
+                if ((decision.Subroom == SceneFishingDisposition.New || decision.Group == SceneFishingDisposition.New) &&
+                    choice.Frame != draft.Frame)
+                    throw Invalid("A selected Fishing frame changed. Remove the selection and review the current frame.");
+                if (!draft.HasMutation) continue;
+                var create = decision.Group == SceneFishingDisposition.New;
+                if (create && string.IsNullOrWhiteSpace(decision.Name) ||
+                    draft.NewSubroom is { } child && (string.IsNullOrWhiteSpace(child.FriendlyName) || string.IsNullOrWhiteSpace(child.ReferenceId)))
+                    throw Invalid("Enter the new Fishing name and, for a new subroom, its name and reference.");
+                fishing.Add(new(decision.SubroomId, draft.NewSubroom,
+                    create ? [new(draft.SourceKey!, decision.Name, decision.Requirements)] : [],
+                    create ? [] : [new(decision.CheckId!.Value, draft.SourceKey!)])
+                {
+                    ExistingAttachmentPoolFrame = create && decision.Subroom == SceneFishingDisposition.Existing ? choice.Frame : null
+                });
+            }
+            if (seen.Count != current.Count) throw Invalid("Fishing review has changed. Review the current pools.");
+            if (command.FishingArchives.Distinct().Count() != command.FishingArchives.Count ||
+                command.FishingArchives.Any(id => !active.ContainsKey(id)))
+                throw Invalid("A Fishing archive target is no longer active in this room.");
+            // Assignment protection includes Apply-off and unresolved-but-assigned rows.
+            // SI-MUT1 transports only the resulting eligible mutations.
+            fishingArchives.AddRange(command.FishingArchives.Where(id => !fishAssigned.Contains(id))
+                .Select(id => new SceneArchiveMutation(id, SceneMutationFamily.Fishing)));
+        }
         return new(review.SceneName, evidence.Fingerprint, new(room?.Id, room is null ? review.SceneName : null, room is null ? review.SceneName : null),
-            evidence.Destinations.Keys, evidence.Destinations.Fingerprint, creates, updates, checks, checkUpdates, enemyUpdates, archives, bounds);
+            evidence.Destinations.Keys, evidence.Destinations.Fingerprint, creates, updates, checks, checkUpdates, enemyUpdates,
+            archives.Concat(fishingArchives).ToArray(), bounds)
+        { FishingPools = fishing, FishingFingerprint = fishing.Count == 0 && fishingArchives.Count == 0 ? null : evidence.Preview.Fishing!.Fingerprint };
     }
+    private static bool IsCheckTarget(SceneImportSelectableRecord record, SceneDumpClassification category) =>
+        record.LocationType != CheckLocationTypeCatalogue.Reelbugs && !SceneFishingSource.IsReserved(record.InGameId) &&
+        SceneImportMatching.IsWorkbenchCheckTarget(record.LocationType, category == SceneDumpClassification.Enemy);
     private static bool Matches(string? a, string? b) => !string.IsNullOrWhiteSpace(a) && !string.IsNullOrWhiteSpace(b) && string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
     private static SceneWorkbenchValidationException Invalid(string message) => new(message);
 }

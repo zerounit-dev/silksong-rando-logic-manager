@@ -1,8 +1,9 @@
 @implements IDisposable
 @inject ILogger<AuditTargetInspector> Logger
+@using SilksongRandoLogicManager.Contracts.Diagnostics
 
 @Workspace
-@if (direct.Count > 0 || CanAnalyze && (discovering || discoveryFailure is not null || routes is { } found && (found.Paths.Length > 0 || found.Unresolved.Length > 0)))
+@if (direct.Count > 0 || CanAnalyze)
 {
 <section class="audit-details" aria-label="Details">
     <h2>Details</h2>
@@ -18,33 +19,81 @@
 }
 @if (CanAnalyze)
 {
-    <section class="audit-routes" aria-label="Routes" hidden="@(direct.Count > 0)">
-        <h2>Routes</h2>
-        @RouteSelector
-@if (ChosenRoute is { } chosen)
-{
-    <section class="audit-inspector audit-route-detail" aria-label="Selected route details">
-        <h3>Route @(chosen.DiscoveryOrdinal + 1): @RouteChain(chosen)</h3>
-        <div class="audit-route-tabs" role="tablist" aria-label="Selected route details">
-            <button @ref="detailButtons[0]" type="button" role="tab" id="audit-route-traversal-tab" aria-controls="audit-route-traversal" aria-selected="@(traversal ? "true" : "false")" tabindex="@(traversal ? 0 : -1)" @onclick="@(() => SelectDetail(true))" @onkeydown="@(e => DetailKeyDown(true, e))">Traversal</button>
-            <button @ref="detailButtons[1]" type="button" role="tab" id="audit-route-full-tab" aria-controls="audit-route-full" aria-selected="@(!traversal ? "true" : "false")" tabindex="@(!traversal ? 0 : -1)" @onclick="@(() => SelectDetail(false))" @onkeydown="@(e => DetailKeyDown(false, e))">Full requirements
-                @if (analyzing)
-                { <span class="audit-route-load" role="status"><i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i><span class="audit-sr-only">Loading full requirements</span></span> }
-                else if (analysis && preparation is not null && preparation.Requirements == Requirements)
-                { <span class="audit-route-load" role="status"><i class="fa-solid fa-check" aria-hidden="true"></i><span class="audit-sr-only">Full requirements loaded</span></span> }
+    <section class="audit-routes" aria-label="Endpoint details" hidden="@(direct.Count > 0)">
+        <div class="audit-route-tabs" role="tablist" aria-label="Endpoint details">
+            <button @ref="detailButtons[0]" type="button" role="tab" id="audit-kits-tab" aria-controls="audit-kits-panel" aria-selected="@Pressed(activeTab == DetailsTab.ByRequirements)" tabindex="@TabIndex(DetailsTab.ByRequirements)" @onclick="@(() => SelectDetail(DetailsTab.ByRequirements))" @onkeydown="@(e => DetailKeyDown(DetailsTab.ByRequirements, e))">By requirements
+                @if (kitRequest is not null)
+                { <span class="audit-route-load" role="status"><i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i><span class="audit-sr-only">Loading minimum requirements</span></span> }
+                else if (kits is not null)
+                { <span class="audit-route-load" role="status"><i class="fa-solid fa-check" aria-hidden="true"></i><span class="audit-sr-only">Minimum requirements loaded</span></span> }
             </button>
+            <button @ref="detailButtons[1]" type="button" role="tab" id="audit-all-routes-tab" aria-controls="audit-all-routes-panel" aria-selected="@Pressed(activeTab == DetailsTab.AllRoutes)" tabindex="@TabIndex(DetailsTab.AllRoutes)" @onclick="@(() => SelectDetail(DetailsTab.AllRoutes))" @onkeydown="@(e => DetailKeyDown(DetailsTab.AllRoutes, e))">All routes</button>
+            <button @ref="detailButtons[2]" type="button" role="tab" id="audit-route-details-tab" aria-controls="audit-route-details-panel" aria-selected="@Pressed(activeTab == DetailsTab.RouteDetails)" tabindex="@TabIndex(DetailsTab.RouteDetails)" disabled="@(ChosenRoute is null)" @onclick="@(() => SelectDetail(DetailsTab.RouteDetails))" @onkeydown="@(e => DetailKeyDown(DetailsTab.RouteDetails, e))">Route details</button>
         </div>
-        <div id="audit-route-full" role="tabpanel" aria-labelledby="audit-route-full-tab" tabindex="0" hidden="@traversal">
-        @if (analyzing)
-        { <p role="status">Analyzing alternatives…</p><button type="button" @onclick="CancelDetail">Cancel</button> }
-        else if (detailFailure is not null)
-        { <p role="status">@detailFailure</p><button type="button" @onclick="(() => Host.Blocked ? Task.CompletedTask : AnalyzeSelectedAsync())">Retry</button> }
-        else if (analysis && hasAlternatives && preparation is not null && preparation.Requirements == Requirements)
-        {
-            <AuditSemanticRequirements View="preparation" Context="Evaluation.Facts" />
-        }
+        <div id="audit-kits-panel" role="tabpanel" aria-labelledby="audit-kits-tab" tabindex="0" hidden="@(activeTab != DetailsTab.ByRequirements)">
+            @if (activeTab == DetailsTab.ByRequirements && direct.Count == 0)
+            {
+                @if (routes is not { } found) { @DiscoveryStatus }
+                else if (kitRequest is { } request)
+                { <p role="status">Analyzing minimum requirements…</p><button type="button" @onclick="(() => CancelKits(request))">Cancel</button> }
+                else if (kitFailure is not null)
+                { <p role="status">@kitFailure</p><button type="button" @onclick="(() => Host.Blocked ? Task.CompletedTask : PrepareKitsAsync())">Retry</button> }
+                else if (kits is { } answer)
+                {
+                    @if (answer.Kits.Length == 0)
+                    {
+                        <p role="status">@(found.Ranked.IsEmpty ? NoPhysicalRoutes(found.Physical) :
+                            answer.Unresolved.Length != 0 ? "No resolved minimum requirements found." : "No minimum requirements found.")</p>
+                    }
+                    @if (answer.Kits.Length > 0 || answer.Unresolved.Length > 0)
+                    {
+                        var facts = Evaluation.Facts;
+                        <div class="audit-minimum-list" role="region" aria-label="Minimum requirement kits">
+                            @for (var i = 0; i < answer.Kits.Length; i++)
+                            {
+                                var kit = answer.Kits[i];
+                                var index = i;
+                                var open = expanded.Contains(index);
+                                var panel = $"audit-kit-routes-{index}";
+                                <div @key="kit" class="audit-minimum-kit">
+                                    <div class="audit-minimum-line">
+                                        <AuditMinimumKitBadges Header="kit.Header" Body="kit.Body" Facts="facts" />
+                                        <button type="button" class="audit-kit-disclosure" aria-expanded="@Pressed(open)" aria-controls="@panel"
+                                            aria-label="@($"Kit {index + 1}: {RouteCount(kit)}")" @onclick="(() => ToggleKitAsync(answer, index))">
+                                            @RouteCount(kit) <i class="fa-solid @(open ? "fa-chevron-down" : "fa-chevron-right")" aria-hidden="true"></i>
+                                        </button>
+                                    </div>
+                                    <div id="@panel" hidden="@(!open)">
+                                        @if (open) { @RouteRows(kit.Routes, answer, index) }
+                                    </div>
+                                </div>
+                            }
+                            @Issues(answer.Unresolved)
+                        </div>
+                    }
+                }
+            }
         </div>
-        <div id="audit-route-traversal" role="tabpanel" aria-labelledby="audit-route-traversal-tab" tabindex="0" hidden="@(!traversal)">
+        <div id="audit-all-routes-panel" role="tabpanel" aria-labelledby="audit-all-routes-tab" tabindex="0" hidden="@(activeTab != DetailsTab.AllRoutes)">
+            @if (activeTab == DetailsTab.AllRoutes && direct.Count == 0)
+            {
+                @if (routes is { } found)
+                {
+                    @if (found.Ranked.IsEmpty) { <p role="status">@NoPhysicalRoutes(found.Physical)</p> }
+                    else { @RouteRows(found.Ranked, null, null) }
+                    @Issues(found.Physical.Unresolved)
+                }
+                else { @DiscoveryStatus }
+            }
+        </div>
+        <div id="audit-route-details-panel" role="tabpanel" aria-labelledby="audit-route-details-tab" tabindex="0" hidden="@(activeTab != DetailsTab.RouteDetails)" inert="@(activeTab != DetailsTab.RouteDetails || direct.Count > 0 ? "" : null)">
+@if (CurrentTraversal is { } visit)
+{
+    var chosen = visit.Route;
+    <section @key="visit" class="audit-inspector audit-route-detail" aria-label="Selected route details">
+        <h3>Route @(RouteNumber(chosen)): @RouteChain(chosen)</h3>
+        <section aria-label="Traversal">
+        <h3 class="audit-traversal-heading">Traversal</h3>
         <ol @key="chosen.Identity" class="audit-route-strip" aria-label="Selected route traversal">
             <li>From: @RouteIdentity(OriginRow(chosen), chosen.Origin.Label)</li>
             @for (var i = 0; i < chosen.Steps.Length; i++)
@@ -63,9 +112,10 @@
                 }
             </li>
         </ol>
-        </div>
+        </section>
     </section>
 }
+        </div>
     </section>
 }
 </section>
@@ -84,56 +134,81 @@
     [Parameter] public EventCallback<AuditRouteHighlight> HighlightChanged { get; set; }
     [Parameter] public AuditTarget? SceneStep { get; set; }
     [Parameter] public long SceneStepSelection { get; set; }
+    [Parameter] public CancellationToken SnapshotLifetime { get; set; }
     private RoomAuditEvaluator? owner;
     private AuditTarget? endpoint;
     private long selection = -1, revision, sceneSelection = -1;
-    private long detailRevision;
     private AuditRequirementsContext requirements;
     private AuditRequirementsContext Requirements => Access.Unstarted.Facts.Requirements;
     private string origin = "";
     private AuditEndpointMode endpointMode;
-    private bool discovering, analyzing, disposed, traversal;
-    private readonly ElementReference[] detailButtons = new ElementReference[2];
-    private int? detailFocus;
+    private enum DetailsTab { ByRequirements, AllRoutes, RouteDetails }
+    private bool discovering, disposed;
+    private DetailsTab activeTab = DetailsTab.ByRequirements;
+    private readonly ElementReference[] detailButtons = new ElementReference[3];
+    private DetailsTab? detailFocus;
     private bool CanAnalyze => EndpointMode == AuditEndpointMode.Routes && Scenario.Start.Length > 0 && Target is not null;
     private CancellationTokenSource? cancellation;
-    private CancellationTokenSource? detailCancellation;
-    private AuditPhysicalRoutes? routes;
+    private sealed record KitRequest(long Revision, RoomAuditEvaluator Evaluator, AuditDetailsRoutes Routes,
+        AuditRequirementsContext Mode, CancellationTokenSource Lifetime)
+    {
+        internal CancellationToken Token { get; } = Lifetime.Token;
+    }
+    private KitRequest? kitRequest;
+    private AuditMinimumKits? kits;
+    private readonly HashSet<int> expanded = [];
+    private AuditDetailsRoutes? routes;
     private AuditPhysicalRoute? selectedRoute, hoveredRoute, focusedRoute;
+    private sealed class TraversalVisit(AuditPhysicalRoute route, AuditRequirementsContext mode)
+    {
+        internal AuditPhysicalRoute Route { get; } = route;
+        internal AuditRequirementsContext Mode { get; } = mode;
+    }
+    private TraversalVisit? traversalVisit;
     private Guid? focusedStep;
-    private bool analysis;
-    private bool hasAlternatives;
-    private PreparedAuditRequirementView? preparation;
-    private string? discoveryFailure, detailFailure;
+    private string? discoveryFailure, kitFailure;
     private readonly List<AuditRow> direct = [];
-    private AuditPhysicalRoute? ChosenRoute => CanAnalyze ? selectedRoute : null;
+    private AuditPhysicalRoute? ChosenRoute => selectedRoute is { } selected && OwnsRoute(selected) ? selected : null;
+    private TraversalVisit? CurrentTraversal => traversalVisit is { } visit && ReferenceEquals(visit.Route, ChosenRoute)
+        && visit.Mode == Requirements ? visit : null;
     private AuditEvaluation Evaluation => Access.ForOrigin(ChosenRoute?.Origin.Key ?? Scenario.Start);
     private IReadOnlyList<AuditOriginComparison> DirectComparisons => AuditComparisons.For(Evaluator, Access);
     private AuditRouteHighlight publishedHighlight = new([], null);
 
-    private RenderFragment RouteSelector => @<div class="audit-route-choices" aria-label="Routes">
+    private static string Pressed(bool value) => value ? "true" : "false";
+    private int TabIndex(DetailsTab tab) => activeTab == tab ? 0 : -1;
+    private int RouteNumber(AuditPhysicalRoute route) => routes!.Number(route);
+    private static string RouteCount(AuditMinimumKit kit) => kit.Routes.Length == 1 ? "1 route" : $"{kit.Routes.Length} routes";
+    private static string NoPhysicalRoutes(AuditPhysicalRoutes found) => found.Unresolved.IsEmpty
+        ? "No physical routes found." : "No resolved physical routes found.";
+    private RenderFragment DiscoveryStatus => @<text>
         @if (discovering)
         { <p role="status">Finding routes…</p><button type="button" @onclick="CancelDiscovery">Cancel</button> }
         else if (discoveryFailure is not null)
         { <p role="status">@discoveryFailure</p><button type="button" @onclick="(() => Host.Blocked ? Task.CompletedTask : DiscoverAsync())">Retry</button> }
-        else if (routes is { } found)
+    </text>;
+    private RenderFragment RouteRows(IReadOnlyList<AuditPhysicalRoute> paths, AuditMinimumKits? answer, int? kitIndex) => @<div class="audit-route-choices" aria-label="Routes">
+        @foreach (var route in paths)
         {
-            @foreach (var route in found.Paths)
-            {
-                <button @key="route.Identity" type="button" aria-pressed="@(ReferenceEquals(selectedRoute, route) ? "true" : "false")"
-                    @onmouseenter="@(() => PreviewAsync(route, false))" @onmouseleave="@(() => EndPreviewAsync(route, false))"
-                    @onfocus="@(() => PreviewAsync(route, true))" @onblur="@(() => EndPreviewAsync(route, true))"
-                    @onclick="@(() => ChooseRouteAsync(route))">Route @(route.DiscoveryOrdinal + 1): @RouteChain(route)</button>
-            }
-            @if (found.Unresolved.Length > 0)
-            {
-                <details><summary>Unresolved branches (@found.Unresolved.Length)</summary>
-                    @foreach (var issue in found.Unresolved)
-                    { <p>@Evaluator.RowName(issue.Row): @issue.Reason</p> }
-                </details>
-            }
+            <button @key="route.Identity" type="button" aria-pressed="@Pressed(ReferenceEquals(selectedRoute, route))"
+                @onmouseenter="@(() => OwnsRouteRows(answer, kitIndex) ? PreviewAsync(route, false) : Task.CompletedTask)"
+                @onmouseleave="@(() => OwnsRouteRows(answer, kitIndex) ? EndPreviewAsync(route, false) : Task.CompletedTask)"
+                @onfocus="@(() => OwnsRouteRows(answer, kitIndex) ? PreviewAsync(route, true) : Task.CompletedTask)"
+                @onblur="@(() => OwnsRouteRows(answer, kitIndex) ? EndPreviewAsync(route, true) : Task.CompletedTask)"
+                @onclick="@(() => OwnsRouteRows(answer, kitIndex) ? ChooseRouteAsync(route, openDetails: true) : Task.CompletedTask)">Route @(RouteNumber(route)): @RouteChain(route)</button>
         }
     </div>;
+    private bool OwnsRouteRows(AuditMinimumKits? answer, int? kitIndex) => direct.Count == 0 &&
+        (answer is null ? activeTab == DetailsTab.AllRoutes :
+            activeTab == DetailsTab.ByRequirements && ReferenceEquals(answer, kits) && kitIndex is { } index && expanded.Contains(index));
+    private RenderFragment Issues(IReadOnlyList<AuditAnalysisIssue> issues) => @<text>
+        @if (issues.Count > 0)
+        {
+            <details><summary>Unresolved branches (@issues.Count)</summary>
+                @foreach (var issue in issues) { <p>@Evaluator.RowName(issue.Row): @issue.Reason</p> }
+            </details>
+        }
+    </text>;
 
     protected override async Task OnParametersSetAsync()
     {
@@ -141,24 +216,39 @@
         if (owner != Evaluator || selection != Selection || endpoint != Target || endpointMode != EndpointMode || origin != Scenario.Start)
         {
             Stop(); owner = Evaluator; selection = Selection; endpoint = Target; endpointMode = EndpointMode; origin = Scenario.Start; requirements = Requirements;
-            routes = null; selectedRoute = null; analysis = false; preparation = null; direct.Clear();
-            hoveredRoute = null; focusedRoute = null; focusedStep = null; discoveryFailure = null; detailFailure = null;
+            routes = null; selectedRoute = null; direct.Clear(); activeTab = DetailsTab.ByRequirements; detailFocus = null;
+            hoveredRoute = null; focusedRoute = null; focusedStep = null; discoveryFailure = null;
             if (CanAnalyze) await DiscoverAsync(); else await PublishHighlight();
         }
         else if (requirements != Requirements)
         {
             requirements = Requirements;
-            StopDetail(); analysis = false; preparation = null; hasAlternatives = false; detailFailure = null;
-            if (ChosenRoute is not null && direct.Count == 0) await AnalyzeSelectedAsync();
+            traversalVisit = null;
+            AdmitTraversal();
+            InvalidateKits();
+            if (activeTab == DetailsTab.ByRequirements) { hoveredRoute = null; focusedRoute = null; await PublishHighlight(); }
+            await PrepareKitsAsync();
         }
         if (sceneSelection != SceneStepSelection)
         {
             sceneSelection = SceneStepSelection;
-            if (SceneStep is { } step && Row(step) is { } row)
+            if (!Host.Blocked && !SnapshotLifetime.IsCancellationRequested &&
+                SceneStep is { } step && Row(step) is { } row)
             {
-                if (ChosenRoute is { } path && path.Steps.Any(candidate => candidate.Id == row.Id)) await FocusStepAsync(row.Id);
-                else if (ChosenRoute?.OwnGate?.Id == row.Id) await FocusStepAsync(null);
-                else await InspectDirectAsync(row);
+                if (activeTab == DetailsTab.RouteDetails && direct.Count == 0 && CurrentTraversal is { } visit)
+                {
+                    if (visit.Route.Steps.Any(candidate => candidate.Kind == row.Kind && candidate.Id == row.Id))
+                    {
+                        await FocusStepAsync(row.Id);
+                        return;
+                    }
+                    if (visit.Route.OwnGate is { } terminal && terminal.Kind == row.Kind && terminal.Id == row.Id)
+                    {
+                        await FocusStepAsync(null);
+                        return;
+                    }
+                }
+                await InspectDirectAsync(row);
             }
         }
     }
@@ -167,16 +257,21 @@
     {
         if (disposed || !CanAnalyze) return;
         using var timing = SilksongRandoLogicManager.Contracts.Diagnostics.OperationTiming.Start("audit.route-discovery", Host.PerformanceLogging);
-        Stop(); routes = null; selectedRoute = null; analysis = false; preparation = null;
-        hoveredRoute = null; focusedRoute = null; discoveryFailure = null; detailFailure = null;
+        Stop(); routes = null; selectedRoute = null; detailFocus = null;
+        hoveredRoute = null; focusedRoute = null; discoveryFailure = null;
         var version = revision; var evaluator = Evaluator; var target = Target!; var scope = new AuditOriginScope(Scenario.Start, false);
-        cancellation = new(); var token = cancellation.Token; discovering = true;
+        cancellation = CancellationTokenSource.CreateLinkedTokenSource(SnapshotLifetime);
+        var token = cancellation.Token; discovering = true;
         await PublishHighlight();
         if (!Current(version, evaluator)) return;
         try
         {
             var result = await Host.ExecuteAsync(() => evaluator.DiscoverRoutes(scope, target, token), token);
-            if (Current(version, evaluator) && !token.IsCancellationRequested) { routes = result; timing.End(); }
+            if (Current(version, evaluator) && !token.IsCancellationRequested)
+            {
+                routes = new(evaluator.Room, result, token);
+                timing.End();
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception exception)
@@ -185,51 +280,85 @@
             if (Current(version, evaluator)) discoveryFailure = "Routes could not be found. Retry.";
         }
         finally { if (Current(version, evaluator)) discovering = false; }
+        if (Current(version, evaluator) && !token.IsCancellationRequested) await PrepareKitsAsync();
     }
 
-    private async Task ChooseRouteAsync(AuditPhysicalRoute route)
+    private async Task ChooseRouteAsync(AuditPhysicalRoute route, bool openDetails)
     {
-        if (Host.Blocked || disposed || !CanAnalyze || routes?.Paths.Any(candidate => ReferenceEquals(candidate, route)) != true) return;
-        if (ReferenceEquals(selectedRoute, route) && direct.Count == 0) return;
-        if (!ReferenceEquals(selectedRoute, route)) traversal = true;
-        detailFocus = null;
-        selectedRoute = route; direct.Clear(); focusedStep = null;
-        await AnalyzeSelectedAsync();
-    }
-    private async Task AnalyzeSelectedAsync()
-    {
-        if (disposed || ChosenRoute is not { } route) return;
-        using var timing = SilksongRandoLogicManager.Contracts.Diagnostics.OperationTiming.Start("audit.selected-route", Host.PerformanceLogging);
-        StopDetail(); analysis = false; preparation = null; detailFailure = null;
-        var version = revision; var detailVersion = detailRevision; var evaluator = Evaluator; var mode = Requirements;
-        detailCancellation = new(); var token = detailCancellation.Token; analyzing = true;
+        if (Host.Blocked || !OwnsRoute(route)) return;
+        if (!ReferenceEquals(selectedRoute, route) || direct.Count > 0)
+        {
+            if (!ReferenceEquals(selectedRoute, route)) traversalVisit = null;
+            selectedRoute = route; direct.Clear(); focusedStep = null;
+        }
+        else if (!openDetails) return;
+        if (openDetails) ActivateTab(DetailsTab.RouteDetails, focus: true);
         await PublishHighlight();
-        if (!DetailCurrent()) return;
+    }
+
+    private async Task ToggleKitAsync(AuditMinimumKits answer, int index)
+    {
+        if (Host.Blocked || disposed || direct.Count > 0 || activeTab != DetailsTab.ByRequirements || !ReferenceEquals(kits, answer)) return;
+        if (!expanded.Add(index))
+        {
+            expanded.Remove(index);
+            hoveredRoute = null; focusedRoute = null;
+            await PublishHighlight();
+        }
+        else if (answer.Kits[index].Routes is [var sole]) await ChooseRouteAsync(sole, openDetails: false);
+    }
+
+    private async Task PrepareKitsAsync()
+    {
+        if (!Current(revision, Evaluator) || routes is not { } physical || kitRequest is not null || kits is not null) return;
+        kitFailure = null;
+        var request = new KitRequest(revision, Evaluator, physical, Requirements, CancellationTokenSource.CreateLinkedTokenSource(SnapshotLifetime));
+        kitRequest = request;
         try
         {
-            var result = await Host.ExecuteAsync(() =>
-            {
-                var prepared = evaluator.PrepareRouteRequirements(route, mode, token);
-                token.ThrowIfCancellationRequested(); return (View: prepared, HasAlternatives: !prepared.Empty);
-            }, token);
-            if (DetailCurrent())
-            { analysis = true; preparation = result.View; hasAlternatives = result.HasAlternatives; timing.End(); }
+            // Commit physical discovery and the local pending state first. The
+            // calculation then cooperates at internal solver boundaries, too.
+            StateHasChanged();
+            await Task.Delay(1, request.Token);
+            if (!KitsCurrent(request)) return;
+            var answer = await new AuditMinimumKitPreparation(request.Evaluator.Room, request.Mode, request.Token).PrepareAsync(physical.Physical);
+            if (KitsCurrent(request)) kits = physical.OrderSupport(answer, request.Token);
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (request.Token.IsCancellationRequested) { }
         catch (Exception exception)
         {
-            Logger.LogError(exception, "Room audit selected route analysis failed");
-            if (DetailCurrent()) detailFailure = "Alternatives could not be analyzed. Retry.";
+            if (KitsCurrent(request))
+            {
+                Logger.LogError(exception, "Room audit endpoint minimum requirement analysis failed");
+                kitFailure = "Alternatives could not be analyzed. Retry.";
+            }
         }
-        finally { if (DetailCurrent()) analyzing = false; }
-        bool DetailCurrent() => Current(version, evaluator) && detailVersion == detailRevision && !token.IsCancellationRequested &&
-            mode == Requirements && requirements == mode && ReferenceEquals(selectedRoute, route);
+        finally
+        {
+            if (ReferenceEquals(kitRequest, request)) kitRequest = null;
+            request.Lifetime.Dispose();
+        }
     }
-    private bool Current(long version, RoomAuditEvaluator evaluator) => !disposed && CanAnalyze && version == revision && owner == evaluator;
-    private void StopDetail() { detailRevision++; detailCancellation?.Cancel(); detailCancellation?.Dispose(); detailCancellation = null; analyzing = false; }
-    private void Stop() { revision++; cancellation?.Cancel(); cancellation?.Dispose(); cancellation = null; discovering = false; StopDetail(); }
+    private bool KitsCurrent(KitRequest request) => ReferenceEquals(kitRequest, request)
+        && Current(request.Revision, request.Evaluator) && !request.Token.IsCancellationRequested
+        && ReferenceEquals(routes, request.Routes) && request.Mode == Requirements && requirements == request.Mode;
+    private bool Current(long version, RoomAuditEvaluator evaluator) => !disposed && CanAnalyze
+        && !SnapshotLifetime.IsCancellationRequested && version == revision && owner == evaluator && Evaluator == evaluator
+        && selection == Selection && endpoint == Target && endpointMode == EndpointMode && origin == Scenario.Start;
+    private void InvalidateKits()
+    {
+        var old = kitRequest;
+        kitRequest = null;
+        old?.Lifetime.Cancel();
+        kits = null; kitFailure = null; expanded.Clear();
+    }
+    private void Stop() { revision++; cancellation?.Cancel(); cancellation?.Dispose(); cancellation = null; discovering = false; traversalVisit = null; InvalidateKits(); }
     private Task CancelDiscovery() { if (Host.Blocked) return Task.CompletedTask; Stop(); routes = null; discoveryFailure = "Analysis canceled. No route conclusion was made."; return PublishHighlight(); }
-    private void CancelDetail() { if (Host.Blocked) return; StopDetail(); analysis = false; preparation = null; detailFailure = "Analysis canceled. No route conclusion was made."; }
+    private void CancelKits(KitRequest request)
+    {
+        if (Host.Blocked || !KitsCurrent(request)) return;
+        InvalidateKits(); kitFailure = "Analysis canceled. No minimum requirements conclusion was made.";
+    }
     private AuditRow? Row(AuditTarget target) => Evaluator.Snapshot.Rows.FirstOrDefault(row => row.Kind == target.Kind && row.Id == target.Id);
     private string Name(AuditTarget target) => Row(target) is { } row ? Evaluator.RowName(row) : Evaluator.NodeName(target.Id);
     private AuditRow? OriginRow(AuditPhysicalRoute route) => Evaluator.Snapshot.Rows.FirstOrDefault(row => $"{row.Kind}:{row.Id}" == route.Origin.Key);
@@ -243,9 +372,10 @@
         return @<span class="audit-route-identity" title="@title">@if (badged)
             { <span class="@($"audit-route-alias audit-route-alias-{row!.Kind}")" title="@title"><span class="audit-sr-only">@kind alias: </span><span class="audit-route-alias-text">@alias</span></span><text> </text> }@label</span>;
     }
+    private bool OwnsRoute(AuditPhysicalRoute route) => Current(revision, Evaluator) && routes?.Contains(route) == true;
     private Task PreviewAsync(AuditPhysicalRoute route, bool focus)
     {
-        if (Host.Blocked || disposed || !CanAnalyze || routes?.Paths.Any(candidate => ReferenceEquals(candidate, route)) != true) return Task.CompletedTask;
+        if (Host.Blocked || !OwnsRoute(route)) return Task.CompletedTask;
         if (focus) focusedRoute = route; else hoveredRoute = route;
         return PublishHighlight();
     }
@@ -277,37 +407,60 @@
         var icon = status.Symbol switch { "✓" => "fa-circle-check", "✕" => "fa-circle-xmark", _ => "fa-circle-question" };
         return @<span class="@status.CssClass" title="@status.Text"><i class="fa-solid @icon fa-fw" aria-hidden="true"></i><span class="audit-sr-only">@status.Text</span></span>;
     }
-    private void SelectDetail(bool showTraversal)
+    private Task SelectDetail(DetailsTab tab, bool focus = false)
     {
-        if (Host.Blocked || disposed || ChosenRoute is null || direct.Count > 0) return;
-        traversal = showTraversal; detailFocus = null;
+        if (Host.Blocked || !Current(revision, Evaluator) || direct.Count > 0 ||
+            tab == DetailsTab.RouteDetails && ChosenRoute is null) return Task.CompletedTask;
+        return ActivateTab(tab, focus) ? PublishHighlight() : Task.CompletedTask;
     }
-    private void DetailKeyDown(bool fromTraversal, KeyboardEventArgs e)
+    private bool ActivateTab(DetailsTab tab, bool focus)
     {
-        var next = e.Key switch { "Home" => 0, "End" => 1, "ArrowLeft" or "ArrowRight" => fromTraversal ? 1 : 0, _ => -1 };
-        if (Host.Blocked || next < 0 || disposed || ChosenRoute is null || direct.Count > 0) return;
-        SelectDetail(next == 0); detailFocus = next;
+        detailFocus = focus ? tab : null;
+        if (activeTab == tab) return false;
+        activeTab = tab;
+        AdmitTraversal();
+        hoveredRoute = null; focusedRoute = null;
+        return true;
+    }
+    private void AdmitTraversal()
+    {
+        if (activeTab == DetailsTab.RouteDetails && direct.Count == 0 && ChosenRoute is { } route && CurrentTraversal is null)
+            traversalVisit = new(route, Requirements);
+    }
+    private Task DetailKeyDown(DetailsTab from, KeyboardEventArgs e)
+    {
+        var count = ChosenRoute is null ? 2 : 3;
+        var next = e.Key switch
+        {
+            "Home" => 0,
+            "End" => count - 1,
+            "ArrowLeft" => ((int)from + count - 1) % count,
+            "ArrowRight" => ((int)from + 1) % count,
+            _ => -1
+        };
+        return next < 0 ? Task.CompletedTask : SelectDetail((DetailsTab)next, focus: true);
     }
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (detailFocus is not { } index || disposed || ChosenRoute is null || direct.Count > 0) return;
+        if (detailFocus is not { } tab) return;
         detailFocus = null;
-        try { await detailButtons[index].FocusAsync(); }
+        if (tab != activeTab || !Current(revision, Evaluator) || direct.Count > 0 ||
+            tab == DetailsTab.RouteDetails && ChosenRoute is null) return;
+        try { await detailButtons[(int)tab].FocusAsync(); }
         catch (Microsoft.JSInterop.JSException exception) { Logger.LogDebug(exception, "Room audit detail tab focus unavailable"); }
     }
     private async Task InspectDirectAsync(AuditRow row)
     {
         if (Host.Blocked || disposed || direct.LastOrDefault() == row) return;
-        if (analyzing) { StopDetail(); analysis = false; preparation = null; }
         direct.Add(row); hoveredRoute = null; focusedRoute = null;
         await PublishHighlight();
     }
-    private Task BackAsync()
+    private async Task BackAsync()
     {
-        if (Host.Blocked || disposed || direct.Count == 0) return Task.CompletedTask;
+        if (Host.Blocked || disposed || direct.Count == 0) return;
         direct.RemoveAt(direct.Count - 1);
-        return direct.Count == 0 && ChosenRoute is not null && !analysis && detailFailure is null
-            ? AnalyzeSelectedAsync() : PublishHighlight();
+        AdmitTraversal();
+        await PublishHighlight();
     }
     public void Dispose() { disposed = true; Stop(); }
 }

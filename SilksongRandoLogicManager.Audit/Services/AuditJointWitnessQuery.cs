@@ -40,7 +40,7 @@ internal sealed class AuditJointWitnessQuery : AuditFamilyQuery
             throw new InvalidOperationException("Part prerequisite owner outside witness scope");
         selectedLeaves = leaves.ToImmutable(); exportRoots = roots.ToImmutable();
         var encountered = program.Nodes.Where(node => node.Condition is not null).Select(node => node.Condition!.Value.Key).Distinct().ToImmutableArray();
-        var keys = encountered.Where(AuditFullRequirementQuery.IsDashSide).Concat(encountered.Where(key => !AuditFullRequirementQuery.IsDashSide(key)));
+        var keys = encountered.Where(AuditConstraintVectorQuery.IsDashSide).Concat(encountered.Where(key => !AuditConstraintVectorQuery.IsDashSide(key)));
         var fields = ImmutableArray.CreateBuilder<AuditWitnessField>(); var domains = ImmutableArray.CreateBuilder<int>();
         var full = ImmutableDictionary.CreateBuilder<AuditConditionKey, int>();
         var raw = ImmutableDictionary.CreateBuilder<(AuditConditionKey, int), int>();
@@ -72,7 +72,7 @@ internal sealed class AuditJointWitnessQuery : AuditFamilyQuery
         for (var field = Fields.Length - 1; field >= 0; field--)
         {
             token.ThrowIfCancellationRequested();
-            var value = field == full ? AuditFullRequirementQuery.Encode(condition!.Value) : field == raw ? 1 : 0;
+            var value = field == full ? AuditConstraintVectorQuery.Encode(condition!.Value) : field == raw ? 1 : 0;
             var children = Enumerable.Repeat(output.False, Schema.Domains[field]).ToArray(); children[value] = result;
             result = output.Mk(field, children.ToImmutableArray());
         }
@@ -83,11 +83,11 @@ internal sealed class AuditJointWitnessQuery : AuditFamilyQuery
         var descriptor = Fields[field];
         if (descriptor.Track != AuditWitnessTrack.Full) return new(true, left | right, state);
         var key = descriptor.Key;
-        var merged = AuditConstraintNormalization.Merge(key, AuditFullRequirementQuery.Decode(key, left), AuditFullRequirementQuery.Decode(key, right));
+        var merged = AuditConstraintNormalization.Merge(key, AuditConstraintVectorQuery.Decode(key, left), AuditConstraintVectorQuery.Decode(key, right));
         if (!merged.Compatible) return new(false, 0, state);
-        if (AuditFullRequirementQuery.IsDashSide(key) && (left != 0 || right != 0)) state = 1;
+        if (AuditConstraintVectorQuery.IsDashSide(key) && (left != 0 || right != 0)) state = 1;
         var value = key.Kind == AuditConditionKind.Fact && key.Key == "move:dash:run" && state != 0 ? 0 :
-            merged.Value is { } required ? AuditFullRequirementQuery.Encode(new(key, required)) : 0;
+            merged.Value is { } required ? AuditConstraintVectorQuery.Encode(new(key, required)) : 0;
         return new(true, value, state);
     }
     internal override AuditRelation Finish(AuditMddArena output, AuditProgramNode node, AuditRelation family, bool selected)

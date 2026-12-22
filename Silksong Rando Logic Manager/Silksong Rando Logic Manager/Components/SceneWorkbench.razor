@@ -85,8 +85,8 @@
                                 @if (useNewBounds && bounds.CanEditReplacement)
                                 {
                                     <div class="scene-dimension-draft">
-                                        <label>Max X <input type="number" step="any" disabled="@DraftBlocked" @bind:get="replacementWidth" @bind:set="value => { if (AcceptDraft(renderedModalReview)) replacementWidth = value; }" /></label>
-                                        <label>Max Y <input type="number" step="any" disabled="@DraftBlocked" @bind:get="replacementHeight" @bind:set="value => { if (AcceptDraft(renderedModalReview)) replacementHeight = value; }" /></label>
+                                        <label>Max X <input type="number" step="any" disabled="@DraftBlocked" @bind:get="replacementWidth" @bind:set="value => SetReplacementMaximum(renderedModalReview, true, value)" /></label>
+                                        <label>Max Y <input type="number" step="any" disabled="@DraftBlocked" @bind:get="replacementHeight" @bind:set="value => SetReplacementMaximum(renderedModalReview, false, value)" /></label>
                                     </div>
                                 }
                                 else if (candidate is not null) { <text>Max @BoundsPair(ProposedMaxX, ProposedMaxY)</text> }
@@ -181,6 +181,33 @@
                             }
                             </tbody>
                         </table>
+                        @if (enemy && spawnerDrafts.Count != 0)
+                        {
+                            <h4>Incoming Spawners</h4>
+                            <table class="scene-reconcile-table scene-incoming-table">
+                                <thead><tr><th>Object</th><th>Target / disposition</th><th>Friendly name</th><th>Game ID</th><th>Position</th><th>Apply</th></tr></thead>
+                                <tbody>
+                                    @foreach (var draft in spawnerDrafts.Values)
+                                    {
+                                        var point = draft.Candidate;
+                                        var canCreate = draft.Disposition == SceneSpawnerDisposition.Create;
+                                        <tr @key="point.Id">
+                                            <td title="@point.SourcePath">@point.SourceName</td>
+                                            <td>@SpawnerDisposition(draft.Disposition)</td>
+                                            <td>@if (canCreate)
+                                                {
+                                                    <input value="@draft.FriendlyName" disabled="@DraftBlocked" @onchange="(args => SetSpawnerName(renderedModalReview, point.Id, args.Value?.ToString()))" aria-label="Friendly name for Spawner at @point.SourceName" autocomplete="off" />
+                                                }
+                                                else { @draft.FriendlyName }
+                                            </td>
+                                            <td><span class="scene-game-id @(canCreate ? "scene-incoming-change" : null)" title="@point.Identity">@MiddleId(point.Identity, true)</span></td>
+                                            <td><span class="@(canCreate ? "scene-incoming-change" : null)">@CompactPosition(point.X, point.Y, null)</span></td>
+                                            <td class="scene-apply-cell"><input type="checkbox" checked="@draft.Apply" disabled="@(DraftBlocked || !canCreate)" @onchange="(args => SetSpawnerApply(renderedModalReview, point.Id, args.Value is true))" aria-label="Apply Spawner at @point.SourceName" /></td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        }
                         <h4>Existing active items</h4>
                         <table class="scene-reconcile-table scene-existing-table">
                             <thead><tr>@if (category != SceneDumpClassification.Exit) { <th>Type</th> }<th>Friendly name</th><th>Game ID</th><th>Position</th>@if (category == SceneDumpClassification.Check) { <th>Annotation position</th> }<th>Archive</th></tr></thead>
@@ -193,35 +220,24 @@
                         </table>
                     </section>
                 }
-                @if (spawnerDrafts.Count != 0)
+                @if (FishingEnabled)
                 {
-                    <section class="scene-reconcile-section">
-                        <h3>Spawners</h3>
-                        <h4>Incoming</h4>
-                        <table class="scene-reconcile-table scene-incoming-table">
-                            <thead><tr><th>Object</th><th>Target / disposition</th><th>Friendly name</th><th>Game ID</th><th>Position</th><th>Apply</th></tr></thead>
-                            <tbody>
-                                @foreach (var draft in spawnerDrafts.Values)
-                                {
-                                    var point = draft.Candidate;
-                                    var canCreate = draft.Disposition == SceneSpawnerDisposition.Create;
-                                    <tr @key="point.Id">
-                                        <td title="@point.SourcePath">@point.SourceName</td>
-                                        <td>@SpawnerDisposition(draft.Disposition)</td>
-                                        <td>@if (canCreate)
-                                            {
-                                                <input value="@draft.FriendlyName" disabled="@DraftBlocked" @onchange="(args => SetSpawnerName(renderedModalReview, point.Id, args.Value?.ToString()))" aria-label="Friendly name for Spawner at @point.SourceName" autocomplete="off" />
-                                            }
-                                            else { @draft.FriendlyName }
-                                        </td>
-                                        <td><span class="scene-game-id @(canCreate ? "scene-incoming-change" : null)" title="@point.Identity">@MiddleId(point.Identity, true)</span></td>
-                                        <td><span class="@(canCreate ? "scene-incoming-change" : null)">@CompactPosition(point.X, point.Y, null)</span></td>
-                                        <td class="scene-apply-cell"><input type="checkbox" checked="@draft.Apply" disabled="@(DraftBlocked || !canCreate)" @onchange="(args => SetSpawnerApply(renderedModalReview, point.Id, args.Value is true))" aria-label="Apply Spawner at @point.SourceName" /></td>
-                                    </tr>
-                                }
-                            </tbody>
-                        </table>
-                    </section>
+                    var fishing = FishingDrafts;
+                    var conflicts = FishingConflicts(fishing);
+                    var existingFishing = ExistingFishing;
+                    var renderedRoomId = EffectiveTargetRoomId;
+                    var observation = preview.Fishing;
+                    if (fishing.Count != 0 || conflicts.Count != 0 || existingFishing.Count != 0)
+                    {
+                        <SceneFishingReviewPanel SceneName="@renderedModalReview.SceneName" Drafts="fishing" Frame="FishingFrame" ImageUrl="@FishingImage"
+                            ShowImageWithoutOverlay="@reconciling"
+                            ReconcileIncoming="@(reconciling ? FishingIncomingInCaptureOrder(renderedModalReview, fishing) : null)"
+                            Existing="existingFishing" Archives="fishingArchives" Conflicts="conflicts"
+                            AwaitingRoomChoice="@(preview.MatchingRooms.Count > 1 && renderedRoomId is null)"
+                            DraftBlocked="DraftBlocked" RemoveConflict="@(choice => RemoveFishingConflict(renderedModalReview, choice))"
+                            Edited="@(change => EditFishing(renderedModalReview, renderedRoomId, observation, change))"
+                            ArchiveChanged="@(change => SetFishingArchive(renderedModalReview, change.Check, change.Archive))" />
+                    }
                 }
             </div>
             <div class="scene-review-actions scene-workbench-footer">
@@ -250,6 +266,7 @@
     [Parameter] public IReadOnlyList<SceneForeignMatch> ForeignMatches { get; set; } = [];
     [Parameter] public Func<bool>? CanInteract { get; set; }
     [Parameter] public Func<bool>? CanEditDraft { get; set; }
+    [Parameter] public bool FishingEnabled { get; set; }
     [Parameter] public EventCallback<SceneWorkbenchCommand> Apply { get; set; }
     [Parameter] public EventCallback Cancelled { get; set; }
     [Parameter] public EventCallback<Exception> Failed { get; set; }
@@ -281,18 +298,33 @@
     private IReadOnlyDictionary<Guid, int> assignmentCounts = new Dictionary<Guid, int>();
     private bool hasDuplicateTargets;
     private readonly Dictionary<Guid, SceneReviewSpawnerDraft> spawnerDrafts = [];
+    private readonly Dictionary<(Guid ObjectId, SceneFishingSourceKind Kind), SceneFishingChoice> fishingSelected = [];
+    private readonly Dictionary<(Guid ObjectId, SceneFishingSourceKind Kind), SceneFishingDecision> fishingDecisions = [];
+    private readonly HashSet<Guid> fishingArchives = [];
+    private readonly HashSet<(Guid ObjectId, SceneFishingSourceKind Kind)> invalidFishingChoices = [];
     private IReadOnlyList<SceneReviewPoint> allPreviewPoints = [];
     private IReadOnlyDictionary<Guid, SceneReviewPoint> previewPointsById = new Dictionary<Guid, SceneReviewPoint>();
 
     private bool CanImport => !ApplyUnavailable && !DraftBlocked && preview is not null && (preview.MatchingRooms.Count != 0 || !string.IsNullOrWhiteSpace(review?.SceneName)) && (preview.MatchingRooms.Count < 2 || targetRoomId is not null) &&
-        !hasDuplicateTargets &&
-        (preview.MatchingRooms.Count == 0 || spawnerDrafts.Count == 0 ||
-            ActiveDrafts.Any(d => d.Apply && !d.Unresolved) || archives.Any(id => !Assigned(id)) ||
-            spawnerDrafts.Values.Any(d => d.Apply && d.Disposition == SceneSpawnerDisposition.Create) ||
-            useNewBounds && CanSelectNewBounds && (Bounds.CanInitialize || Bounds.CanEditReplacement));
+        !hasDuplicateTargets && CanApplyFishing(FishingDrafts);
+    private bool CanApplyFishing(IReadOnlyList<SceneFishingDraft> fishing) =>
+        FishingConflicts(fishing).Count == 0 &&
+        !fishing.Where(d => d.Decision.CheckId is not null).GroupBy(d => d.Decision.CheckId).Any(g => g.Skip(1).Any()) &&
+        (CanImportOrdinary || fishing.Any(d => d.HasMutation && d.Decision.Apply) ||
+            fishingArchives.Any(id => !fishing.Any(d => d.Decision.CheckId == id)));
+    private bool CanImportOrdinary => preview!.MatchingRooms.Count == 0 || spawnerDrafts.Count == 0 ||
+        ActiveDrafts.Any(d => d.Apply && !d.Unresolved) || archives.Any(id => !Assigned(id)) ||
+        spawnerDrafts.Values.Any(d => d.Apply && d.Disposition == SceneSpawnerDisposition.Create) ||
+        useNewBounds && CanSelectNewBounds && (Bounds.CanInitialize || Bounds.CanEditReplacement);
     private IEnumerable<SceneReviewImportDraft> ActiveDrafts => review is null ? [] : Flatten(review.RootObjects).Where(node => SceneDumpIdentity.IsImportable(node.Classification)).Select(Draft);
     private SceneReviewExploreView ExploreView => new(review!, classificationRevision, originalCandidates, originalClassifications,
-        preview!.ObjectMatches, Targets, drafts, assignmentCounts, previewPointsById, PreviewFrame, EffectiveTargetRoom?.ImageUrl);
+        preview!.ObjectMatches, Targets, drafts, assignmentCounts, previewPointsById, PreviewFrame, EffectiveTargetRoom?.ImageUrl)
+    {
+        FishingEnabled = FishingEnabled,
+        Fishing = FishingDrafts,
+        FishingFrame = FishingFrame,
+        FishingImage = FishingImage
+    };
     private SceneImportRoom? EffectiveTargetRoom => targetRoomId is { } id ? preview?.MatchingRooms.SingleOrDefault(room => room.Id == id) : preview?.MatchingRooms.Count == 1 ? preview.MatchingRooms[0] : null;
     private SceneWorkbenchBounds Bounds => new(EffectiveTargetRoom, review?.BoundsCandidate);
     private bool IsNewRoom => preview?.MatchingRooms.Count == 0;
@@ -312,6 +344,20 @@
     }
     private double? ProposedMaxX => Bounds.CanEditReplacement ? replacementWidth : review?.BoundsCandidate?.Maxima.Width;
     private double? ProposedMaxY => Bounds.CanEditReplacement ? replacementHeight : review?.BoundsCandidate?.Maxima.Height;
+    private SceneBoundsObservation FishingBounds => useNewBounds && CanSelectNewBounds
+        ? SceneFishingReview.EffectiveBounds(Bounds, ProposedMaxX, ProposedMaxY) : Bounds.Original;
+    private SceneReviewBounds? FishingFrame => FishingEnabled && FishingBounds is { } b &&
+        SceneBounds.TryGetSize(b.MinX, b.MinY, b.MaxX, b.MaxY, out var w, out var h) ? new(b.MinX, -b.MaxY!.Value, w, h) : null;
+    private string? FishingImage => FishingEnabled && FishingBounds == Bounds.Original ? EffectiveTargetRoom?.ImageUrl : null;
+    private IEnumerable<string> PendingOrdinaryCheckNames =>
+        ActiveDrafts.Where(d => d.Mode == SceneImportMode.Create && !d.Unresolved &&
+            preparedClassifications.GetValueOrDefault(d.ObjectId) != SceneDumpClassification.Exit).Select(d => d.FriendlyName)
+            .Concat(spawnerDrafts.Values.Where(d => d.Apply && d.Disposition == SceneSpawnerDisposition.Create).Select(d => d.FriendlyName));
+    private IReadOnlyList<SceneFishingDraft> FishingDrafts => !FishingEnabled || review is not { FishingPools.Count: > 0 } || preview is null
+        ? [] : SceneFishingReview.Prepare(review, preview, EffectiveTargetRoomId, FishingBounds, PendingOrdinaryCheckNames)
+            .Select(d => fishingDecisions.TryGetValue(d.Pool.PoolId, out var decision) ? d with { Decision = decision } : d).ToArray();
+    private IReadOnlyList<SceneFishingCheck> ExistingFishing => !FishingEnabled || preview?.Fishing is not { } observation
+        ? [] : observation.Checks.Where(c => c.RoomId == EffectiveTargetRoomId).ToArray();
     private string BoundsSource => review?.BoundsCandidate is { ActiveSceneName: { } active } candidate && active != candidate.DumpSceneName
         ? $"Scene dump (active scene {active})" : "Scene dump";
 
@@ -409,7 +455,7 @@
                 if (priorRoomId != EffectiveTargetRoomId ||
                     !ReferenceEquals(priorPreview?.Transitions, preview.Transitions) ||
                     !ReferenceEquals(priorPreview?.Checks, preview.Checks))
-                    targets = new(preview, EffectiveTargetRoomId);
+                    targets = new(preview, EffectiveTargetRoomId, FishingEnabled);
                 InitializeDrafts(review!);
                 ResetBounds(); // Explicit current-record restart discards room-dependent drafts.
                 return;
@@ -429,7 +475,7 @@
             }
             preview = parsedPreview;
             targetRoomId = parsedPreview.MatchingRooms.Count == 1 ? parsedPreview.MatchingRooms[0].Id : null;
-            targets = new(parsedPreview, EffectiveTargetRoomId);
+            targets = new(parsedPreview, EffectiveTargetRoomId, FishingEnabled);
             InitializeDrafts(parsed);
             ResetBounds();
             allPreviewPoints = ReviewProjection.CreatePoints(parsed.RootObjects);
@@ -439,6 +485,25 @@
     private SceneDumpObject? FindNode(Guid id) => review is null ? null : FindNode(review.RootObjects, id);
     private static SceneDumpObject? FindNode(IEnumerable<SceneDumpObject> nodes, Guid id) => nodes.SelectMany(node => new[] { node }.Concat(Flatten(node.Children))).FirstOrDefault(node => node.Id == id);
     private static IEnumerable<SceneDumpObject> Flatten(IEnumerable<SceneDumpObject> nodes) => nodes.SelectMany(node => new[] { node }.Concat(Flatten(node.Children)));
+
+    private static IReadOnlyList<SceneFishingDraft> FishingIncomingInCaptureOrder(SceneDumpReview renderedReview,
+        IReadOnlyList<SceneFishingDraft> drafts)
+    {
+        var incoming = drafts.Where(d => d.Eligible).ToArray();
+        var pending = incoming.Select(d => d.Pool.SourceObjectId).ToHashSet();
+        if (pending.Count < 2) return incoming;
+
+        var order = new Dictionary<Guid, int>();
+        foreach (var node in Flatten(renderedReview.RootObjects))
+        {
+            if (!pending.Remove(node.Id)) continue;
+            order.Add(node.Id, order.Count);
+            if (pending.Count == 0) break;
+        }
+
+        // OrderBy is stable for drafts sharing a node and for unknown nodes at the tail.
+        return incoming.OrderBy(d => order.GetValueOrDefault(d.Pool.SourceObjectId, int.MaxValue)).ToArray();
+    }
 
     private static bool IsPromoted(SceneDumpObject node) =>
         node.Classification != SceneDumpClassification.Other || node.CandidateReasons.Count > 0;
@@ -465,7 +530,12 @@
         if (DraftBlocked || disposed || preview?.MatchingRooms.Any(room => room.Id == roomId) != true) return;
         var priorRoomId = EffectiveTargetRoomId;
         targetRoomId = roomId;
-        if (roomId != priorRoomId) targets = new(preview, roomId);
+        if (roomId != priorRoomId)
+        {
+            targets = new(preview, roomId, FishingEnabled);
+            fishingDecisions.Clear();
+            fishingArchives.Clear();
+        }
         archives.Clear();
         preparedClassifications.Clear();
         ReconcileDrafts(roomChanged: true);
@@ -482,7 +552,15 @@
 
     private void SelectBounds(SceneDumpReview renderedReview, bool useNew)
     {
-        if (AcceptDraft(renderedReview) && (!useNew || CanSelectNewBounds)) useNewBounds = useNew;
+        if (!AcceptDraft(renderedReview) || useNew && !CanSelectNewBounds) return;
+        useNewBounds = useNew;
+        InvalidateFishingChoices();
+    }
+    private void SetReplacementMaximum(SceneDumpReview renderedReview, bool x, double? value)
+    {
+        if (!AcceptDraft(renderedReview)) return;
+        if (x) replacementWidth = value; else replacementHeight = value;
+        InvalidateFishingChoices();
     }
 
     private Guid? EffectiveTargetRoomId => targetRoomId ?? (preview?.MatchingRooms.Count == 1 ? preview.MatchingRooms[0].Id : null);
@@ -508,6 +586,10 @@
     {
         drafts.Clear();
         spawnerDrafts.Clear();
+        fishingSelected.Clear();
+        fishingDecisions.Clear();
+        fishingArchives.Clear();
+        invalidFishingChoices.Clear();
         archives.Clear();
         preparedClassifications.Clear();
         ReconcileDrafts();
@@ -570,8 +652,12 @@
                     ? draft with { AuthoredName = old.AuthoredName, Apply = old.Apply } : draft;
         }
     }
-    private void AllocateNames() => ReviewProjection.AllocateNames(Flatten(review!.RootObjects).Where(node => SceneDumpIdentity.IsImportable(node.Classification)),
-        preview!, EffectiveTargetRoomId, drafts, spawnerDrafts);
+    private void AllocateNames()
+    {
+        ReviewProjection.AllocateNames(Flatten(review!.RootObjects).Where(node => SceneDumpIdentity.IsImportable(node.Classification)),
+            preview!, EffectiveTargetRoomId, drafts, spawnerDrafts);
+        InvalidateFishingChoices();
+    }
 
     private SceneReviewImportDraft Draft(SceneDumpObject node) => drafts[node.Id];
     private bool AcceptReview(SceneDumpReview? renderedReview) => !disposed && !isApplying && review is not null && review == renderedReview;
@@ -582,6 +668,7 @@
         if (DraftBlocked || disposed || FindNode(node.Id) != node || !SceneDumpIdentity.IsImportable(node.Classification)) return;
         var draft = Draft(node);
         var target = Targets.For(node.Classification).Find(id);
+        if (FishingEnabled && id is not null && target is null) return;
         var selected = target is not null
             ? draft with { Mode = SceneImportMode.Update, ExistingRecordId = target.Id, FriendlyName = target.FriendlyName }
             : draft with { Mode = SceneImportMode.Create, ExistingRecordId = null };
@@ -612,7 +699,10 @@
     {
         if (AcceptDraft(renderedReview) && spawnerDrafts.TryGetValue(id, out var draft) &&
             draft.Disposition == SceneSpawnerDisposition.Create)
+        {
             spawnerDrafts[id] = draft with { Apply = value };
+            InvalidateFishingChoices();
+        }
     }
     private static string SpawnerDisposition(SceneSpawnerDisposition disposition) => disposition switch
     {
@@ -620,6 +710,101 @@
         SceneSpawnerDisposition.Present => "Already present",
         _ => "Ambiguous source identity"
     };
+
+    private IReadOnlyList<SceneFishingChoice> FishingConflicts(IReadOnlyList<SceneFishingDraft> current)
+    {
+        if (fishingSelected.Count == 0) return [];
+        var proposed = current.ToDictionary(d => d.Pool.PoolId);
+        return fishingSelected.Values.Where(choice => invalidFishingChoices.Contains(choice.PoolId) ||
+            choice.RoomId != EffectiveTargetRoomId || !ReferenceEquals(choice.Observation, preview?.Fishing) ||
+            !proposed.TryGetValue(choice.PoolId, out var draft) || !draft.Eligible ||
+            (choice.Decision.Subroom == SceneFishingDisposition.New || choice.Decision.Group == SceneFishingDisposition.New) &&
+            choice.Frame != draft.Frame).ToArray();
+    }
+
+    private void InvalidateFishingChoices()
+    {
+        if (fishingSelected.Count == 0) return;
+        foreach (var conflict in FishingConflicts(FishingDrafts)) invalidFishingChoices.Add(conflict.PoolId);
+    }
+
+    private void EditFishing(SceneDumpReview renderedReview, Guid? renderedRoomId, SceneFishingObservation? observation,
+        SceneFishingReviewPanel.Edit edit)
+    {
+        if (!AcceptDraft(renderedReview) || !reconciling || observation is null ||
+            renderedRoomId != EffectiveTargetRoomId || !ReferenceEquals(preview?.Fishing, observation)) return;
+        var id = edit.Draft.Pool.PoolId;
+        var current = FishingDrafts;
+        var draft = current.FirstOrDefault(d => d.Pool.PoolId == id);
+        if (draft is not { Eligible: true } || FishingConflicts(current).Any(c => c.PoolId == id)) return;
+        var decision = draft.Decision;
+        var field = edit.Field;
+        var text = edit.Text ?? "";
+        var mode = text == "new" ? SceneFishingDisposition.New :
+            Guid.TryParse(text, out _) ? SceneFishingDisposition.Existing : SceneFishingDisposition.Unresolved;
+        var targetId = Guid.TryParse(text, out var guid) ? guid : (Guid?)null;
+        var targetChanged = field is SceneFishingReviewPanel.Field.Subroom or SceneFishingReviewPanel.Field.Check;
+        switch (field)
+        {
+            case SceneFishingReviewPanel.Field.Subroom when mode == SceneFishingDisposition.New && draft.Frame is null:
+                return;
+            case SceneFishingReviewPanel.Field.Subroom when mode != SceneFishingDisposition.Existing ||
+                draft.Subrooms.Any(s => s.Id == targetId && SceneFishingReview.IsUniqueReference(s, draft.Subrooms)):
+                decision = decision with { Subroom = mode, SubroomId = targetId };
+                break;
+            case SceneFishingReviewPanel.Field.Check when mode != SceneFishingDisposition.Existing ||
+                draft.Checks.Any(c => c.Id == targetId && draft.Compatible(c)):
+                decision = decision with { Group = mode, CheckId = targetId };
+                break;
+            case SceneFishingReviewPanel.Field.SubroomName when decision.Subroom == SceneFishingDisposition.New:
+                decision = decision with { SubroomName = text };
+                break;
+            case SceneFishingReviewPanel.Field.Reference when decision.Subroom == SceneFishingDisposition.New:
+                decision = decision with { Reference = text };
+                break;
+            case SceneFishingReviewPanel.Field.CheckName when decision.Group == SceneFishingDisposition.New:
+                decision = decision with { Name = text };
+                break;
+            case SceneFishingReviewPanel.Field.Requirements when decision.Group == SceneFishingDisposition.New:
+                decision = decision with { Requirements = text };
+                break;
+            case SceneFishingReviewPanel.Field.Apply when draft.HasMutation &&
+                edit.Draft.Frame == draft.Frame && edit.Draft.Decision == decision:
+                decision = decision with { Apply = edit.Checked };
+                break;
+            default: return;
+        }
+        if (targetChanged && decision.Group == SceneFishingDisposition.New)
+        {
+            var updated = draft with { Decision = decision };
+            var reserved = preview!.Checks.Where(c => c.RoomId == EffectiveTargetRoomId).Select(c => c.FriendlyName)
+                .Concat(PendingOrdinaryCheckNames).Concat(current.Where(d => d.Pool.PoolId != id).Select(d => d.Decision.Name))
+                .Select(SceneFishingSource.CheckNameKey).ToHashSet(SceneFishingSource.NameComparer);
+            decision = decision with { Name = SceneFishingReview.SuggestName(updated.Title, draft.Pool.Group!, reserved),
+                Requirements = field == SceneFishingReviewPanel.Field.Check
+                    ? SceneFishingSource.RequirementsFor(draft.Pool.Kind) : decision.Requirements };
+        }
+        fishingDecisions[id] = decision;
+        if (decision.Apply && (draft with { Decision = decision }).HasMutation)
+            fishingSelected[id] = new(id, EffectiveTargetRoomId, observation, decision, draft.Frame);
+        else fishingSelected.Remove(id);
+    }
+
+    private void SetFishingArchive(SceneDumpReview renderedReview, SceneFishingCheck check, bool archive)
+    {
+        if (!AcceptDraft(renderedReview) || !reconciling || !ExistingFishing.Any(c => ReferenceEquals(c, check)) ||
+            FishingDrafts.Any(d => d.Decision.CheckId == check.Id)) return;
+        if (archive) fishingArchives.Add(check.Id); else fishingArchives.Remove(check.Id);
+    }
+
+    private void RemoveFishingConflict(SceneDumpReview renderedReview, SceneFishingChoice choice)
+    {
+        if (!AcceptDraft(renderedReview) || !reconciling || !FishingConflicts(FishingDrafts).Contains(choice)) return;
+        fishingSelected.Remove(choice.PoolId);
+        invalidFishingChoices.Remove(choice.PoolId);
+        if (fishingDecisions.TryGetValue(choice.PoolId, out var decision))
+            fishingDecisions[choice.PoolId] = decision with { Apply = false };
+    }
 
     private async Task ImportAsync(SceneDumpReview renderedReview)
     {
@@ -632,8 +817,12 @@
                 .SelectMany(category => Targets.For(category).Records.Where(record => archives.Contains(record.Id)).Select(record => new SceneWorkbenchArchive(record.Id, category))).ToArray();
             var locations = spawnerDrafts.Values.Where(draft => draft.Apply && draft.Disposition == SceneSpawnerDisposition.Create)
                 .Select(draft => new SceneSpawnerCreateChoice(draft.Candidate.Id, draft.FriendlyName)).ToArray();
+            var fish = preview!.Fishing is { } observation ? FishingDrafts.Where(d => d.Eligible)
+                .Select(d => fishingSelected.TryGetValue(d.Pool.PoolId, out var selected) ? selected :
+                    new SceneFishingChoice(d.Pool.PoolId, EffectiveTargetRoomId, observation, d.Decision, d.Frame)).ToArray() : [];
             await Apply.InvokeAsync(new(targetRoomId, rows, archiveCommands, useNewBounds, useNewBounds ? ReplacementDimensions : null)
-                { SpawnerCreates = locations });
+                { SpawnerCreates = locations, FishingChoices = fish,
+                    FishingArchives = ExistingFishing.Where(c => fishingArchives.Contains(c.Id)).Select(c => c.Id).ToArray() });
         }
         catch (SceneWorkbenchValidationException exception)
         {
@@ -674,6 +863,10 @@
         replacementHeight = null;
         drafts.Clear();
         spawnerDrafts.Clear();
+        fishingSelected.Clear();
+        fishingDecisions.Clear();
+        fishingArchives.Clear();
+        invalidFishingChoices.Clear();
         allPreviewPoints = [];
         previewPointsById = new Dictionary<Guid, SceneReviewPoint>();
         if (owner is not null) await DisposeResizeOwnerAsync(owner);
@@ -720,7 +913,13 @@
             string.Equals(f.IdentityKey.Trim(), match.GameId.Trim(), StringComparison.OrdinalIgnoreCase))
             .Select(f => new SceneImportRecordMatch(f.RecordId, f.RoomId, f.Family))).Distinct().ToArray() };
     }
-    private void SetArchive(Guid id, bool value) { if (DraftBlocked || disposed || Assigned(id)) return; if (value) archives.Add(id); else archives.Remove(id); }
+    private void SetArchive(Guid id, bool value)
+    {
+        if (DraftBlocked || disposed || Assigned(id)) return;
+        if (FishingEnabled && Targets.For(SceneDumpClassification.Exit).Find(id) is null &&
+            Targets.For(SceneDumpClassification.Check).Find(id) is null && Targets.For(SceneDumpClassification.Enemy).Find(id) is null) return;
+        if (value) archives.Add(id); else archives.Remove(id);
+    }
     public async ValueTask DisposeAsync()
     {
         disposed = true;

@@ -7,8 +7,6 @@ export function mount(root, dotnet, owner, externalModal = null) {
     const keyboardRoot = root.closest('.room-audit') ?? root;
     const modalOpen = () => externalModal?.open === true || !!keyboardRoot.querySelector('dialog[data-audit-modal][open]');
     const fit = svg ? svg.dataset.fit.split(/\s+/).map(Number) : [];
-    if (svg && (fit.length !== 4 || !fit.every(Number.isFinite) || fit[2] <= 0 || fit[3] <= 0))
-        throw new Error('Audit scene extent is unusable.');
     const heightHandle = root.querySelector('[data-audit-image-height]');
     const output = root.closest('.audit-output');
     let box = fit.slice(), scale = 1, gesture = null, heightDrag = null, disposed = false, failed = false;
@@ -16,7 +14,8 @@ export function mount(root, dotnet, owner, externalModal = null) {
     let imageHeight = svg ? svg.getBoundingClientRect().height : 330;
     const shown = { subroom: true, exit: true, check: true };
     const listeners = [];
-    const current = () => !disposed && !failed && root.isConnected && Number(root.dataset.auditOwner) === owner && Number(keyboardRoot.dataset.auditPageOwner) === owner && owners.get(root) === api;
+    const ownsArticle = () => !disposed && root.isConnected && Number(root.dataset.auditOwner) === owner && Number(keyboardRoot.dataset.auditPageOwner) === owner && owners.get(root) === api;
+    const current = () => !failed && ownsArticle();
     function release() {
         if (gesture && svg?.hasPointerCapture(gesture.id)) svg.releasePointerCapture(gesture.id);
         gesture = null;
@@ -28,8 +27,8 @@ export function mount(root, dotnet, owner, externalModal = null) {
         for (const button of root.querySelectorAll('[data-camera], [data-audit-layer-toggle], [data-audit-image-height]')) button.disabled = true;
         dotnet.invokeMethodAsync('CameraFailedAsync', owner, String(error)).catch(() => {});
     }
-    function listen(node, type, handler, options) {
-        const guarded = event => { if (current()) try {
+    function listen(node, type, handler, options, admit = current) {
+        const guarded = event => { if (admit()) try {
             if (modalOpen()) { release(); return; }
             handler(event);
         } catch (error) { fail(error); } };
@@ -198,16 +197,17 @@ export function mount(root, dotnet, owner, externalModal = null) {
     listen(keyboardRoot, 'keydown', e => {
         const tab = e.target.closest('[role="tab"]');
         if (tab && keyboardRoot.contains(tab) && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
-            // Blazor owns category selection/focus; this mounted owner only suppresses native scrolling.
+            // Tab focus/selection is managed even if the camera is unavailable.
             e.preventDefault();
             return;
         }
+        if (failed) return;
         if (e.key === 'Escape') {
             release();
             return;
         }
         if (svg?.contains(e.target) && (e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-audit-kind]')) { e.preventDefault(); select(e.target, !e.shiftKey); }
-    });
+    }, undefined, ownsArticle);
     for (const button of root.querySelectorAll('[data-camera]')) listen(button, 'click', () => {
         if (!svg || button.disabled) return;
         release();
@@ -234,8 +234,13 @@ export function mount(root, dotnet, owner, externalModal = null) {
         disposed = true; modals.disconnect(); release(); listeners.splice(0).forEach(remove => remove());
         if (owners.get(root) === api) owners.delete(root);
     } };
-    owners.set(root, api); reconcile(); paint(true); imageHeight = applyHeight(imageHeight);
-    if (svg) try {
+    owners.set(root, api);
+    try {
+        if (svg && (fit.length !== 4 || !fit.every(Number.isFinite) || fit[2] <= 0 || fit[3] <= 0))
+            throw new Error('Audit scene extent is unusable.');
+        reconcile(); paint(true); imageHeight = applyHeight(imageHeight);
+    } catch (error) { fail(error); }
+    if (svg && !failed) try {
         ringResize = new ResizeObserver(updateRingOutset);
         ringResize.observe(svg);
     } catch { /* Observation is only for the paint-only ring. */ }

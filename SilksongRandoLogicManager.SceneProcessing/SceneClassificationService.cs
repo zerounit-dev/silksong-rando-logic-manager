@@ -82,10 +82,12 @@ public static class SceneDumpIdentity
     public static bool IsImportable(SceneDumpClassification classification) =>
         classification is SceneDumpClassification.Exit or SceneDumpClassification.Check or SceneDumpClassification.Enemy;
 
-    public static string? GameId(SceneDumpObject node) => node.Classification switch
+    public static string? GameId(SceneDumpObject node) => GameId(node, node.Classification);
+
+    public static string? GameId(SceneDumpObject node, SceneDumpClassification classification) => classification switch
     {
         SceneDumpClassification.Exit => node.Name,
-        SceneDumpClassification.Enemy => node.EnemyIdentityPath,
+        SceneDumpClassification.Enemy => node.PairedEnemyIdentityPath ?? node.EnemyIdentityPath,
         SceneDumpClassification.Check => node.Components.Select(component => component.ItemDataId)
             .FirstOrDefault(id => !string.IsNullOrWhiteSpace(id)) ?? node.Name,
         _ => node.Components.Select(component => component.ItemDataId).FirstOrDefault(id => !string.IsNullOrWhiteSpace(id))

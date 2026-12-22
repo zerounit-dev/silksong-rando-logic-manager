@@ -2,7 +2,7 @@ using Silksong_Rando_Logic_Manager.Services;
 
 namespace Silksong_Rando_Logic_Manager.Components.RoomAudit;
 
-/// <summary>Permanent execution and I/O boundary for the two coexisting audit hosts.</summary>
+/// <summary>Execution and I/O boundary for the audit workspace.</summary>
 public abstract class AuditHost
 {
     public virtual bool Blocked => false;
