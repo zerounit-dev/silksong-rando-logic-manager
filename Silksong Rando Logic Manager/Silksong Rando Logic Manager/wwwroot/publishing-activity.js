@@ -64,3 +64,32 @@ export function create(dialog, launcher) {
         }
     };
 }
+
+// Reuse the publishing dialog's native focus, Escape and backdrop treatment.
+// Only the explicit method=dialog submit value completes a confirmation.
+export function createConfirmation(dialog, launcher) {
+    const owner = create(dialog, launcher);
+    let complete;
+    const closed = () => {
+        const resolve = complete;
+        complete = null;
+        resolve?.(dialog.returnValue === "abandon");
+    };
+    dialog.addEventListener("close", closed);
+    return {
+        ask() {
+            if (dialog.open || complete || !launcher.isConnected) return false;
+            dialog.returnValue = "";
+            const response = new Promise(resolve => { complete = resolve; });
+            owner.open();
+            if (!dialog.open) closed();
+            return response;
+        },
+        dispose() {
+            dialog.removeEventListener("close", closed);
+            complete?.(false);
+            complete = null;
+            owner.dispose();
+        }
+    };
+}

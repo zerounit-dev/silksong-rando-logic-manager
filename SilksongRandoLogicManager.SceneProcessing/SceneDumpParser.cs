@@ -38,7 +38,7 @@ public sealed partial class SceneDumpParser
 
         using var limited = new ByteLimitedStream(stream, MaximumBytes);
         using var text = new StreamReader(limited, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 8192, leaveOpen: true);
-        json = new SceneJsonReader(text, observeSaltsporeSyntax: readPlacement && !captureSyntaxValidated);
+        json = new SceneJsonReader(text, observeScopedSyntax: readPlacement && !captureSyntaxValidated);
 
         json.Expect('{');
         string sceneName = string.Empty;
@@ -47,10 +47,20 @@ public sealed partial class SceneDumpParser
         var roots = new List<SceneDumpObject>();
         bool hasSceneName = false, hasRoots = false, hasCaptureArray = false, reliablePlacementRoot = true;
         bool hasDumpStage = false, hasMapContext = false, repeatedBoundsContainer = false, repeatedSceneName = false;
+        var observeFishingLegacySyntax = readFishing && !captureSyntaxValidated;
+        bool reliableFishingSnapshot = true;
         while (!json.TryConsume('}'))
         {
+            // Read the key as a standalone string witness, including the
+            // hierarchy key, before opening any value/owner scopes.
+            if (observeFishingLegacySyntax) json.BeginScopedSyntax();
             var property = json.ReadPropertyName();
+            if (observeFishingLegacySyntax) reliableFishingSnapshot &= json.EndScopedSyntax();
             json.Expect(':');
+            // A permissive value reader can swallow a competing root member.
+            // Observe every value except the hierarchy, which owns its scopes.
+            var observeMember = observeFishingLegacySyntax && property != "rootObjects";
+            if (observeMember) json.BeginScopedSyntax();
             switch (property)
             {
                 case "name":
@@ -68,13 +78,15 @@ public sealed partial class SceneDumpParser
                     reliablePlacementRoot &= !hasRoots;
                     hasRoots = true;
                     hasCaptureArray |= json.Peek() == '[';
-                    roots = ParseObjects("rootObjects", out var reliableRoots);
+                    roots = ParseObjects("rootObjects", out var reliableRoots,
+                        observeFishingLegacySyntax, out var reliableFishingHierarchy);
                     reliablePlacementRoot &= reliableRoots;
+                    reliableFishingSnapshot &= reliableFishingHierarchy;
                     break;
                 case "mapContext":
                     repeatedBoundsContainer |= hasMapContext;
                     hasMapContext = true;
-                    mapContext = ParseMapContext();
+                    mapContext = ParseMapContext(readFishing);
                     break;
                 case "sceneLoad" or "sceneReady" when readPlacement:
                     throw new SceneDumpParseException("A combined capture cannot contain legacy snapshot fields at its top level.");
@@ -83,14 +95,17 @@ public sealed partial class SceneDumpParser
                     break;
             }
 
-            json.TryConsume(',');
+            if (observeMember) reliableFishingSnapshot &= json.EndScopedSyntax();
+            var separator = json.TryConsume(',');
+            if (observeFishingLegacySyntax)
+                reliableFishingSnapshot &= separator == (json.Peek() != '}');
         }
 
         json.EnsureEnd();
         if (readPlacement && !hasCaptureArray)
             throw new SceneDumpParseException("Expected a scene snapshot with a rootObjects array, not a map manifest or other JSON document.");
-        if (!reliablePlacementRoot || !hasRoots || !hasSceneName || string.IsNullOrWhiteSpace(sceneName) || IsMissingEvidence(sceneName))
-            placementIdentities = null;
+        var trustedPlacementRoot = reliablePlacementRoot && hasRoots && hasSceneName && ReadableIdentity(sceneName);
+        if (!trustedPlacementRoot) placementIdentities = null;
         for (var index = 0; index < roots.Count; index++)
         {
             AssignContext(roots[index], null, 0, index.ToString(CultureInfo.InvariantCulture));
@@ -105,11 +120,12 @@ public sealed partial class SceneDumpParser
         };
         ScenePlacementWorldResolver.Apply(review);
         SceneEnemySpawnNotesResolver.Apply(review);
-        if (readFishing) ResolveFishing(review);
+        if (readFishing) ResolveFishing(review,
+            trustedPlacementRoot && reliableFishingSnapshot && !repeatedBoundsContainer ? mapContext : null);
         return review;
     }
 
-    private SceneMapContextEvidence? ParseMapContext()
+    private SceneMapContextEvidence? ParseMapContext(bool readFishing)
     {
         if (!json.TryConsume('{'))
         {
@@ -124,12 +140,25 @@ public sealed partial class SceneDumpParser
             json.Expect(':');
             switch (property)
             {
-                case "metadata": evidence.Observe(MapField.Metadata); ParseMapMetadata(evidence); break;
+                case "metadata": evidence.Observe(MapField.Metadata); ParseMapMetadata(evidence, readFishing); break;
                 case "gameMapCurrentSceneSize": evidence.Observe(MapField.CurrentSize); ParseMapCurrentSceneSize(evidence); break;
                 case "gameMapCurrentSceneSizeValid": evidence.Observe(MapField.CurrentValid); evidence.CurrentSizeValid = json.ReadNullableBoolean(); break;
                 case "mapMatchStatus": evidence.Observe(MapField.MatchStatus); evidence.MapMatchStatus = json.ReadNullableString(); break;
                 case "selectedMapSceneName": evidence.Observe(MapField.SelectedName); evidence.SelectedMapSceneName = json.ReadNullableString(); break;
-                case "selectedMapScene": evidence.Observe(MapField.SelectedScene); ParseSelectedMapScene(evidence); break;
+                case "selectedMapScene": evidence.Observe(MapField.SelectedScene); ParseSelectedMapScene(evidence, readFishing); break;
+                case "mapMatchCount" when readFishing:
+                    evidence.Observe(MapField.MatchCount);
+                    evidence.MapMatchCount = json.ReadSkippedInt();
+                    break;
+                case "mapMatches" when readFishing:
+                    evidence.Observe(MapField.Matches);
+                    evidence.MapMatch = ParseFishingMapMatches();
+                    break;
+                case "selectedMapSceneInstanceId" when readFishing:
+                    evidence.Observe(MapField.SelectedInstance);
+                    evidence.SelectedMapSceneId = json.ReadSkippedInt();
+                    break;
+                case "error" when readFishing: evidence.MapZoneExportError = true; json.SkipValue(); break;
                 default: json.SkipValue(); break;
             }
 
@@ -139,7 +168,7 @@ public sealed partial class SceneDumpParser
         return evidence;
     }
 
-    private void ParseMapMetadata(SceneMapContextEvidence evidence)
+    private void ParseMapMetadata(SceneMapContextEvidence evidence, bool readFishing)
     {
         if (!json.TryConsume('{'))
         {
@@ -155,6 +184,16 @@ public sealed partial class SceneDumpParser
             {
                 evidence.Observe(MapField.ActiveName);
                 evidence.ActiveSceneName = json.ReadNullableString();
+            }
+            else if (readFishing && property == "gameVersion")
+            {
+                evidence.Observe(MapField.GameVersion);
+                evidence.GameVersion = json.ReadSkippedText();
+            }
+            else if (readFishing && property == "error")
+            {
+                evidence.MapZoneExportError = true;
+                json.SkipValue();
             }
             else json.SkipValue();
             json.TryConsume(',');
@@ -197,7 +236,7 @@ public sealed partial class SceneDumpParser
             ? (x, y) : null;
     }
 
-    private void ParseSelectedMapScene(SceneMapContextEvidence evidence)
+    private void ParseSelectedMapScene(SceneMapContextEvidence evidence, bool readFishing)
     {
         if (!json.TryConsume('{'))
         {
@@ -214,6 +253,7 @@ public sealed partial class SceneDumpParser
                 evidence.Observe(MapField.SceneSize);
                 ParseSelectedSceneSize(evidence);
             }
+            else if (readFishing) ParseFishingMapMember(evidence, property);
             else json.SkipValue();
             json.TryConsume(',');
         }
@@ -307,14 +347,17 @@ public sealed partial class SceneDumpParser
             !evidence.HasRepeated(fields) && ReadableIdentity(value) ? value : null;
     }
 
-    private List<SceneDumpObject> ParseObjects(string context, out bool reliable)
+    private List<SceneDumpObject> ParseObjects(string context, out bool reliable,
+        bool observeFishingLegacySyntax, out bool reliableFishingHierarchy)
     {
         reliable = true;
+        reliableFishingHierarchy = true;
         var objects = new List<SceneDumpObject>();
         if (!json.TryConsume('['))
         {
             Warn(context, "Expected an array.");
             reliable = false;
+            reliableFishingHierarchy = false;
             json.SkipValue();
             return objects;
         }
@@ -330,19 +373,25 @@ public sealed partial class SceneDumpParser
             }
             else
             {
-                objects.Add(ParseObject($"{context}[{index}]"));
+                objects.Add(ParseObject($"{context}[{index}]", observeFishingLegacySyntax, out var reliableOwnerHierarchy));
+                reliableFishingHierarchy &= reliableOwnerHierarchy;
             }
 
             index++;
-            json.TryConsume(',');
+            var separator = json.TryConsume(',');
+            // Check the array's separators without wrapping the object readers
+            // in an observer that would replace their own scoped syntax proof.
+            if (observeFishingLegacySyntax)
+                reliableFishingHierarchy &= separator == (json.Peek() != ']');
         }
 
+        reliableFishingHierarchy &= reliable;
         return objects;
     }
 
-    private SceneDumpObject ParseObject(string context)
+    private SceneDumpObject ParseObject(string context, bool observeFishingLegacySyntax, out bool reliableFishingHierarchy)
     {
-        json.BeginSaltsporeOwner();
+        json.BeginScopedSyntax();
         json.Expect('{');
         var name = string.Empty;
         string? tag = null;
@@ -354,6 +403,7 @@ public sealed partial class SceneDumpParser
         var components = new List<SceneDumpComponent>();
         var children = new List<SceneDumpObject>();
         bool componentsReliable = false, childrenReliable = false, exportError = false, placementPoint = false;
+        bool reliableFishingChildren = true;
         bool placementObject = true, seenPlacementTransform = false;
         bool sleepingFleaRescue = false;
         var fleaActor = placement is null ? null : new FleaFields("activeSelf", "activeInHierarchy", "components");
@@ -413,8 +463,10 @@ public sealed partial class SceneDumpParser
                     break;
                 case "children":
                     var childArrayOwner = json.SuspendSaltsporeChildren();
-                    children = ParseObjects($"{context}.children", out childrenReliable);
+                    children = ParseObjects($"{context}.children", out childrenReliable,
+                        observeFishingLegacySyntax, out var reliableChildHierarchy);
                     json.ResumeSaltsporeChildren(childArrayOwner);
+                    reliableFishingChildren &= firstMember && childrenReliable && reliableChildHierarchy;
                     break;
                 case "scene" when checkOwnerClaims is not null:
                     var sceneShape = new WorldDataEvidence();
@@ -439,7 +491,11 @@ public sealed partial class SceneDumpParser
 
             json.TryConsume(',');
         }
-        var readableSaltsporeOwner = json.EndSaltsporeOwner();
+        var readableSaltsporeOwner = json.EndScopedSyntax();
+        // An observed empty children array is valid; an absent array is not
+        // proof. The strict scan replaces grammar, not this hierarchy evidence.
+        reliableFishingHierarchy = childrenReliable && reliableFishingChildren &&
+            (!observeFishingLegacySyntax || readableSaltsporeOwner);
 
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -1549,7 +1605,11 @@ public sealed partial class SceneDumpParser
     {
         Metadata = 1 << 0, ActiveName = 1 << 1, CurrentSize = 1 << 2, CurrentValid = 1 << 3, MatchStatus = 1 << 4,
         SelectedName = 1 << 5, SelectedScene = 1 << 6, SceneSize = 1 << 7, PreferredSize = 1 << 8, PreferredName = 1 << 9,
-        PreferredWidth = 1 << 10, PreferredHeight = 1 << 11, PreferredAuthority = 1 << 12
+        PreferredWidth = 1 << 10, PreferredHeight = 1 << 11, PreferredAuthority = 1 << 12,
+        GameVersion = 1 << 13, MapSceneName = 1 << 14, MapZone = 1 << 15, ZoneResolved = 1 << 16,
+        ZoneType = 1 << 17, ZoneNumber = 1 << 18, ZoneException = 1 << 19, CacheSceneName = 1 << 20,
+        MapSceneObjectName = 1 << 21, MatchCount = 1 << 22, Matches = 1 << 23, SelectedInstance = 1 << 24,
+        MapSceneInstance = 1 << 25
     }
 
     private sealed class SceneMapContextEvidence
@@ -1561,6 +1621,7 @@ public sealed partial class SceneDumpParser
             seen |= field;
         }
         public bool HasRepeated(MapField fields) => (repeated & fields) != 0;
+        public bool Saw(MapField field) => (seen & field) != 0;
         public (double Width, double Height)? CurrentSizePair { get; set; }
         public string? ActiveSceneName { get; set; }
         public double? CurrentWidth { get; set; }
@@ -1572,6 +1633,20 @@ public sealed partial class SceneDumpParser
         public double? PreferredWidth { get; set; }
         public double? PreferredHeight { get; set; }
         public bool? PreferredAuthoritative { get; set; }
+        public string? GameVersion { get; set; }
+        public string? MapSceneName { get; set; }
+        public string? CacheSceneName { get; set; }
+        public string? MapSceneObjectName { get; set; }
+        public string? MapZone { get; set; }
+        public bool? MapZoneResolved { get; set; }
+        public string? MapZoneType { get; set; }
+        public int? MapZoneNumber { get; set; }
+        public bool MapZoneReportedException { get; set; }
+        public bool MapZoneExportError { get; set; }
+        public int? MapMatchCount { get; set; }
+        public FishingMapMatch? MapMatch { get; set; }
+        public int? SelectedMapSceneId { get; set; }
+        public int? MapSceneId { get; set; }
     }
 }
 
@@ -1685,9 +1760,9 @@ public sealed class SceneDumpParseException(string message) : Exception(message)
 
 public sealed class SceneDumpTooLargeException(long maximumBytes) : Exception($"Scene dump exceeds the {maximumBytes / (1024 * 1024)} MiB limit.");
 
-internal sealed partial class SceneJsonReader(TextReader reader, bool observeSaltsporeSyntax = false)
+internal sealed partial class SceneJsonReader(TextReader reader, bool observeScopedSyntax = false)
 {
-    private readonly bool observeSaltsporeBoundary = observeSaltsporeSyntax;
+    private readonly bool observeScopedBoundary = observeScopedSyntax;
     private bool observeSkippedScalar;
     private bool cleanSkippedScalarBoundary;
 
@@ -1853,10 +1928,48 @@ internal sealed partial class SceneJsonReader(TextReader reader, bool observeSal
         return raw;
     }
 
+    // Optional Fishing reads keep exactly the old SkipValue consumption: a
+    // mistyped value or non-JSON scalar accepted by the legacy skip is no fact.
+    internal string? ReadSkippedText()
+    {
+        if (Peek() == '"') return ReadString();
+        SkipValue();
+        return null;
+    }
+
+    internal bool ReadSkippedLiteral(string literal)
+    {
+        if (Peek() == literal[0]) return SkipScalar(literal);
+        SkipValue();
+        return false;
+    }
+
+    internal int? ReadSkippedInt()
+    {
+        if (Peek() is not ('-' or >= '0' and <= '9'))
+        {
+            SkipValue();
+            return null;
+        }
+
+        Span<char> buffer = stackalloc char[11]; // signed Int32 token
+        SkipScalar(null, buffer, out var written);
+        if (written > buffer.Length) return null;
+        var token = buffer[..written];
+        var digits = token[0] == '-' ? token[1..] : token;
+        return !digits.IsEmpty && (digits.Length == 1 || digits[0] != '0') &&
+            !digits.ContainsAnyExceptInRange('0', '9') &&
+            int.TryParse(token, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var integer)
+            ? integer : null;
+    }
+
     // Keep the legacy skipped-token extent; journal evidence can additionally
     // check for one exact literal without allocating the skipped token.
-    internal bool SkipScalar(string? literal = null)
+    internal bool SkipScalar(string? literal = null) => SkipScalar(literal, [], out _);
+
+    private bool SkipScalar(string? literal, Span<char> token, out int written)
     {
+        written = 0;
         var observedLiteral = observeSkippedScalar ? reader.Peek() switch
         {
             'n' => "null",
@@ -1870,6 +1983,8 @@ internal sealed partial class SceneJsonReader(TextReader reader, bool observeSal
         while (reader.Peek() is var next && next >= 0 && !char.IsWhiteSpace((char)next) && !",]}".Contains((char)next))
         {
             reader.Read();
+            if (written < token.Length) token[written++] = (char)next;
+            else if (written == token.Length && !token.IsEmpty) written++; // overflow, still consume the full value
             if (saltsporeSyntax is not null) scalar.Observe((char)next);
             if (observeSkippedScalar && next is '"' or '{' or '[' or ':') cleanSkippedScalarBoundary = false;
             if (expected is not null)

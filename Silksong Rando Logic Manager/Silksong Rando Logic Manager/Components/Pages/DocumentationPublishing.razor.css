@@ -84,6 +84,12 @@ main.tools-body.publishing-tool { padding-inline-end: calc(1.35rem + var(--publi
 .publishing-card dl { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: .4rem 1rem; }
 .publishing-card dd { margin: 0; overflow-wrap: anywhere; }
 .publishing-actions { display: flex; gap: .6rem; }
+.publishing-pending-actions { align-items: start; }
+.publishing-abandon-modal { box-sizing: border-box; width: min(38rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); color: inherit; }
+.publishing-abandon-modal::backdrop { background: rgb(23 23 23 / 22%); }
+.publishing-abandon-footer { justify-content: flex-end; margin-top: .75rem; }
+.publishing-card .publishing-abandoned-heading { text-transform: none; }
+.publishing-abandoned-heading:focus-visible { outline: 1px solid var(--ui-focus); outline-offset: 2px; }
 .publishing-tool button i { margin-right: .18rem; }
 .publishing-task-detail { display: block; color: var(--ui-text-secondary); }
 .publishing-progress-dots { display: inline-block; width: 1.25em; line-height: 1; text-align: center; }

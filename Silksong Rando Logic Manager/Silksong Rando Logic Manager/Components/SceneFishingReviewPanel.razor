@@ -400,6 +400,10 @@
         {
             <div>Surface: @pool.SurfacePath</div>
             <div>Water region: @(pool.RegionPath ?? "not verified")</div>
+            @if (pool.UsesMapZoneDefault)
+            {
+                <div>Map-zone default catch group: @pool.Group</div>
+            }
         }
         <div>Source X: @Full(pool.MinX)–@Full(pool.MaxX); surface Y: @Full(pool.SurfaceY)</div>
         @if (showPlacement && pool.PlacementRestriction is { } placement) { <div>@placement</div> }

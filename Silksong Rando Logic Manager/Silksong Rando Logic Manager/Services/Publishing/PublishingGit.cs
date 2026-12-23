@@ -3,19 +3,26 @@ using System.Text;
 
 namespace Silksong_Rando_Logic_Manager.Services.Publishing;
 
-internal sealed class PublishingGit(PublishingStorage storage, PublishingSettings settings)
+internal sealed partial class PublishingGit(PublishingStorage storage, PublishingSettings settings)
 {
     private Credentials Credentials(string _, string __, SupportedCredentialTypes ___) =>
         new UsernamePasswordCredentials { Username = settings.GitHubUsername, Password = settings.GitHubToken };
     private FetchOptions FetchOptions() => new() { CredentialsProvider = Credentials, TagFetchMode = TagFetchMode.None };
 
-    public Repository Open()
+    public Repository Open() => OpenOwned(verifyCheckout: true);
+
+    private Repository OpenOwned(bool verifyCheckout, bool configureCheckout = true)
     {
-        PublishingStorage.CheckTree(storage.Repository);
+        // Remote reconciliation needs the guarded object store and configured
+        // destination, not a usable local worktree, index or HEAD.
+        if (verifyCheckout) PublishingStorage.CheckTree(storage.Repository);
+        else PublishingStorage.CheckPath(storage.Repository, "Repository");
         if (!Directory.Exists(Path.Combine(storage.Repository, ".git")))
             throw new PublishingBlock("Repository/.git is not a directory. Publishing cannot adopt a worktree or external Git store. Keep Repository and Staging intact; have the server operator establish why the owned checkout lacks its local .git directory before attempting publication.");
         var gitDirectory = Path.Combine(storage.Repository, ".git");
-        var markers = new[] { "commondir", "gitdir", "objects/info/alternates", "index.lock", "HEAD.lock" }
+        if (!verifyCheckout) PublishingStorage.CheckTree(gitDirectory, "Repository/.git");
+        var markers = (verifyCheckout ? new[] { "commondir", "gitdir", "objects/info/alternates", "index.lock", "HEAD.lock" }
+            : new[] { "commondir", "gitdir", "objects/info/alternates" })
             .Where(x => File.Exists(Path.Combine(gitDirectory, x.Replace('/', Path.DirectorySeparatorChar)))).ToArray();
         if (markers.Length != 0)
             throw new PublishingBlock("Repository/.git contains blocked storage markers or lock files:\n" +
@@ -35,9 +42,6 @@ internal sealed class PublishingGit(PublishingStorage storage, PublishingSetting
         {
             CheckConfiguration(repo);
             if (repo.Info.IsBare) throw new PublishingBlock("Repository is bare: it has no working checkout. Keep retained Staging evidence; the server operator must provide the owned non-bare publication checkout before publishing.");
-            if (repo.Info.IsHeadDetached) throw new PublishingBlock($"Repository HEAD is detached at commit {repo.Head.Tip?.Sha ?? "(unborn)"}. Publishing requires branch {settings.Branch}. Have the repository owner compare that commit with the configured branch before changing refs; do not reset retained publication work.");
-            if (repo.Info.CurrentOperation != CurrentOperation.None) throw new PublishingBlock($"Repository has an unfinished Git operation: {repo.Info.CurrentOperation}. Have its owner resolve that operation and verify the configured publication branch before publishing; the application will not complete or abort it.");
-            if (repo.Head.FriendlyName != settings.Branch) throw new PublishingBlock($"Repository is on branch {repo.Head.FriendlyName}; configured branch is {settings.Branch}. Have the repository owner compare their commits and retained Staging evidence before selecting the publication branch.");
             if (Path.GetFullPath(repo.Info.Path).TrimEnd(Path.DirectorySeparatorChar) != Path.Combine(storage.Repository, ".git"))
                 throw new PublishingBlock("Git resolved its metadata outside Repository/.git. Keep Repository and Staging intact; the server operator must resolve this external metadata ownership mismatch before publishing.");
             if (Path.GetFullPath(repo.Info.WorkingDirectory).TrimEnd(Path.DirectorySeparatorChar) != storage.Repository)
@@ -45,7 +49,14 @@ internal sealed class PublishingGit(PublishingStorage storage, PublishingSetting
             if (repo.Network.Remotes["origin"]?.Url != settings.RepositoryUrl) throw new PublishingBlock("Repository origin URL differs from DocumentationPublishing:RepositoryUrl. Have the server operator compare that setting with Repository/.git/config's origin fetch URL before network access. URLs are not echoed because a mismatched value may contain credentials.");
             if (repo.Network.Remotes["origin"]?.PushUrl is { Length: > 0 } pushUrl && pushUrl != settings.RepositoryUrl)
                 throw new PublishingBlock("Repository origin has a separate push URL differing from DocumentationPublishing:RepositoryUrl. Have the server operator review the origin push destination in Repository/.git/config before network access; no URL value is echoed.");
-            ConfigureOwnedPaths(repo);
+            if (!verifyCheckout) return repo;
+            if (repo.Info.IsHeadDetached) throw new PublishingBlock($"Repository HEAD is detached at commit {repo.Head.Tip?.Sha ?? "(unborn)"}. Publishing requires branch {settings.Branch}. Have the repository owner compare that commit with the configured branch before changing refs; do not reset retained publication work.");
+            if (repo.Info.CurrentOperation != CurrentOperation.None) throw new PublishingBlock($"Repository has an unfinished Git operation: {repo.Info.CurrentOperation}. Have its owner resolve that operation and verify the configured publication branch before publishing; the application will not complete or abort it.");
+            if (repo.Head.FriendlyName != settings.Branch) throw new PublishingBlock($"Repository is on branch {repo.Head.FriendlyName}; configured branch is {settings.Branch}. Have the repository owner compare their commits and retained Staging evidence before selecting the publication branch.");
+            if (configureCheckout) ConfigureOwnedPaths(repo);
+            else if (repo.Config.Get<bool>("core.filemode")?.Value != false ||
+                (OperatingSystem.IsWindows() && repo.Config.Get<bool>("core.longpaths")?.Value != true))
+                throw new PublishingBlock("The checkout does not have the publisher's effective filemode or Windows long-path settings. Keep Repository and Staging. Have the server operator verify the owned checkout configuration before local cleanup; confirmation does not change it.");
             if (repo.Submodules.Any()) throw new PublishingBlock("Repository declares submodules. Publishing does not adopt submodules; have the repository owner remove the submodule dependency from the publication branch deliberately before preparing again.");
             ValidateTree(repo.Head.Tip.Tree);
             return repo;
@@ -451,8 +462,8 @@ internal sealed class PublishingGit(PublishingStorage storage, PublishingSetting
         if (savedIndexHash != journal.IndexHash)
             throw new PublishingBlock($"Staging/Rollback/index differs from its retained identity.\nExpected raw SHA-256: {journal.IndexHash}\nObserved raw SHA-256: {savedIndexHash}\nKeep this index and Repository/.git/index; the original index identity must be established from trusted evidence before rollback. Do not edit the journal to accept these bytes.");
         // A partially staged index may contain ONLY old or intended blobs/modes.
-        var baseEntries = repo.Lookup<Commit>(journal.BaseCommit).Tree;
-        var intendedEntries = repo.Lookup<Tree>(journal.IntendedTree);
+        var baseEntries = repo.Lookup<Commit>(new ObjectId(journal.BaseCommit)).Tree;
+        var intendedEntries = repo.Lookup<Tree>(new ObjectId(journal.IntendedTree!));
         var unexpected = repo.RetrieveStatus(new StatusOptions { IncludeIgnored = true, IncludeUntracked = true, RecurseUntrackedDirs = true }).Where(x => !journal.Preimages.ContainsKey(x.FilePath)).ToArray();
         if (unexpected.Length != 0) throw new PublishingBlock($"Rollback found Git differences outside its captured paths:\n{StatusFacts(unexpected)}\nKeep these Repository paths and Staging/Rollback; establish ownership of these differences against base commit {journal.BaseCommit} before rollback or discard. Earlier operation changes may remain.");
         var indexTree = repo.Index.WriteToTree();
@@ -514,10 +525,10 @@ internal sealed class PublishingGit(PublishingStorage storage, PublishingSetting
         hash is not null && current == hash;
     private static string FileFacts(string? current, string? hash, TreeEntry? entry) =>
         $"Expected raw SHA-256: {hash ?? "(absent)"}\nObserved raw SHA-256: {current ?? "(absent)"}\nExpected Git entry: {(entry is null ? "(absent)" : $"{entry.TargetType}, {entry.Mode}")}";
-    private void VerifyRecoveryEvidence(Repository repo, PublishingJournal journal, bool advancing)
+    private void VerifyRecoveryEvidence(Repository repo, PublishingJournal journal, bool advancing, bool verifyRollback = true)
     {
-        var baseline = repo.Lookup<Commit>(journal.BaseCommit);
-        var intended = repo.Lookup<Commit>(journal.Commit);
+        var baseline = repo.Lookup<Commit>(new ObjectId(journal.BaseCommit));
+        var intended = repo.Lookup<Commit>(new ObjectId(journal.Commit!));
         if (baseline is null) throw new PublishingBlock($"Recovery base commit {journal.BaseCommit} cannot be found in Repository. Keep Staging/current.json and Rollback; establish this commit's availability and history before recovery or discard.");
         if (intended is null) throw new PublishingBlock($"Recovery intended commit {journal.Commit} cannot be found in Repository. Keep Staging/current.json and Rollback; establish whether that exact commit was created or published before changing files or refs.");
         if (intended.Tree.Sha != journal.IntendedTree) throw new PublishingBlock($"Retained intended commit has a different tree.\nCommit: {intended.Sha}\nJournal Git tree: {journal.IntendedTree}\nCommit Git tree: {intended.Tree.Sha}\nKeep Staging/current.json and Repository; compare this inconsistent intent with trusted operation evidence before recovery. Do not edit the journal to make it pass.");
@@ -537,8 +548,12 @@ internal sealed class PublishingGit(PublishingStorage storage, PublishingSetting
                 $"\nCompare base commit {baseline.Sha} and intended commit {intended.Sha} with Staging/current.json; retain all rollback files and do not discard or invent missing preimages.");
         if (!advancing && changed.Any(x => !Owned(x))) throw new PublishingBlock("Replacement intent changes paths outside generator ownership:\n" + string.Join("\n", changed.Where(x => !Owned(x))) + "\nKeep Repository and Staging/current.json; have the application maintainer compare this commit intent with the generator's allowed paths before recovery.");
         if (journal.IndexHash is null) throw new PublishingBlock("Staging/current.json has no rollback IndexHash. Keep Repository/.git/index and Staging/Rollback/index; establish the original index identity before recovery. Do not derive a replacement expected hash from untrusted backup bytes.");
-        var backupIndexHash = PublishingStorage.FileHash(Path.Combine(storage.Rollback, "index"));
-        if (backupIndexHash != journal.IndexHash) throw new PublishingBlock($"Staging/Rollback/index failed its captured identity check.\nExpected raw SHA-256: {journal.IndexHash}\nObserved raw SHA-256: {backupIndexHash}\nKeep both indexes and Staging/current.json; obtain trusted original index evidence before recovery or discard.");
+        if (verifyRollback)
+        {
+            var backupIndex = RequireRollbackFile(storage.Rollback, "index");
+            var backupIndexHash = PublishingStorage.FileHash(backupIndex);
+            if (backupIndexHash != journal.IndexHash) throw new PublishingBlock($"Staging/Rollback/index failed its captured identity check.\nExpected raw SHA-256: {journal.IndexHash}\nObserved raw SHA-256: {backupIndexHash}\nKeep both indexes and Staging/current.json; obtain trusted original index evidence before recovery or discard.");
+        }
         foreach (var path in changed)
         {
             // The durable preimage hash describes physical bytes proven at capture,
@@ -550,12 +565,20 @@ internal sealed class PublishingGit(PublishingStorage storage, PublishingSetting
             var intendedHash = after.TryGetValue(path, out var next) ? PublishingStorage.Hash(Bytes(next)) : null;
             if (journal.Files.GetValueOrDefault(path) != intendedHash) throw new PublishingBlock($"Candidate identity for {path} disagrees with intended commit {intended.Sha}.\nJournal raw SHA-256: {journal.Files.GetValueOrDefault(path) ?? "(absent)"}\nIntended blob raw SHA-256: {intendedHash ?? "(absent)"}\nKeep Staging/Candidate/{path} and Staging/current.json; compare the candidate with the intended Git blob before recovery, without rewriting expected hashes.");
             if (journal.Removed.Contains(path, StringComparer.Ordinal) != !after.ContainsKey(path)) throw new PublishingBlock($"Removal evidence for {path} disagrees with intended commit {intended.Sha}.\nListed in Removed: {journal.Removed.Contains(path, StringComparer.Ordinal)}\nPresent in intended tree: {after.ContainsKey(path)}\nKeep Staging/current.json; compare its removal list with this commit's tree before recovery or discard.");
-            if (journal.Preimages[path] is { } hash)
+            if (verifyRollback && journal.Preimages[path] is { } hash)
             {
-                var observed = PublishingStorage.FileHash(PublishingStorage.Resolve(Path.Combine(storage.Rollback, "files"), path));
+                var observed = PublishingStorage.FileHash(RequireRollbackFile(storage.Rollback, $"files/{path}"));
                 if (observed != hash) throw new PublishingBlock($"Rollback file Staging/Rollback/files/{path} failed its captured identity check.\nExpected raw SHA-256: {hash}\nObserved raw SHA-256: {observed}\nKeep this backup and Repository/{path}; obtain trusted original bytes matching the expected hash before recovery. Do not accept this backup by changing the journal.");
             }
         }
+    }
+
+    private static string RequireRollbackFile(string rollback, string relative)
+    {
+        var path = PublishingStorage.Resolve(rollback, relative);
+        if (!File.Exists(path))
+            throw new PublishingBlock($"Required rollback evidence Staging/Rollback/{relative} is missing or not a file. Keep the journal and checkout; have the maintainer recover the original verified evidence before local undo.");
+        return path;
     }
     public bool Push(PublishingJournal journal)
     {

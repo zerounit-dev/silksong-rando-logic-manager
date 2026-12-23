@@ -6,14 +6,15 @@ internal sealed partial class SceneJsonReader
 {
     private SaltsporeSyntax? saltsporeSyntax;
 
-    // One owner proof covers its direct members and every component, even
-    // those that appear unrelated. A skipped member could conceal a competing claim.
-    internal void BeginSaltsporeOwner()
+    // Observe a legacy value's syntax without changing permissive consumption.
+    // For an owner this covers direct members and every component; for Fishing
+    // map evidence it covers root keys and individual non-hierarchy values.
+    internal void BeginScopedSyntax()
     {
-        if (observeSaltsporeBoundary) saltsporeSyntax = new();
+        if (observeScopedBoundary) saltsporeSyntax = new();
     }
 
-    internal bool EndSaltsporeOwner()
+    internal bool EndScopedSyntax()
     {
         var syntax = saltsporeSyntax;
         saltsporeSyntax = null;

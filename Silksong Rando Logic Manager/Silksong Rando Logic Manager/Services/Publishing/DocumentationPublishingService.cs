@@ -24,6 +24,8 @@ public sealed record PublishingView(bool Enabled, string Repository, string Bran
     internal Guid? MapPreparation { get; init; }
     internal Guid? MapDecision { get; init; }
     internal PublishingLatestPreparation? LatestPreparation { get; init; }
+    public PendingPublishingAttempt? AbandonTarget { get; init; }
+    public PublishingAbandonStatus AbandonStatus { get; init; }
 }
 public sealed record PrepareDocumentation(PublishingPage Page, string? ExpectedCandidateId, long ExpectedEpoch);
 public sealed record CommitDocumentation(PublishingPage Page, string CandidateId, string Message);
@@ -80,6 +82,8 @@ public sealed partial class DocumentationPublishingService : IDisposable, IAsync
     private static PublishingProgress RetryStep() => new("Retry push", 1, 1,
         "Check the remote, push the retained commit if needed and confirm publication and cleanup.");
     private string? error, publishedUrl;
+    private enum ConfirmedRetirement { None, SavingMarker, CheckingAndCleaning }
+    private ConfirmedRetirement confirmedRetirement;
     private PublishingFailure? failure;
     private string? failureOwner;
     private PublishingPage failurePage;
@@ -191,7 +195,10 @@ public sealed partial class DocumentationPublishingService : IDisposable, IAsync
                 timingOwner == actor.Owner && timingPage == page ? timings?.Read(timingOperation, timingSequence) ?? [] : [])
             { Review = !busy && phase == "Prepared" ? roomReview : null, ReviewError = phase == "Prepared" ? reviewError : null, ReviewEpoch = reviewAdmissionVersion,
                 MapPreflight = mapPreflight, MapPreparation = mapPreparation,
-                MapDecision = pendingMapDecision?.Id,
+                 MapDecision = pendingMapDecision?.Id,
+                 AbandonStatus = abandonStatus,
+                 AbandonTarget = !busy && phase == "PendingPush" && pendingCommit is { } commit
+                     ? new(commit, reviewAdmissionVersion) : null,
                 LatestPreparation = latestPreparation is { } latest
                     ? new(latest.RecordedUtc, latest.User, !string.Equals(latest.Account, actor.Account, StringComparison.Ordinal))
                     : null };
@@ -221,24 +228,45 @@ public sealed partial class DocumentationPublishingService : IDisposable, IAsync
             // Keep both restoration and identity projection inside this boundary.
             // Load validates retained structure before journal is assigned or used.
             try { InitializeJournal(); }
-            catch (PublishingBlock ex) { error = ex.Message; phase = journal?.Phase is "Prepared" or "Interrupted" or "Failed" ? journal.Phase : "Blocked"; stage = "Publishing is blocked; see the details below"; }
+            catch (PublishingBlock ex)
+            {
+                error = ex.Message;
+                phase = journal?.Phase is "Prepared" or "Interrupted" or "Failed" ? journal.Phase : "Blocked";
+                if (!ProjectConfirmedBlock() && !ProjectAbandonBlock()) stage = "Publishing is blocked; see the details below";
+            }
             PublishIdentity();
         }
         catch (Exception ex)
         {
             RetainFailure(ex, owner, page);
-            if (journal?.Phase != "Published")
+            var knownBlock = ProjectConfirmedBlock() || ProjectAbandonBlock();
+            if (!knownBlock)
                 error = "Publishing initialization failed. See the error details. Preserve the workspace for recovery.";
-            phase = "Blocked"; stage = "Publishing initialization failed; preserve retained recovery evidence"; candidateId = pendingCommit = null;
+            phase = "Blocked";
+            if (!knownBlock) stage = "Publishing initialization failed; preserve retained recovery evidence";
+            candidateId = pendingCommit = null;
             roomReview = null;
         }
     }
     private void InitializeJournal()
     {
-        settings.Validate(); storage.Admit(); journal = storage.Load();
-        if (journal is null) return;
+        settings.Validate(); storage.Admit(checkWorkspace: false); journal = storage.Load();
+        if (journal is null) { storage.Admit(); return; }
         if (journal.Configuration != settings.Identity) throw new PublishingBlock($"Current repository/branch configuration differs from the operation retained in Staging/current.json (phase {journal.Phase}). Compare DocumentationPublishing:RepositoryUrl and :Branch with the owned checkout's destination before resuming; keep Repository, Candidate and Rollback intact. Do not discard or push evidence into a different destination. Configuration identity hashes are not displayed.");
-        if (journal.Phase == "Published") { storage.Clear(); journal = null; stage = "Previous publication was confirmed; prepare a new candidate"; return; }
+        if (journal.Phase is PublishingJournal.Abandoning or PublishingJournal.Abandoned)
+        {
+            git.RecoverAbandonment(journal);
+            storage.ClearTerminal(journal);
+            CompleteAbandonment();
+            return;
+        }
+        if (journal.Phase == "Published")
+        {
+            SetConfirmedProjection(journal, ConfirmedRetirement.CheckingAndCleaning);
+            CleanConfirmedPublication(journal);
+            return;
+        }
+        if (journal.Phase != "PendingPush") storage.Admit();
         if (journal.Phase is "Replacing" or "Advancing") git.Recover(journal);
         if (journal.Phase == "Preparing") { journal.Phase = "Interrupted"; storage.Save(journal); }
         if (journal.Phase == "Prepared")
@@ -330,7 +358,7 @@ public sealed partial class DocumentationPublishingService : IDisposable, IAsync
     private void PublishIdentity()
     {
         candidateId = journal is null || phase == "Blocked" ? null : PublishingStorage.CandidateIdentity(journal);
-        pendingCommit = journal?.Phase == "PendingPush" ? journal.Commit : null;
+        pendingCommit = confirmedRetirement == ConfirmedRetirement.None && journal?.Phase == "PendingPush" ? journal.Commit : null;
     }
     public Task<bool> PrepareAsync(LiveAccess access, PrepareDocumentation command) => StartAuthorizedAsync(access, command.Page, PreparationStep(1), async execution =>
     {
@@ -386,7 +414,7 @@ public sealed partial class DocumentationPublishingService : IDisposable, IAsync
         if (expectedCandidate != CandidateId()) throw new PublishingBlock("The discard request refers to a different preparation than the current view. Reopen the current result and review which prepared changes would be removed before requesting discard again.");
         if (phase == "Blocked") throw new PublishingBlock($"Discard is blocked by the current recovery failure in retained phase {journal.Phase}. Keep Staging/current.json, Candidate and Rollback; resolve the specific file/commit comparison in the preceding failure before cleanup.");
     }
-    private async Task<bool> StartAuthorizedAsync(LiveAccess access, PublishingPage page, PublishingProgress? initialProgress, Func<LiveAccess, Task> action, Action validate)
+    private async Task<bool> StartAuthorizedAsync(LiveAccess access, PublishingPage page, PublishingProgress? initialProgress, Func<LiveAccess, Task> action, Action? validate, PendingPublishingAttempt? abandonTarget = null)
     {
         var actor = await access.RequireAsync(AccessPolicies.PublishDocumentation);
         var presented = access.CapturePrincipal();
@@ -402,7 +430,7 @@ public sealed partial class DocumentationPublishingService : IDisposable, IAsync
                     .AdmitAsync(execution, presented, actor.Owner);
                 restore = EnsureInitializedAsync(execution, actor.Owner, page);
                 if (restore.IsCompletedSuccessfully)
-                    return Start(action, validate, execution, access, actor.Owner, page, initialProgress);
+                    return Start(action, validate, execution, access, actor.Owner, page, initialProgress, abandonTarget);
             }
             await restore;
             await access.RequireOwnerAsync(actor.Owner, AccessPolicies.PublishDocumentation);
@@ -412,7 +440,7 @@ public sealed partial class DocumentationPublishingService : IDisposable, IAsync
             await using var resumed = scopes.CreateAsyncScope();
             var current = resumed.ServiceProvider.GetRequiredService<LiveAccess>();
             await resumed.ServiceProvider.GetRequiredService<DetachedCommandAdmission>().AdmitAsync(current, presented, actor.Owner);
-            return Start(action, validate, current, access, actor.Owner, page, initialProgress);
+            return Start(action, validate, current, access, actor.Owner, page, initialProgress, abandonTarget);
         }
         finally { commandAdmission.Release(); }
     }
@@ -424,8 +452,8 @@ public sealed partial class DocumentationPublishingService : IDisposable, IAsync
         await execution.RequireAsync(AccessPolicies.PublishDocumentation);
         await action(execution);
     }
-    private bool Start(Func<LiveAccess, Task> action, Action validate, LiveAccess access, LiveAccess circuit,
-        string owner, PublishingPage page, PublishingProgress? initialProgress)
+    private bool Start(Func<LiveAccess, Task> action, Action? validate, LiveAccess access, LiveAccess circuit,
+        string owner, PublishingPage page, PublishingProgress? initialProgress, PendingPublishingAttempt? abandonTarget)
     {
         var changed = false;
         try
@@ -436,15 +464,24 @@ public sealed partial class DocumentationPublishingService : IDisposable, IAsync
                 throw new AccessDeniedException("not_found", 404, "This resource is not available to this account.");
             var actor = access.RequireInsideSynchronousGate(AccessPolicies.PublishDocumentation);
             var admitted = access.CapturePrincipal();
+            // A stale confirmation is a response to one tab, not a shared
+            // operation result. Check after authorization but outside the
+            // shared error path, including when a competing job owns busy.
+            if (abandonTarget is { } attempt && (phase != "PendingPush" ||
+                attempt.Commit != pendingCommit || attempt.Epoch != reviewAdmissionVersion))
+                throw new PublishingStaleAbandon();
             if (busy || stopping) return false;
             try
             {
                 if (phase == "Blocked") throw new PublishingBlock(error ?? "Publishing is blocked without a recoverable operation result. Keep Repository and Staging/current.json; have the application maintainer establish the retained phase and commit/ref state before any command or cleanup.");
-                settings.Validate(); storage.Admit(); validate();
+                settings.Validate();
+                storage.Admit(checkWorkspace: abandonTarget is null);
+                validate?.Invoke();
             }
             catch (PublishingBlock ex) { changed |= error != ex.Message; error = ex.Message; return false; }
             catch (Exception ex) { RetainFailure(ex, actor.Owner, page); changed = true; return false; }
             busy = true; reviewAdmissionVersion++; error = null; publishedUrl = null;
+            abandonStatus = PublishingAbandonStatus.None;
             progress = initialProgress; stage = initialProgress is null ? "Discarding prepared changes" : "Operation in progress";
             if (initialProgress?.Operation == "Preparation")
             {
@@ -512,6 +549,7 @@ public sealed partial class DocumentationPublishingService : IDisposable, IAsync
                             }
                         }
                         if (journal?.Phase is "Replacing" or "Advancing") phase = "Blocked";
+                        else if (ProjectConfirmedBlock() || ProjectAbandonBlock()) phase = "Blocked";
                         else if (phase != "Blocked") phase = journal?.Phase ?? "Idle";
                         if (phase != "Prepared") { roomReview = null; reviewError = null; }
                         else if (operationFailure is not null && initialProgress?.Operation == "Preparation")
@@ -538,7 +576,9 @@ public sealed partial class DocumentationPublishingService : IDisposable, IAsync
                             {
                                 // Retain this process's known stopped task, never live item counts.
                                 if (progress is not null) progress = progress with { RoomsCompleted = null, RoomsTotal = null, CurrentRoom = null, Detail = null };
-                                stage = journal?.Phase == "Published" ? "Publication confirmed; cleanup did not finish" : "Operation stopped before completion";
+                                if (confirmedRetirement == ConfirmedRetirement.None && abandonStatus == PublishingAbandonStatus.None)
+                                    stage = initialProgress?.Operation == AbandonOperation ? "Publish attempt was not abandoned"
+                                        : "Operation stopped before completion";
                             }
                             else progress = null;
                         }
@@ -555,10 +595,15 @@ public sealed partial class DocumentationPublishingService : IDisposable, IAsync
         failure = new(Guid.NewGuid(), exception.ToString());
         failureOwner = owner; failurePage = page;
         logger.LogError(exception, "Documentation publishing failed in {Phase}.", journal?.Phase ?? phase);
-        error = journal?.Phase switch
+        error = (confirmedRetirement, journal?.Phase) switch
         {
-            "Published" => "Publication was confirmed, but cleanup did not finish. See the error details; preserve retained evidence.",
-            "PendingPush" => "Push outcome is unconfirmed. The exact commit is retained for reconciliation. See the error details.",
+            (ConfirmedRetirement.SavingMarker, _) => "GitHub delivery was confirmed, but the server could not save that result. No cleanup was attempted. Keep the original journal; after restart it cannot prove confirmation, so delivery must be verified again. Have the maintainer check staging access.",
+            (ConfirmedRetirement.CheckingAndCleaning, _) => "GitHub delivery was confirmed and recorded. Local verification or staging cleanup did not finish. Keep the terminal journal and remaining files for safe local recovery.",
+            _ when exception is PublishingAbandonFailure => exception.Message,
+            (_, PublishingJournal.Abandoning) => "Local undo did not finish. Keep Repository and Staging intact; review the technical details before recovery.",
+            (_, PublishingJournal.Abandoned) => "The verified local base was restored, but staging cleanup did not finish. Keep the restored-base marker and remaining staging files for recovery.",
+            (_, "PendingPush") when progress?.Operation == AbandonOperation => "The pending attempt was kept. No local undo was started. Have the application maintainer review the error details before further action.",
+            (_, "PendingPush") => "Push outcome is unconfirmed. The exact commit is retained for reconciliation. See the error details.",
             _ => "Publication did not finish. See the error details; preserve retained recovery evidence."
         };
     }
@@ -637,14 +682,60 @@ public sealed partial class DocumentationPublishingService : IDisposable, IAsync
     private Task PushAsync()
     {
         if (!git.Push(journal!)) throw new PublishingBlock($"Remote confirmation did not establish that branch {settings.Branch} contains retained commit {journal!.Commit}. Keep that exact commit and Staging/current.json; use Retry push for this retained commit to fetch/reconcile remote history before any further push. Do not create a new commit for this unconfirmed outcome.");
-        var commit = journal!.Commit;
-        journal.Phase = "Published"; storage.Save(journal);
-        // A durable confirmed outcome is written before cleanup. Startup never pushes.
-        var url = settings.RepositoryUrl.EndsWith(".git", StringComparison.Ordinal) ? settings.RepositoryUrl[..^4] : settings.RepositoryUrl;
-        taskTiming!.Measure(PublishingMetric.Cleanup, storage.Clear);
-        lock (gate) { publishedUrl = url + "/commit/" + commit; stage = "Publication confirmed"; phase = "Idle"; journal = null; changes = []; mapPreflight = null; mapPreparation = null; PublishIdentity(); progress = null; }
-        NotifyChanged();
+        FinalizeConfirmedPublication();
         return Task.CompletedTask;
+    }
+    private void FinalizeConfirmedPublication()
+    {
+        var current = journal!;
+        lock (gate) SetConfirmedProjection(current, ConfirmedRetirement.SavingMarker);
+        NotifyChanged();
+        current.Phase = "Published";
+        try { storage.Save(current); }
+        catch { current.Phase = "PendingPush"; throw; }
+        lock (gate) confirmedRetirement = ConfirmedRetirement.CheckingAndCleaning;
+        CleanConfirmedPublication(current);
+        NotifyChanged();
+    }
+    private void SetConfirmedProjection(PublishingJournal current, ConfirmedRetirement retirement)
+    {
+        var url = settings.RepositoryUrl.EndsWith(".git", StringComparison.Ordinal) ? settings.RepositoryUrl[..^4] : settings.RepositoryUrl;
+        publishedUrl = url + "/commit/" + current.Commit;
+        confirmedRetirement = retirement;
+        phase = "Published";
+        stage = "Publication confirmed";
+        PublishIdentity();
+    }
+    private bool ProjectConfirmedBlock()
+    {
+        if (confirmedRetirement == ConfirmedRetirement.None) return false;
+        stage = confirmedRetirement == ConfirmedRetirement.SavingMarker
+            ? "Publication confirmed; confirmation could not be saved"
+            : "Publication confirmed; local cleanup is blocked";
+        return true;
+    }
+    private void CleanConfirmedPublication(PublishingJournal current)
+    {
+        void Clean()
+        {
+            git.VerifyConfirmedCleanup(current);
+            storage.ClearTerminal(current);
+        }
+        if (taskTiming is { } timing) timing.Measure(PublishingMetric.Cleanup, Clean);
+        else Clean();
+        lock (gate)
+        {
+            journal = null;
+            changes = [];
+            validation = [];
+            mapPreflight = null;
+            mapPreparation = null;
+            phase = "Idle";
+            stage = "Publication confirmed";
+            confirmedRetirement = ConfirmedRetirement.None;
+            PublishIdentity();
+            progress = null;
+        }
     }
     private IReadOnlyList<PublishingChange> Review(Repository repo, PublishingJournal current, IReadOnlyDictionary<string, long> lengths)
     {

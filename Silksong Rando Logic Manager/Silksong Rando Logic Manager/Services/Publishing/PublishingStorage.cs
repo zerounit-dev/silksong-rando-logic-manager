@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 namespace Silksong_Rando_Logic_Manager.Services.Publishing;
 
 internal sealed class PublishingBlock(string message) : Exception(message);
+internal sealed class PublishingAbandonFailure(string safeMessage, Exception cause) : Exception(safeMessage, cause);
 
 internal sealed record PublishingSettings(bool Enabled, string RepositoryUrl, string Branch,
     string AuthorName, string AuthorEmail, string GitHubUsername, string GitHubToken)
@@ -38,6 +39,8 @@ internal sealed record PublishingSettings(bool Enabled, string RepositoryUrl, st
 // The journal contains identities/hashes, never configuration credentials.
 internal sealed class PublishingJournal
 {
+    public const string Abandoning = "Abandoning";
+    public const string Abandoned = "Abandoned";
     [JsonRequired] public string Phase { get; set; } = "Preparing";
     [JsonRequired] public string Configuration { get; set; } = "";
     [JsonRequired] public string BaseCommit { get; set; } = "";
@@ -46,6 +49,8 @@ internal sealed class PublishingJournal
     [JsonRequired] public List<string> Removed { get; set; } = [];
     [JsonRequired] public Dictionary<string, string?> Preimages { get; set; } = new(StringComparer.Ordinal);
     public string? IndexHash { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AbandonPendingIndexHash { get; set; }
     public string? IntendedTree { get; set; }
     public string? Commit { get; set; }
     public string? Message { get; set; }
@@ -65,12 +70,15 @@ internal sealed class PublishingStorage : IDisposable
     private FileStream? lease;
     internal PublishingTimingScope? Timing { get; set; }
     public PublishingStorage(string dataRoot) => Root = Path.GetFullPath(Path.Combine(dataRoot, "Publishing"));
-    public void Admit()
+    public void Admit(bool checkWorkspace = true)
     {
         CheckPath(Root, "Publishing");
         Directory.CreateDirectory(Root);
-        lease ??= new FileStream(Path.Combine(Root, "writer.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        CheckTree(Root);
+        var lockPath = Path.Combine(Root, "writer.lock");
+        CheckPath(lockPath, "Publishing/writer.lock");
+        lease ??= new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        if (checkWorkspace) CheckTree(Root);
+        CheckPath(Staging, "Publishing/Staging");
         Directory.CreateDirectory(Staging);
     }
     public static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
@@ -149,6 +157,7 @@ internal sealed class PublishingStorage : IDisposable
     public PublishingJournal? Load()
     {
         var path = Path.Combine(Staging, "current.json");
+        CheckPath(path, "Staging/current.json");
         if (!File.Exists(path)) return null;
         PublishingJournal retained;
         try
@@ -167,7 +176,7 @@ internal sealed class PublishingStorage : IDisposable
         // These are the existing writer's persisted invariants, not defaults for
         // repairing missing evidence. Partial preparation legitimately has no base
         // or candidate yet; replacement and committed phases never do.
-        if (retained.Phase is not ("Preparing" or "Interrupted" or "Failed" or "Prepared" or "Replacing" or "Advancing" or "PendingPush" or "Published")) throw InvalidJournal("Phase is not a supported operation state");
+        if (retained.Phase is not ("Preparing" or "Interrupted" or "Failed" or "Prepared" or "Replacing" or "Advancing" or "PendingPush" or "Published" or PublishingJournal.Abandoning or PublishingJournal.Abandoned)) throw InvalidJournal("Phase is not a supported operation state");
         if (!Hex(retained.Configuration, 64)) throw InvalidJournal("Configuration must be a 64-character lowercase hexadecimal identity");
         if (string.IsNullOrWhiteSpace(retained.Renderer)) throw InvalidJournal("Renderer is missing or blank");
         if (retained.BaseCommit is null || (retained.BaseCommit.Length != 0 && !Hex(retained.BaseCommit, 40))) throw InvalidJournal("BaseCommit must be empty during incomplete preparation or a 40-character lowercase Git commit ID");
@@ -182,12 +191,17 @@ internal sealed class PublishingStorage : IDisposable
         if (retained.IndexHash is not null && !Hex(retained.IndexHash, 64)) throw InvalidJournal("IndexHash must be null or a 64-character lowercase raw SHA-256");
         if (retained.IntendedTree is not null && !Hex(retained.IntendedTree, 40)) throw InvalidJournal("IntendedTree must be null or a 40-character lowercase Git tree ID");
         if (retained.Commit is not null && !Hex(retained.Commit, 40)) throw InvalidJournal("Commit must be null or a 40-character lowercase Git commit ID");
-        if (retained.Phase is "Prepared" or "Replacing" or "Advancing" or "PendingPush" or "Published")
+        var abandon = retained.Phase is PublishingJournal.Abandoning or PublishingJournal.Abandoned;
+        if (abandon ? !Hex(retained.AbandonPendingIndexHash, 64) : retained.AbandonPendingIndexHash is not null)
+            throw InvalidJournal("AbandonPendingIndexHash must identify the captured pending index only in abandon phases");
+        if (abandon && (retained.Commit == retained.BaseCommit || retained.IndexHash == retained.AbandonPendingIndexHash))
+            throw InvalidJournal("Abandon must distinguish the pending commit and index from the base");
+        if (abandon || retained.Phase is "Prepared" or "Replacing" or "Advancing" or "PendingPush" or "Published")
         {
             if (!Hex(retained.BaseCommit, 40)) throw InvalidJournal($"BaseCommit is required in phase {retained.Phase}");
             if (retained.Phase != "Advancing" && retained.Files.Count == 0) throw InvalidJournal($"Files must not be empty in phase {retained.Phase}");
         }
-        if (retained.Phase is "Replacing" or "Advancing" or "PendingPush" or "Published")
+        if (abandon || retained.Phase is "Replacing" or "Advancing" or "PendingPush" or "Published")
         {
             if (!Hex(retained.Commit, 40)) throw InvalidJournal($"Commit is required in phase {retained.Phase}");
             if (!Hex(retained.IntendedTree, 40)) throw InvalidJournal($"IntendedTree is required in phase {retained.Phase}");
@@ -296,5 +310,57 @@ internal sealed class PublishingStorage : IDisposable
         }
         Directory.CreateDirectory(Staging);
     }
+
+    public void ClearTerminal(PublishingJournal journal)
+    {
+        CheckTree(Staging);
+        var marker = Path.Combine(Staging, "current.json");
+        // Never call general Clear here: an interrupted recursive delete could
+        // lose a durable terminal marker before it removes the other evidence.
+        VerifyMarker();
+        foreach (var entry in Directory.EnumerateFileSystemEntries(Staging))
+        {
+            if (IsMarker(entry)) continue;
+            CheckPath(entry, "Staging/" + Path.GetFileName(entry));
+            if (Directory.Exists(entry))
+            {
+                CheckTree(entry);
+                if (OperatingSystem.IsWindows())
+                    foreach (var file in Directory.EnumerateFiles(entry, "*", SearchOption.AllDirectories))
+                        RemoveReadOnly(file);
+                Directory.Delete(entry, true);
+            }
+            else
+            {
+                if (OperatingSystem.IsWindows()) RemoveReadOnly(entry);
+                File.Delete(entry);
+            }
+        }
+        if (Directory.EnumerateFileSystemEntries(Staging).Any(entry => !IsMarker(entry)))
+            throw new PublishingBlock("Staging still contains files other than the terminal journal. Keep staging evidence and verify who is writing to this workspace before resuming cleanup.");
+        VerifyMarker();
+        File.Delete(marker);
+
+        bool IsMarker(string entry) =>
+            string.Equals(entry, marker, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+        void VerifyMarker()
+        {
+            CheckPath(marker, "Staging/current.json");
+            var retained = Load();
+            if (journal.Phase is not (PublishingJournal.Abandoned or "Published") || retained?.Phase != journal.Phase ||
+                !JsonSerializer.SerializeToUtf8Bytes(retained).AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(journal)))
+                throw new PublishingBlock("The terminal journal no longer matches the verified operation. Keep Staging and have the application maintainer verify the retained journal before cleanup.");
+        }
+
+        static void RemoveReadOnly(string path)
+        {
+            CheckPath(path, Path.GetFileName(path));
+            var attributes = File.GetAttributes(path);
+            if ((attributes & FileAttributes.ReadOnly) != 0)
+                File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
+        }
+    }
+
     public void Dispose() => lease?.Dispose();
 }

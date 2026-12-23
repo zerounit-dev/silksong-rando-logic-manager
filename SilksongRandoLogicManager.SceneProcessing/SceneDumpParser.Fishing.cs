@@ -6,6 +6,7 @@ public sealed record SceneFishingPool(Guid SourceObjectId, SceneFishingSourceKin
     string? Group, string? PersistentGroup, double? PersistentChance, double? MinX, double? MaxX,
     double? SurfaceY, IReadOnlyList<string> Restrictions, string? PlacementRestriction)
 {
+    public bool UsesMapZoneDefault { get; internal init; }
     public (Guid ObjectId, SceneFishingSourceKind Kind) PoolId => (SourceObjectId, Kind);
     public IEnumerable<string> ReviewReasons => PlacementRestriction is { } reason ? Restrictions.Append(reason) : Restrictions;
 }
@@ -100,7 +101,149 @@ public sealed partial class SceneDumpParser
             null, null, floats?.Y.Unique?.Value);
     }
 
-    private void ResolveFishing(SceneDumpReview review)
+    private sealed record FishingMapMatch(string CacheSceneName, string SceneName, int InstanceId);
+
+    private FishingMapMatch? ParseFishingMapMatches()
+    {
+        if (!json.TryConsume('['))
+        {
+            json.SkipValue();
+            return null;
+        }
+
+        FishingMapMatch? match = null;
+        bool sawEntry = false, multiple = false;
+        while (!json.TryConsume(']'))
+        {
+            if (!sawEntry) match = ParseFishingMapMatch();
+            else
+            {
+                multiple = true;
+                json.SkipValue();
+            }
+            sawEntry = true;
+            json.TryConsume(',');
+        }
+        return multiple ? null : match;
+    }
+
+    private FishingMapMatch? ParseFishingMapMatch()
+    {
+        if (!json.TryConsume('{'))
+        {
+            json.SkipValue();
+            return null;
+        }
+
+        // Keep only the cache's scene claim and the GameMapScene reference,
+        // not the distinct map GameObject ID or the cache index/transform.
+        string? cacheSceneName = null;
+        (string Name, int Id)? scene = null;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        bool valid = true;
+        while (!json.TryConsume('}'))
+        {
+            var property = json.ReadPropertyName();
+            json.Expect(':');
+            switch (property)
+            {
+                case "cacheSceneName": valid &= seen.Add(property); cacheSceneName = json.ReadSkippedText(); break;
+                case "gameMapScene": valid &= seen.Add(property); scene = ParseFishingMatchedScene(); break;
+                case "error": valid = false; json.SkipValue(); break;
+                default: json.SkipValue(); break;
+            }
+            json.TryConsume(',');
+        }
+        return valid && cacheSceneName is { } cache && scene is { } target
+            ? new(cache, target.Name, target.Id) : null;
+    }
+
+    private (string Name, int Id)? ParseFishingMatchedScene()
+    {
+        if (!json.TryConsume('{'))
+        {
+            json.SkipValue();
+            return null;
+        }
+
+        string? name = null, type = null;
+        int? id = null;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        bool valid = true;
+        while (!json.TryConsume('}'))
+        {
+            var property = json.ReadPropertyName();
+            json.Expect(':');
+            switch (property)
+            {
+                case "name": valid &= seen.Add(property); name = json.ReadSkippedText(); break;
+                case "type": valid &= seen.Add(property); type = json.ReadSkippedText(); break;
+                case "instanceId": valid &= seen.Add(property); id = json.ReadSkippedInt(); break;
+                case "error": valid = false; json.SkipValue(); break;
+                default: json.SkipValue(); break;
+            }
+            json.TryConsume(',');
+        }
+        return valid && type == "GameMapScene" && name is { } scene && id is int instance and not 0
+            ? (scene, instance) : null;
+    }
+
+    private void ParseFishingMapMember(SceneMapContextEvidence evidence, string property)
+    {
+        switch (property)
+        {
+            case "mapSceneName": evidence.Observe(MapField.MapSceneName); evidence.MapSceneName = json.ReadSkippedText(); break;
+            case "cacheSceneName": evidence.Observe(MapField.CacheSceneName); evidence.CacheSceneName = json.ReadSkippedText(); break;
+            case "mapSceneObjectName": evidence.Observe(MapField.MapSceneObjectName); evidence.MapSceneObjectName = json.ReadSkippedText(); break;
+            case "mapZone": evidence.Observe(MapField.MapZone); evidence.MapZone = json.ReadSkippedText(); break;
+            case "mapZoneResolved": evidence.Observe(MapField.ZoneResolved); evidence.MapZoneResolved = json.ReadSkippedLiteral("true"); break;
+            case "mapZoneRuntimeType": evidence.Observe(MapField.ZoneType); evidence.MapZoneType = json.ReadSkippedText(); break;
+            case "mapZoneNumericValue": evidence.Observe(MapField.ZoneNumber); evidence.MapZoneNumber = json.ReadSkippedInt(); break;
+            case "mapZoneResolutionException": evidence.Observe(MapField.ZoneException); evidence.MapZoneReportedException = !json.ReadSkippedLiteral("null"); break;
+            case "mapSceneInstanceId": evidence.Observe(MapField.MapSceneInstance); evidence.MapSceneId = json.ReadSkippedInt(); break;
+            case "error": evidence.MapZoneExportError = true; json.SkipValue(); break;
+            default: json.SkipValue(); break;
+        }
+    }
+
+    private static (string? Group, string? Reason) FishingMapDefault(string sceneName, SceneMapContextEvidence? evidence)
+    {
+        const MapField fields = MapField.Metadata | MapField.ActiveName | MapField.GameVersion | MapField.MatchStatus |
+            MapField.SelectedName | MapField.SelectedScene | MapField.MapSceneName | MapField.CacheSceneName |
+            MapField.MapSceneObjectName | MapField.MapZone | MapField.ZoneResolved | MapField.ZoneType |
+            MapField.ZoneNumber | MapField.ZoneException | MapField.MatchCount | MapField.Matches |
+            MapField.SelectedInstance | MapField.MapSceneInstance;
+        if (evidence is null || evidence.MapZoneExportError || evidence.HasRepeated(fields) || evidence.MapMatchStatus != "unambiguous" ||
+            evidence.ActiveSceneName != sceneName || evidence.SelectedMapSceneName != sceneName ||
+            evidence.MapSceneName != sceneName ||
+            (evidence.Saw(MapField.CacheSceneName) && evidence.CacheSceneName != sceneName) ||
+            (evidence.Saw(MapField.MapSceneObjectName) && evidence.MapSceneObjectName != sceneName) ||
+            evidence.MapZoneResolved != true || evidence.MapZoneType != "GlobalEnums.MapZone" ||
+            !ReadableIdentity(evidence.MapZone) || evidence.MapZoneNumber is null || evidence.MapZoneReportedException ||
+            !FishingMapClaimsAgree(sceneName, evidence))
+            return (null, "No verified map zone for the normal catch group");
+
+        // Verified against 1.1.33404 GlobalSettings.Reelbugs.mapZoneDefaultGroups
+        // and the exact ReelbugGroup asset names in reelbuggroups.bundle.
+        return (evidence.GameVersion, evidence.MapZone, evidence.MapZoneNumber) switch
+        {
+            ("1.1.33404", "CLOVER", 21) => ("Verdania", null),
+            ("1.1.33404", "ABYSS", 37) => ("Pharloom Generic", null),
+            _ => (null, "No supported map-zone default for the captured game version and zone")
+        };
+    }
+
+    private static bool FishingMapClaimsAgree(string sceneName, SceneMapContextEvidence evidence)
+    {
+        var id = evidence.SelectedMapSceneId ?? evidence.MapSceneId ?? evidence.MapMatch?.InstanceId;
+        return (!evidence.Saw(MapField.MatchCount) || evidence.MapMatchCount == 1) &&
+            (!evidence.Saw(MapField.SelectedInstance) || evidence.SelectedMapSceneId is int and not 0 && evidence.SelectedMapSceneId == id) &&
+            (!evidence.Saw(MapField.MapSceneInstance) || evidence.MapSceneId is int and not 0 && evidence.MapSceneId == id) &&
+            (!evidence.Saw(MapField.Matches) || evidence.MapMatch is { } match && match.InstanceId == id &&
+                match.CacheSceneName == sceneName && match.SceneName == sceneName);
+    }
+
+    private void ResolveFishing(SceneDumpReview review, SceneMapContextEvidence? mapContext)
     {
         var fsms = fishingFsms!;
         var incompleteChildren = fishingIncompleteChildren!;
@@ -148,8 +291,20 @@ public sealed partial class SceneDumpParser
             if (water is not null && water.Get("rejectReelbugLure")?.Flag != false)
                 restrictions.Add(water.Get("rejectReelbugLure")?.Flag == true ? "Rejects Reelbug lures" : "Lure restriction could not be verified");
             var group = Group(water, "reelbugGroup");
+            string? mapDefaultReason = null;
+            var usesMapZoneDefault = false;
+            // Get returns no fact for a missing, duplicated or unreadable member.
+            // Only the explicit null token allows the game-version mapping.
+            if (group is null && restrictions.Count == 0 && water?.Get("reelbugGroup") is { Null: true } &&
+                region is { } linked && checkOwnerClaims![linked].ReadableSaltsporeOwner &&
+                checkOwnerClaims[surface].ReadableSaltsporeOwner &&
+                (splash?.Region?.Name is not { } linkedName || linkedName == linked.Name))
+            {
+                (group, mapDefaultReason) = FishingMapDefault(review.SceneName, mapContext);
+                usesMapZoneDefault = group is not null;
+            }
             if (group is null or SceneFishingSource.NoCatch)
-                restrictions.Add(group ?? "No verified normal catch group");
+                restrictions.Add(group ?? mapDefaultReason ?? "No verified normal catch group");
             if (review.SceneName == "Bay_Cave_10" && group == "Bay Kelp Deep Boss")
                 restrictions.Add("Boss-only catch group");
             var volt = Fsm(surface, Volt);
@@ -160,7 +315,8 @@ public sealed partial class SceneDumpParser
                 !double.IsFinite(surfaceY) || !double.IsFinite(x2 - x1) || x2 <= x1
                 ? "Uninitialized or unusable world bounds" : null;
             pools.Add(new(surface.Id, SceneFishingSourceKind.Water, surfacePath, regionPath, group, Group(water, "reelbugGroupPersistent"),
-                water?.Get("reelbugGroupPersistentChance")?.Number, min, max, y, restrictions, placementRestriction));
+                water?.Get("reelbugGroupPersistentChance")?.Number, min, max, y, restrictions, placementRestriction)
+                { UsesMapZoneDefault = usesMapZoneDefault });
         }
         foreach (var owner in lavaOwners)
         {

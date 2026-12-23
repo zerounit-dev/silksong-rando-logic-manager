@@ -77,10 +77,14 @@
         @if (checksOrigin is null && !CanReview && !awaitingMapDecision && (EffectiveBusy || view.Stage != "Not prepared" || CurrentStage == WizardStage.Publish))
         {
             <section class="publishing-card publishing-compact" aria-label="Operation status">
-            @if (CurrentStage == WizardStage.Publish)
-            {
-                <h2 class="tool-section-title">publish</h2>
-            }
+             @if (CurrentStage == WizardStage.Publish)
+             {
+                 <h2 class="tool-section-title">publish</h2>
+             }
+             else if (view.AbandonStatus == PublishingAbandonStatus.Completed)
+             {
+                 <h2 @ref="abandonedHeading" class="tool-section-title publishing-abandoned-heading" tabindex="-1">Publish attempt abandoned</h2>
+             }
             <p class="tool-progress" role="status" aria-live="polite">
                 @if (EffectiveBusy && (!view.Busy || view.Progress is null))
                 {
@@ -108,13 +112,21 @@
                         <br /><span>@(detail == "Write README, MASTER and documentation indexes." ? "Writing README, MASTER and documentation indexes…" : detail)</span>
                     }
                 }
-                else { @(view.Phase == "Interrupted" ? "Preparation was interrupted." : view.Stage) }
+                 else if (view.AbandonStatus == PublishingAbandonStatus.Completed) { <span>Room edits were kept. Prepare again when you’re ready.</span> }
+                 else { @(view.Phase == "Interrupted" ? "Preparation was interrupted." : view.Stage) }
             </p>
             @if (view.Commit is not null)
             {
                 <p>Update saved on server. Delivery not verified.</p>
                 <p>Exact commit: <code>@view.Commit</code></p>
-                <button class="tool-action" type="button" disabled="@(EffectiveBusy || view.Phase != "PendingPush")" aria-busy="@((ActiveCommand == PublishingCommand.Retry).ToString().ToLowerInvariant())" @onclick="Retry"><i class="@CommandIcon(PublishingCommand.Retry, "fa-rotate-right")" aria-hidden="true"></i> Retry publishing</button>
+                 var abandonTarget = view.AbandonTarget;
+                 <div class="publishing-actions publishing-pending-actions">
+                     <button class="tool-action" type="button" disabled="@(EffectiveBusy || view.Phase != "PendingPush")" aria-busy="@((ActiveCommand == PublishingCommand.Retry).ToString().ToLowerInvariant())" @onclick="Retry"><i class="@CommandIcon(PublishingCommand.Retry, "fa-rotate-right")" aria-hidden="true"></i> Retry publishing</button>
+                     <button @ref="abandonLauncher" class="tool-action" type="button" aria-haspopup="dialog"
+                             disabled="@(EffectiveBusy || abandonTarget is null)"
+                             aria-busy="@((ActiveCommand == PublishingCommand.Abandon).ToString().ToLowerInvariant())"
+                             @onclick="() => ConfirmAbandon(abandonTarget)">@if (ActiveCommand == PublishingCommand.Abandon) { <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> } Abandon this publish</button>
+                 </div>
             }
             @if (view.PublishedUrl is not null)
             {
@@ -276,7 +288,7 @@
         }
         </div>
     }
-    <dialog @ref="recentDialog" class="confirmation-modal publishing-activity-modal" aria-labelledby="publishing-activity-title">
+     <dialog @ref="recentDialog" class="confirmation-modal publishing-activity-modal" aria-labelledby="publishing-activity-title">
         <h2 id="publishing-activity-title">recent edits</h2>
         @if (loadingActivity) { <p role="status">Loading recorded room edits…</p> }
         else if (recentActivity is not { Available: true }) { <p role="status">History unavailable.</p> }
@@ -295,7 +307,16 @@
             </table>
         }
         <form method="dialog" class="publishing-activity-close"><button class="tool-action" type="submit" autofocus>close</button></form>
-    </dialog>
+     </dialog>
+     <dialog @ref="abandonDialog" class="confirmation-modal publishing-abandon-modal"
+             aria-labelledby="publishing-abandon-title" aria-describedby="publishing-abandon-description">
+         <h2 id="publishing-abandon-title">Abandon this publish?</h2>
+         <p id="publishing-abandon-description">This ends the current publish attempt but keeps your room edits. The app checks GitHub first. It won’t push or undo anything on GitHub.</p>
+         <form method="dialog" class="publishing-actions publishing-abandon-footer">
+             <button class="tool-action" type="submit" value="cancel" autofocus>Keep this attempt</button>
+             <button class="tool-action" type="submit" value="abandon">Abandon this publish</button>
+         </form>
+     </dialog>
 </main>
 <DiagnosticModal />
 
@@ -312,11 +333,12 @@
     private bool CanReview => !reviewNavigationDenied && !EffectiveBusy && view is { Phase: "Prepared", CandidateId: not null, Changes.Count: > 0 };
     private bool CanPrepare => !reviewNavigationDenied && view is { Enabled: true } && !EffectiveBusy
         && view.Phase is "Idle" or "Prepared" or "Interrupted" or "Failed";
-    private WizardStage CurrentStage => CanReview ? laterStage
+    private WizardStage CurrentStage => view?.AbandonStatus == PublishingAbandonStatus.Completed ? WizardStage.Prepare : CanReview ? laterStage
         : view?.Commit is not null || view?.PublishedUrl is not null
         || view?.Phase is "PendingPush" or "Replacing" or "Advancing" or "Published"
-        || ActiveCommand is PublishingCommand.Commit or PublishingCommand.Retry
-        || view?.Progress?.Operation is "Commit and push" or "Retry push"
+        || view?.AbandonStatus is PublishingAbandonStatus.UndoIncomplete or PublishingAbandonStatus.CleanupIncomplete
+        || ActiveCommand is PublishingCommand.Commit or PublishingCommand.Retry or PublishingCommand.Abandon
+        || view?.Progress?.Operation is "Commit and push" or "Retry push" or DocumentationPublishingService.AbandonOperation
             ? WizardStage.Publish : WizardStage.Prepare;
     private bool ShowReview => CanReview && checksOrigin is null && CurrentStage == WizardStage.Review;
     private bool ShowChecks => checksOrigin is not null && CanReview
@@ -657,7 +679,7 @@
     private volatile bool disposed;
     private bool refreshing, refreshPending;
     private TaskCompletionSource? refreshCompletion;
-    private enum PublishingCommand { Prepare, Commit, Retry, Discard }
+    private enum PublishingCommand { Prepare, Commit, Retry, Discard, Abandon }
     private PublishingCommand? pendingCommand, serviceCommand;
     private bool EffectiveBusy => pendingCommand is not null || view?.Busy == true;
     private PublishingCommand? ActiveCommand => view?.Busy == true ? serviceCommand : pendingCommand;
@@ -686,6 +708,7 @@
         PublishingCommand.Prepare => "Requesting documentation preparation…",
         PublishingCommand.Commit => "Requesting commit and push…",
         PublishingCommand.Retry => "Requesting push retry…",
+        PublishingCommand.Abandon => "Requesting to abandon this publish…",
         PublishingCommand.Discard => "Requesting discard of prepared changes…",
         _ => "Publishing operation in progress."
     };
@@ -715,6 +738,7 @@
     private async Task RunPublishingAfterRender()
     {
         await OpenActivityDialogAfterRender();
+        await FocusAbandonedStatus();
         if (disposed || initializingTimings) return;
         initializingTimings = true;
         try
@@ -815,6 +839,8 @@
                     var filtered = await FilterMapAccess(next);
                     if (disposed) return;
                     next = filtered.View;
+                    var justAbandoned = next.AbandonStatus == PublishingAbandonStatus.Completed &&
+                        view?.AbandonStatus != PublishingAbandonStatus.Completed;
                     observedMapPreparation = next.MapPreparation;
                     if (!ReferenceEquals(next.Review, view?.Review) || next.ReviewEpoch != view?.ReviewEpoch) RetireReview();
                     if (filtered.Proof is { } proof)
@@ -830,6 +856,13 @@
                     }
                     else view = next;
                     ReconcileWizard();
+                    if (justAbandoned)
+                    {
+                        message = "";
+                        previewError = null;
+                        mapDecisionError = null;
+                        focusAbandoned = true;
+                    }
                     if (mapDecisionError is { } prior && prior.Decision != view?.MapDecision) mapDecisionError = null;
                     // Identity comes from actual running service work, not a local
                     // click that another page's admission may have beaten.
@@ -838,6 +871,7 @@
                         "Preparation" => PublishingCommand.Prepare,
                         "Commit and push" => PublishingCommand.Commit,
                         "Retry push" => PublishingCommand.Retry,
+                        DocumentationPublishingService.AbandonOperation => PublishingCommand.Abandon,
                         _ => next.Stage switch
                         {
                             "Discarding prepared changes" or "Discarded" => PublishingCommand.Discard,
@@ -1030,6 +1064,88 @@
         ? RunCommand(PublishingCommand.Commit, () => Publishing.CommitAndPushAsync(Access, new(page, id, message)), "Committing documentation") : Task.CompletedTask;
     private Task Retry() => view?.Commit is { } id
         ? RunCommand(PublishingCommand.Retry, () => Publishing.RetryPushAsync(Access, new(page, id)), "Retrying documentation push") : Task.CompletedTask;
+
+    private ElementReference abandonLauncher, abandonDialog, abandonedHeading;
+    private IJSObjectReference? abandonDialogOwner;
+    private bool confirmingAbandon, focusAbandoned;
+
+    private async Task ConfirmAbandon(PendingPublishingAttempt? attempt)
+    {
+        if (disposed || EffectiveBusy || confirmingAbandon || attempt is null || view?.AbandonTarget != attempt) return;
+        confirmingAbandon = true;
+        var confirmed = false;
+        try
+        {
+            var launcher = abandonLauncher;
+            var module = await GetActivityModule();
+            if (disposed || module is null) return;
+            var owner = await module.InvokeAsync<IJSObjectReference>("createConfirmation", abandonDialog, launcher);
+            if (disposed) { await DisposeAbandonDialog(owner); return; }
+            abandonDialogOwner = owner;
+            confirmed = await owner.InvokeAsync<bool>("ask", activityLifetime.Token);
+        }
+        catch (OperationCanceledException) when (activityLifetime.IsCancellationRequested) { }
+        catch (Exception exception)
+        {
+            if (!disposed)
+            {
+                Logger.LogError(exception, "Opening or reading the abandon confirmation failed; no abandon was requested.");
+                Diagnostics.Show($"The abandon confirmation could not be completed. No abandon was requested.\n{exception}");
+            }
+        }
+        finally
+        {
+            await ReleaseAbandonDialog();
+            confirmingAbandon = false;
+            if (!disposed && focusAbandoned) StateHasChanged();
+        }
+        // Retain the captured attempt, even if another tab changed the view
+        // while the native dialog was open. Only the service gate admits it.
+        if (!confirmed || disposed) return;
+        if (EffectiveBusy || view?.AbandonTarget != attempt)
+        {
+            await ShowStaleAbandon();
+            return;
+        }
+        await RunCommand(PublishingCommand.Abandon,
+            () => Publishing.AbandonAsync(Access, new(page, attempt)), "Abandoning the publish attempt");
+    }
+
+    private async Task ShowStaleAbandon()
+    {
+        await Refresh();
+        if (disposed) return;
+        previewError = PublishingStaleAbandon.Explanation;
+        StateHasChanged();
+    }
+
+    private async Task ReleaseAbandonDialog()
+    {
+        var owner = abandonDialogOwner;
+        abandonDialogOwner = null;
+        if (owner is not null) await DisposeAbandonDialog(owner);
+    }
+
+    private async Task DisposeAbandonDialog(IJSObjectReference owner)
+    {
+        try
+        {
+            try { await owner.InvokeVoidAsync("dispose"); }
+            finally { await owner.DisposeAsync(); }
+        }
+        catch (Exception exception) { Logger.LogWarning(exception, "Retiring the publish abandon confirmation failed."); }
+    }
+
+    private async Task FocusAbandonedStatus()
+    {
+        if (disposed || !focusAbandoned || confirmingAbandon || view?.Busy != false) return;
+        focusAbandoned = false;
+        if (view.AbandonStatus != PublishingAbandonStatus.Completed) return;
+        try { await abandonedHeading.FocusAsync(); }
+        catch (JSDisconnectedException) { }
+        catch (JSException exception) { Logger.LogWarning(exception, "Focusing the abandon result failed."); }
+    }
+
     private async Task RunCommand(PublishingCommand command, Func<Task> action, string context)
     {
         if (disposed || EffectiveBusy) return;
@@ -1045,6 +1161,7 @@
             await action();
             await Refresh();
         }
+        catch (PublishingStaleAbandon) { await ShowStaleAbandon(); }
         catch (PublishingBlock exception) { if (!disposed) previewError = exception.Message; }
         catch (Exception exception)
         {
@@ -1128,6 +1245,7 @@
         RetireReview();
         await DisposeReviewTrack();
         activityLifetime.Cancel();
+        await ReleaseAbandonDialog();
         if (activityDialogOwner is not null)
         {
             try { await activityDialogOwner.InvokeVoidAsync("dispose"); await activityDialogOwner.DisposeAsync(); }
