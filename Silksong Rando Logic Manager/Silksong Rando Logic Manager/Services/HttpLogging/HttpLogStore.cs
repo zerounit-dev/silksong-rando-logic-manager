@@ -4,7 +4,7 @@ using Microsoft.Data.Sqlite;
 
 namespace Silksong_Rando_Logic_Manager.Services.HttpLogging;
 
-// Owned exclusively by the hosted writer. No domain context, migration, ATTACH,
+// Owned exclusively by the hosted writer. No domain context or migration, ATTACH,
 // account lookup, repair, retention, or retry of an uncertain envelope.
 internal sealed class HttpLogStore : IDisposable
 {
@@ -50,7 +50,23 @@ internal sealed class HttpLogStore : IDisposable
             UNIQUE (HttpRequestId, Ordinal)
         )
         """;
-    private static readonly (string Type, string Name, string Table, string? Sql)[] Schema =
+    private const string ServerExceptions = """
+        CREATE TABLE ServerExceptions (
+            Id INTEGER PRIMARY KEY,
+            OccurredUtc TEXT NOT NULL,
+            Category TEXT NOT NULL,
+            LogLevel TEXT NOT NULL CHECK
+                (LogLevel IN ('Trace','Debug','Information','Warning','Error','Critical')),
+            EventId INTEGER NOT NULL,
+            EventName TEXT NULL,
+            LogMessage TEXT NOT NULL,
+            ExceptionType TEXT NOT NULL,
+            ExceptionMessage TEXT NOT NULL,
+            ExceptionText TEXT NOT NULL,
+            RequestId TEXT NULL
+        )
+        """;
+    private static readonly (string Type, string Name, string Table, string? Sql)[] HttpSchema =
     [
         ("table", "HttpRequests", "HttpRequests", Requests),
         ("index", "IX_HttpRequests_StartedUtc", "HttpRequests", "CREATE INDEX IX_HttpRequests_StartedUtc ON HttpRequests(StartedUtc)"),
@@ -58,6 +74,12 @@ internal sealed class HttpLogStore : IDisposable
         ("table", "HttpExceptions", "HttpExceptions", Exceptions),
         ("index", "sqlite_autoindex_HttpExceptions_1", "HttpExceptions", null)
     ];
+    private static readonly (string Type, string Name, string Table, string? Sql)[] ServerSchema =
+    [
+        ("table", "ServerExceptions", "ServerExceptions", ServerExceptions),
+        ("index", "IX_ServerExceptions_OccurredUtc", "ServerExceptions", "CREATE INDEX IX_ServerExceptions_OccurredUtc ON ServerExceptions(OccurredUtc)")
+    ];
+    private static readonly (string Type, string Name, string Table, string? Sql)[] Schema = [.. HttpSchema, .. ServerSchema];
 
     internal HttpLogStore(string path)
     {
@@ -70,26 +92,38 @@ internal sealed class HttpLogStore : IDisposable
         try
         {
             connection.Open();
-            if (!string.Equals(Scalar("PRAGMA quick_check;") as string, "ok", StringComparison.Ordinal))
-                throw new InvalidOperationException("Logging store integrity unavailable.");
-            var journal = Scalar("PRAGMA journal_mode=DELETE;")?.ToString();
+            var journal = Scalar("PRAGMA journal_mode;")?.ToString();
+            if (!string.Equals(journal, "delete", StringComparison.OrdinalIgnoreCase))
+            {
+                // Switching a persistent SQLite journal mode can change the file.
+                // Reject unknown/unhealthy stores before even attempting that switch.
+                // SQLite cannot switch out of WAL inside the schema transaction.
+                using (var inspection = connection.BeginTransaction(deferred: true))
+                {
+                    ClassifySchema(inspection);
+                    inspection.Commit();
+                }
+                journal = Scalar("PRAGMA journal_mode=DELETE;")?.ToString();
+            }
             if (!string.Equals(journal, "delete", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Logging journal mode unavailable.");
             Execute("PRAGMA synchronous=FULL;");
             if (Convert.ToInt64(Scalar("PRAGMA foreign_keys;"), CultureInfo.InvariantCulture) != 1 ||
                 Convert.ToInt64(Scalar("PRAGMA synchronous;"), CultureInfo.InvariantCulture) != 2)
                 throw new InvalidOperationException("Logging connection policy unavailable.");
-            // Native journal recovery is left to SQLite. A bad schema is never
-            // overwritten, adopted, renamed, cleared, or migrated.
-            using (var transaction = connection.BeginTransaction())
+            // Native recovery is left to SQLite. Validate health and inventory again
+            // after any journal switch, in the same transaction that can write DDL.
+            using var transaction = connection.BeginTransaction();
+            var missing = ClassifySchema(transaction);
+            if (missing.Length != 0)
             {
-                var actual = ReadSchema(transaction);
-                if (actual.Count == 0)
-                    foreach (var item in Schema.Where(item => item.Sql is not null))
-                        Execute(item.Sql!, transaction);
-                ValidateSchema(transaction);
-                transaction.Commit();
+                foreach (var item in missing)
+                    if (item.Sql is not null) Execute(item.Sql, transaction);
+                if (!MatchesSchema(ReadSchema(transaction), Schema))
+                    throw new InvalidOperationException("Incompatible logging schema.");
+                ValidateForeignKeys(transaction);
             }
+            transaction.Commit();
         }
         catch { connection.Dispose(); throw; }
     }
@@ -103,17 +137,42 @@ internal sealed class HttpLogStore : IDisposable
         return rows;
     }
 
-    private void ValidateSchema(SqliteTransaction transaction)
+    private (string Type, string Name, string Table, string? Sql)[] ClassifySchema(SqliteTransaction transaction)
     {
         var actual = ReadSchema(transaction);
+        var legacy = false;
+        (string Type, string Name, string Table, string? Sql)[] missing;
+        if (actual.Count == 0) missing = Schema;
+        else if (MatchesSchema(actual, Schema)) missing = [];
+        else if (MatchesSchema(actual, HttpSchema)) { missing = ServerSchema; legacy = true; }
+        else throw new InvalidOperationException("Incompatible logging schema.");
+
+        // Only legacy eligibility needs the full index/table consistency scan.
+        // Use this transaction's snapshot, including after any journal switch.
+        using (var command = Command(legacy ? "PRAGMA integrity_check;" : "PRAGMA quick_check;", transaction))
+        using (var reader = command.ExecuteReader())
+        {
+            if (!reader.Read() || !string.Equals(reader.GetString(0), "ok", StringComparison.Ordinal) || reader.Read())
+                throw new InvalidOperationException("Logging store integrity unavailable.");
+        }
+        ValidateForeignKeys(transaction);
+        return missing;
+    }
+
+    private static bool MatchesSchema(List<(string Type, string Name, string Table, string? Sql)> actual,
+        (string Type, string Name, string Table, string? Sql)[] expectedSchema)
+    {
         // Exact owned DDL validates columns, PK/FK, CHECK and UNIQUE constraints,
         // and index definitions together, rather than merely finding table names.
-        // Case/whitespace runs outside string literals are insignificant; literal
-        // values, identifiers, extra objects, defaults and constraints are not.
-        if (actual.Count != Schema.Length || Schema.Any(expected => !actual.Any(row =>
+        // Fold only SQLite-equivalent ASCII case/whitespace; quoted text,
+        // non-ASCII identifiers, extra objects, defaults and constraints are exact.
+        return actual.Count == expectedSchema.Length && expectedSchema.All(expected => actual.Any(row =>
             row.Type == expected.Type && row.Name == expected.Name && row.Table == expected.Table &&
-            Normalize(row.Sql) == Normalize(expected.Sql))))
-            throw new InvalidOperationException("Incompatible logging schema.");
+            Normalize(row.Sql) == Normalize(expected.Sql)));
+    }
+
+    private void ValidateForeignKeys(SqliteTransaction transaction)
+    {
         using var command = Command("PRAGMA foreign_key_check;", transaction);
         using var reader = command.ExecuteReader();
         if (reader.Read()) throw new InvalidOperationException("Logging foreign key integrity unavailable.");
@@ -123,17 +182,34 @@ internal sealed class HttpLogStore : IDisposable
     {
         if (sql is null) return null;
         var result = new StringBuilder();
-        bool literal = false;
+        char quoteEnd = '\0';
         bool space = false;
         foreach (var character in sql)
         {
-            if (!literal && char.IsWhiteSpace(character)) { space = true; continue; }
+            if (quoteEnd != '\0')
+            {
+                result.Append(character);
+                if (character == quoteEnd) quoteEnd = '\0';
+                continue;
+            }
+            // SQLite's CC_SPACE token starts with these five bytes. Its
+            // continuation also accepts VT, which cannot start the token.
+            if (character is ' ' or '\t' or '\n' or '\r' or '\f' || space && character == '\v')
+            { space = true; continue; }
             if (space && result.Length > 0) result.Append(' ');
             space = false;
-            if (character == '\'') literal = !literal;
-            result.Append(literal ? character : char.ToUpperInvariant(character));
+            quoteEnd = character switch
+            {
+                '\'' or '"' or '`' => character,
+                '[' => ']',
+                _ => '\0'
+            };
+            // Doubled quote delimiters close and immediately reopen without
+            // transforming either delimiter or any of the quoted contents.
+            result.Append(character is >= 'a' and <= 'z' ? (char)(character - ('a' - 'A')) : character);
         }
-        return result.ToString().TrimEnd(';');
+        var normalized = result.ToString();
+        return quoteEnd == '\0' ? normalized.TrimEnd(';') : normalized;
     }
 
     internal void Insert(HttpLogEnvelope envelope)
@@ -167,6 +243,21 @@ internal sealed class HttpLogStore : IDisposable
             exception.ExecuteNonQuery();
         }
         transaction.Commit(); // Disposal rolls back any uncommitted partial envelope.
+    }
+
+    internal void Insert(ServerExceptionEvent error)
+    {
+        using var command = Command("""
+            INSERT INTO ServerExceptions
+            (OccurredUtc,Category,LogLevel,EventId,EventName,LogMessage,ExceptionType,ExceptionMessage,ExceptionText,RequestId)
+            VALUES ($occurred,$category,$level,$event,$name,$log,$type,$message,$text,$request);
+            """);
+        Add(command, "$occurred", Utc(error.OccurredUtc)); Add(command, "$category", error.Category);
+        Add(command, "$level", error.Severity.ToString()); Add(command, "$event", error.EventId);
+        Add(command, "$name", error.EventName); Add(command, "$log", error.LogMessage);
+        Add(command, "$type", error.ExceptionType); Add(command, "$message", error.ExceptionMessage);
+        Add(command, "$text", error.ExceptionText); Add(command, "$request", error.RequestId);
+        command.ExecuteNonQuery();
     }
 
     private static string Utc(DateTime value) => value.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", CultureInfo.InvariantCulture);

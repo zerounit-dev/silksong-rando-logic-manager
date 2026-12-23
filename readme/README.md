@@ -79,13 +79,13 @@ Unexpected production document failures, including sign-in form rendering, retur
 standalone non-cacheable HTTP 500 rather than repeatedly redirecting to sign-in. Normal
 login redirects remain. See the authentication guide for diagnostics and security boundaries.
 
-## Private server HTTP logs
+## Private server logs
 
 Logging normally runs in the background with no operator configuration. The single
 application-wide logging store is `<DataRoot>/logs/logs.db` (default `Storage/logs/logs.db`), including its
 SQLite sidecars. Portable mode uses the executable directory as content root. HTTP
-request/exception tables are the initial producers in this shared store; there is
-no separate per-protocol database. There is no log viewer or download endpoint.
+requests and server console exceptions use this same store. There is no log viewer
+or download endpoint.
 
 `HttpRequests` records the framework request ID, original method/path/raw query,
 actual UTC entry/terminal timestamps, incoming authentication state (`unobserved`,
@@ -95,13 +95,28 @@ row linkage; `RequestId` is not globally unique. `HttpExceptions` links observat
 by request row and ordinal with UTC, type, full message and `ExceptionText`: an
 allowlisted JSON graph of type/message/available stack and all inner/aggregate
 branches. Repeated root objects are deduplicated; different wrappers remain distinct.
-Release builds may not have source line numbers. Exception Data/custom properties,
-formatted logger messages/scopes, bodies, cookies, credential headers, IP and user
-agent are not collected. Publishing's deliberately suppressed native exceptions
-are not reconstructed. Full messages and supplied raw queries can nevertheless
-contain sensitive information: keep this entire directory private, never attach
-real logs to public issues or publish them. No redaction or encryption is promised;
-the operator's filesystem permissions protect local readability.
+Release builds may not have source line numbers. HTTP observations do not store
+formatted logger messages or scopes.
+
+`ServerExceptions` independently records server log events that carry an exception
+and pass the native console provider's configured filter. This includes already
+logged application, framework, circuit, background and publishing faults when
+eligible. It records UTC time, category, level, event ID/name, the rendered message
+without console decoration, and the exception type, message and explicit graph.
+Each accepted event has one row; repeated calls can produce separate rows. Its
+nullable `RequestId` is the framework ID of a current HTTP request, when available.
+It is not a foreign key: an excluded request can have a server exception but no
+request row, and an eligible request can have both forms of exception record.
+Ordinary messages, browser logs, output outside the server logging pipeline and
+details shown only in a modal are not captured. Console filtering and output are
+unchanged; a row does not prove console bytes were flushed.
+
+Neither path separately collects exception Data/custom properties, structured
+state, scopes, bodies, cookies, credential headers, IP or user agent. Full emitted
+messages, exception details and supplied raw queries can nevertheless contain
+sensitive information: keep this directory private; never attach real logs to
+public issues or publish them. No redaction or encryption is promised; the
+operator's filesystem permissions protect local readability.
 
 API requests and generated `/exports` downloads are included, including denials,
 binding/method/missing-route failures. Account HTML, canonical GET draft-image
@@ -121,17 +136,23 @@ framework errors; the winning terminal freezes exceptions permanently. Incomplet
 status is only the last safely observed started response, otherwise NULL. Completed
 HTTP500 is still completed. None of these facts proves browser receipt or whether a
 business transaction committed. Hangs, crashes and exceptional finalization can
-leave no row; late exceptions remain in native diagnostics.
+leave no request row; late exceptions cannot change a sealed request, but may be
+recorded independently if logged through the console provider.
 
-The queue holds **256 envelopes plus at most one writer-owned envelope**, not a hard
-byte/memory budget. Full exception detail is not truncated. Requests never wait for
-queue capacity or SQLite. Startup/unavailable/full/capture/write/shutdown losses
-are possible. One background writer creates a new/empty store atomically, validates
-the exact existing schema and writes a request plus all exceptions in one transaction
-(foreign keys ON, DELETE journal, FULL synchronous). Incompatible/corrupt stores are
-unavailable, never automatically repaired, migrated, cleared or replaced. Native
-SQLite journal recovery still applies. Busy timeout is **1 second**, not an OS IO
-deadline. Failed/uncertain envelopes are not retried; an uncertain commit may exist.
+The two paths share a queue of **256 records plus at most one writer-owned record**,
+not a hard byte/memory budget. Full exception detail is not truncated. Neither
+path waits for queue capacity or SQLite. Startup/unavailable/full/capture/write/
+shutdown losses are possible. One background writer creates a new/empty store
+atomically, validates the exact schema and writes a request plus all its exceptions
+in one transaction (foreign keys ON, DELETE journal, FULL synchronous). Server
+exception rows are independent. The writer upgrades only the exact healthy prior
+HTTP-only schema, adding `ServerExceptions` and its time index in one transaction
+without changing existing rows or IDs. Other incompatible/corrupt stores are
+unavailable, never repaired, cleared or replaced. Native SQLite journal recovery
+still applies. Rolling back the application does **not** roll back the schema:
+the old binary still serves and logs to the console but refuses writes to the
+upgraded file. The rows remain intact. Busy timeout is **1 second**, not an OS IO
+deadline. Failed/uncertain writes are not retried; an uncertain commit may exist.
 Unavailable queued/new records are dropped, with reopen attempts every **30 seconds**.
 Writer-only stderr summaries at most once per **30 seconds** contain loss reason
 counts/readiness/safe SQLite codes, never dropped payloads. Shutdown closes admission,
@@ -153,6 +174,9 @@ FROM HttpRequests ORDER BY Id DESC LIMIT 20;
 SELECT e.* FROM HttpExceptions AS e
 JOIN HttpRequests AS r ON r.Id=e.HttpRequestId
 WHERE r.Id=<selected local request row ID> ORDER BY e.Ordinal;
+SELECT Id, OccurredUtc, Category, LogLevel, EventId, EventName,
+       LogMessage, ExceptionType, ExceptionMessage, RequestId
+FROM ServerExceptions ORDER BY OccurredUtc DESC LIMIT 20;
 ```
 
 Do not point a writable tool at the live store or copy only its main file during

@@ -29,6 +29,7 @@ var authenticationMode = AuthenticationMode.Read(builder.Configuration);
 builder.AddHttpIntegration(); // Validate hosting before any startup writes.
 builder.AddConfiguredAuthentication(authenticationMode, storagePaths);
 builder.AddHttpRequestLogging();
+builder.Logging.CaptureConsoleExceptions();
 Silksong_Rando_Logic_Manager.Services.Publishing.DocumentationPublishingService.Register(builder);
 
 if (isPortableRelease)

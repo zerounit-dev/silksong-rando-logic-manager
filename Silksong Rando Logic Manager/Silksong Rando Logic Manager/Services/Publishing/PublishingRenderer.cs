@@ -13,7 +13,7 @@ internal sealed class PublishingImageResult
 internal static partial class PublishingRenderer
 {
     internal const string FontHash = "c976e4b1b99edc88775377fcc21692ca4bfa46b6d6ca6522bfda505b28ff9d6a";
-    internal const string Version = "native-png-5;Magick.NET-Q8-14.16.0;NotoSans-Bold-" + FontHash;
+    internal const string Version = "native-png-8;Magick.NET-Q8-14.16.0;NotoSans-Bold-" + FontHash;
     private static bool Finite(params double?[] values) => values.All(x => x is { } n && double.IsFinite(n));
     private static bool Same(string? a, string? b) => !string.IsNullOrWhiteSpace(a) && a.Trim().Equals(b?.Trim(), StringComparison.OrdinalIgnoreCase);
     private static bool Endpoint(SubroomConnection a, bool sourceA, SubroomConnection b, bool sourceB)
@@ -88,10 +88,11 @@ internal static partial class PublishingRenderer
         layoutTime.Complete();
         using (var canvas = NewCanvas(view.Width, view.Height))
         {
+            var ordinarySize = CaptureCappedSize(view, scene, source, canvas);
             DrawCapture(canvas, source, scene, view, timing);
             using (var unmarked = canvas.Clone())
             {
-                timing.Measure(PublishingMetric.SceneDraw, () => ConfigurePng(unmarked));
+                timing.Measure(PublishingMetric.SceneDraw, () => ConfigureOrdinaryPng(unmarked, ordinarySize));
                 WriteVariant(unmarked, "scene", PublishingMetric.SceneEncode);
             }
             if (connectionsLayout.Frames.Length != 0)
@@ -105,7 +106,7 @@ internal static partial class PublishingRenderer
                 var image = connected ?? canvas;
                 using var drawing = timing.Segment(PublishingMetric.ConnectionsDraw);
                 DrawAnnotations(image, view, connectionsLayout, traversalThreads, [], font, isChecks: false);
-                ConfigurePng(image);
+                ConfigureOrdinaryPng(image, ordinarySize);
                 drawing.Complete();
                 WriteVariant(image, "connections", PublishingMetric.ConnectionsEncode);
             }
@@ -113,7 +114,7 @@ internal static partial class PublishingRenderer
             {
                 using var drawing = timing.Segment(PublishingMetric.ChecksDraw);
                 DrawAnnotations(canvas, view, checksLayout, checkThreads, [], font, isChecks: true);
-                ConfigurePng(canvas);
+                ConfigureOrdinaryPng(canvas, ordinarySize);
                 drawing.Complete();
                 WriteVariant(canvas, "checks", PublishingMetric.ChecksEncode);
             }
@@ -189,6 +190,44 @@ internal static partial class PublishingRenderer
             throw new PublishingBlock($"{PublishingDocuments.Title(room)} (room {room.Id:D}): no legible annotation layout fit within 4096 pixels per axis.\n" +
                 $"Eligible labels before grouping: {frames.Count} subrooms, {traversal.Count} exits/connection groups, {checks.Count} checks. " +
                 "Inspect this room's crowded or coincident annotations and unusually large extents. If the saved geometry and visibility are intentional, report the room to the application maintainer. No partial annotation layout can be published.");
+        }
+
+        static (uint Width, uint Height)? CaptureCappedSize(Panel view, Bounds scene, MagickImage source, IMagickImage<byte> canvas)
+        {
+            // Cap the projected artwork, not the surrounding canvas/padding.
+            var rasterSpan = view.PixelsPerSpan * RasterScale;
+            var artWidth = scene.Width / view.World.Span * rasterSpan;
+            var artHeight = scene.Height / view.World.Span * rasterSpan;
+            var scale = Math.Min(source.Width / artWidth, source.Height / artHeight);
+            if (scale >= 1 || artWidth * scale < 1 || artHeight * scale < 1) return null;
+
+            var width = CappedAxis(canvas.Width, artWidth, source.Width, scale);
+            var height = CappedAxis(canvas.Height, artHeight, source.Height, scale);
+            // If either axis has no valid neighboring raster size,
+            // keep the original (including TrySample's existing one-pixel guard).
+            return width == 0 || height == 0 ? null : (width, height);
+
+            static uint CappedAxis(uint original, double artwork, uint capture, double scale)
+            {
+                var ideal = original * scale;
+                var pixels = (uint)Math.Max(1, Math.Floor(ideal));
+                if (artwork * pixels < original)
+                    pixels = (uint)Math.Ceiling(ideal);
+
+                var projected = artwork * pixels;
+                return pixels <= original && projected >= original && projected <= (double)capture * original ? pixels : 0;
+            }
+        }
+
+        static void ConfigureOrdinaryPng(IMagickImage<byte> canvas, (uint Width, uint Height)? size)
+        {
+            if (size is { } target)
+            {
+                canvas.FilterType = FilterType.Lanczos;
+                // The common scale is already applied; use the exact rounded raster.
+                canvas.Resize(new MagickGeometry(target.Width, target.Height) { IgnoreAspectRatio = true });
+            }
+            ConfigurePng(canvas);
         }
 
         static void ConfigurePng(IMagickImage<byte> canvas)

@@ -7,7 +7,7 @@ namespace Silksong_Rando_Logic_Manager.Services.HttpLogging;
 internal sealed class HttpLogWriter(ApplicationStoragePaths paths) : IHostedService
 {
     private readonly object admission = new();
-    private readonly Channel<HttpLogEnvelope> queue = Channel.CreateBounded<HttpLogEnvelope>(new BoundedChannelOptions(256)
+    private readonly Channel<LogWrite> queue = Channel.CreateBounded<LogWrite>(new BoundedChannelOptions(256)
     {
         SingleReader = true, SingleWriter = false, AllowSynchronousContinuations = false,
         FullMode = BoundedChannelFullMode.Wait
@@ -20,7 +20,7 @@ internal sealed class HttpLogWriter(ApplicationStoragePaths paths) : IHostedServ
     private long? lastSummary;
 
     internal void DropCapture() => Interlocked.Increment(ref dropped[0]);
-    internal void Submit(HttpLogEnvelope envelope)
+    internal void Submit(LogWrite record)
     {
         lock (admission)
         {
@@ -28,7 +28,7 @@ internal sealed class HttpLogWriter(ApplicationStoragePaths paths) : IHostedServ
             if (!ready) { Interlocked.Increment(ref dropped[2]); return; }
             // Wait mode is used exclusively with TryWrite. No request waits for
             // capacity, IO, writer readiness, console, retry or recovery.
-            if (!queue.Writer.TryWrite(envelope)) Interlocked.Increment(ref dropped[1]);
+            if (!queue.Writer.TryWrite(record)) Interlocked.Increment(ref dropped[1]);
         }
     }
 
@@ -70,12 +70,20 @@ internal sealed class HttpLogWriter(ApplicationStoragePaths paths) : IHostedServ
                     catch (Exception exception) { RecordCode(exception); }
                 }
 
-                if (queue.Reader.TryRead(out var envelope))
+                if (queue.Reader.TryRead(out var record))
                 {
                     if (store is null) Interlocked.Increment(ref dropped[2]);
                     else
                     {
-                        try { store.Insert(envelope); }
+                        try
+                        {
+                            switch (record)
+                            {
+                                case HttpLogEnvelope envelope: store.Insert(envelope); break;
+                                case ServerExceptionEvent error: store.Insert(error); break;
+                                default: throw new InvalidOperationException("Unsupported logging record.");
+                            }
+                        }
                         catch (Exception exception)
                         {
                             lock (admission) ready = false;
@@ -83,12 +91,12 @@ internal sealed class HttpLogWriter(ApplicationStoragePaths paths) : IHostedServ
                             RecordCode(exception);
                             Close(ref store);
                             // Start the recovery interval at failure, not the last
-                            // successful open. Never retry the uncertain envelope.
+                            // successful open. Never retry the uncertain record.
                             lastOpenAttempt = Stopwatch.GetTimestamp();
                             Drain(2);
                         }
                     }
-                    envelope = null; // Release writer-owned full detail before waiting.
+                    record = null; // Release writer-owned full detail before waiting.
                     Summary();
                     continue;
                 }
