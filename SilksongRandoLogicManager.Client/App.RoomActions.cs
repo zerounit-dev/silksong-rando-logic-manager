@@ -9,16 +9,18 @@ public partial class App
     public readonly record struct RoomActionState(bool Unfinished, bool Failed, bool Active);
     private Func<RoomActionState>? roomActionState;
     private enum DepartureMode { Framework, Document, Recovery, Logout, CacheReload }
-    private sealed record DepartureIdentity(Guid Id, object Visit, string Target, string? HistoryState, DepartureMode Mode, Func<bool>? TargetValid);
-    private sealed record DirectRoomDestination(object Visit, string Target, Func<bool> Valid);
+    private sealed record DepartureIdentity(Guid Id, object Visit, string Target, string? HistoryState, DepartureMode Mode, Func<bool>? TargetValid, bool OneClick);
+    private sealed record DirectRoomDestination(object Visit, string Target, Func<bool> Valid, bool Unattended);
     private DirectRoomDestination? directRoomDestination;
-    public void NavigateRoomAction(object visit, string target, Func<bool> valid)
+    public void NavigateRoomAction(object visit, string target, Func<bool> valid, bool unattended = false)
     {
         if (!CanInteract || !ReferenceEquals(visit, roomWorkspaceOwner) || !valid()) return;
-        var intent = new DirectRoomDestination(visit, Navigation.ToAbsoluteUri(target).AbsoluteUri, valid);
+        var intent = new DirectRoomDestination(visit, Navigation.ToAbsoluteUri(target).AbsoluteUri, valid, unattended);
+        // WASM NavigateTo starts the managed location-changing handler synchronously.
+        // Only that invocation may take this origin, before any handler await.
         directRoomDestination = intent;
         try { Navigation.NavigateTo(intent.Target); }
-        catch { if (ReferenceEquals(directRoomDestination, intent)) directRoomDestination = null; throw; }
+        finally { if (ReferenceEquals(directRoomDestination, intent)) directRoomDestination = null; }
     }
     private sealed class Departure(DepartureIdentity identity, CancellationToken cancellation)
     {
@@ -26,10 +28,19 @@ public partial class App
         public CancellationToken Cancellation { get; } = cancellation;
         public TaskCompletionSource<bool> Signal { get; set; } = NewSignal();
         public bool Confirmed { get; set; }
+        public bool LeaveNow { get; set; }
         public bool Retired { get; set; }
         public static TaskCompletionSource<bool> NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
     private Departure? roomDeparture, replacementDeparture;
+    private Departure? InlineRoomNavigation => replacementDeparture is null && roomDeparture is { Identity.OneClick: true } request
+        && DepartureOwns(request) ? request : null;
+    private bool NeedsDepartureDialog => roomDeparture is { } request
+        && (replacementDeparture is not null || !request.Identity.OneClick && !request.Confirmed);
+    private string? CurrentDepartureChoice => NeedsDepartureDialog && roomDeparture is { } request
+        ? DepartureChoiceOwner(request, replacementDeparture) : null;
+    private static string DepartureChoiceOwner(Departure request, Departure? replacement)
+        => $"{request.Identity.Id:N}/{replacement?.Identity.Id:N}";
     private ElementReference departureDialog;
     private bool departureDialogPending;
     private string? departureFeedback;
@@ -55,10 +66,22 @@ public partial class App
         var changed = state != lastRoomActionState;
         lastRoomActionState = state;
         if (!state.Active && roomDeparture is not null) { CancelRoomDeparture(); return; }
-        if (state.Failed && roomDeparture is { Identity.Mode: not DepartureMode.Recovery })
+        if (state.Failed)
         {
-            CancelRoomDeparture("The requested action was canceled. Recover room changes, then invoke the action again.");
-            return;
+            const string feedback = "The requested action was canceled. Recover room changes, then invoke the action again.";
+            if (roomDeparture is { Identity.Mode: not DepartureMode.Recovery })
+            {
+                CancelRoomDeparture(feedback);
+                return;
+            }
+            if (replacementDeparture is { Identity.OneClick: true } navigation)
+            {
+                // A recovery Refresh can outlive a queue failure, but a competing
+                // ordinary navigation must not survive it as a replacement choice.
+                RetireDepartureAndPromote(navigation);
+                departureFeedback = feedback;
+                if (!disposed) StateHasChanged();
+            }
         }
         roomDeparture?.Signal.TrySetResult(true);
         if (changed && roomDeparture is not null && !disposed) StateHasChanged();
@@ -71,39 +94,66 @@ public partial class App
     }
     private void RetireDepartureAndPromote(Departure request)
     {
-        var successor = ReferenceEquals(roomDeparture, request) ? replacementDeparture : null;
+        var wasCurrent = ReferenceEquals(roomDeparture, request);
+        var wasReplacement = ReferenceEquals(replacementDeparture, request);
+        var outgoing = wasCurrent || wasReplacement ? CurrentDepartureChoice : null;
         RetireDeparture(request);
-        if (successor is not null)
-        { replacementDeparture = null; roomDeparture = successor; departureDialogPending = true; }
-        if (roomDeparture is null) CloseDepartureDialog();
+        if (wasCurrent && replacementDeparture is { } successor)
+        {
+            replacementDeparture = null;
+            if (DepartureOwns(successor)) roomDeparture = successor;
+            else RetireDeparture(successor);
+        }
+        if (wasCurrent || wasReplacement) ResumeDepartureAfterChoice(outgoing);
+    }
+    private void ResumeDepartureAfterChoice(string? outgoing)
+    {
+        if (NeedsDepartureDialog)
+        {
+            TryCloseDepartureDialog(outgoing);
+            departureDialogPending = true;
+        }
+        else CloseDepartureDialog(outgoing);
+        roomDeparture?.Signal.TrySetResult(true);
     }
     public void FailRoomActionObservation(object visit)
     {
         if (!ReferenceEquals(roomWorkspaceOwner, visit)) return;
         // Managed retirement must still succeed if the browser warning/dialog
-        // interop itself failed. The existing general-error host reports that fault.
+        // interop itself failed. The retired dialog is removed on render, and
+        // native Escape can dismiss its old node until then.
+        var outgoing = CurrentDepartureChoice;
         if (roomDeparture is { } request) RetireDeparture(request);
         if (replacementDeparture is { } replacement) RetireDeparture(replacement);
-        departureDialogPending = false;
+        TryCloseDepartureDialog(outgoing);
         departureFeedback = "The requested action was canceled because room completion could not be observed.";
         if (!disposed) StateHasChanged();
     }
     private void CancelRoomDeparture(string? feedback = null)
     {
+        var outgoing = CurrentDepartureChoice;
         if (roomDeparture is { } request) RetireDeparture(request);
         if (replacementDeparture is { } replacement) RetireDeparture(replacement);
         departureFeedback = feedback;
-        CloseDepartureDialog();
+        CloseDepartureDialog(outgoing);
         if (!disposed) StateHasChanged();
     }
-    private void CloseDepartureDialog()
+    private void CloseDepartureDialog(string? outgoing)
     {
         departureDialogPending = false;
-        if (module is IJSInProcessObjectReference native) native.InvokeVoid("closeRoomDepartureDialog", departureDialog);
+        // Close the outgoing node while connected so its native focus return
+        // runs before rendering (and later showing) a differently keyed choice.
+        if (outgoing is not null && module is IJSInProcessObjectReference native)
+            native.InvokeVoid("closeRoomDepartureDialog", departureDialog, outgoing);
+    }
+    private void TryCloseDepartureDialog(string? outgoing)
+    {
+        try { CloseDepartureDialog(outgoing); }
+        catch (Exception exception) { Console.Error.WriteLine(exception); }
     }
     private bool DepartureOwns(Departure request) => CanInteract && !request.Retired
         && ReferenceEquals(roomWorkspaceOwner, request.Identity.Visit) && !request.Cancellation.IsCancellationRequested;
-    private bool ValidDepartureTarget(Departure request)
+    private bool ValidDepartureTarget(Departure request, bool deferred = false)
     {
         if (!DepartureOwns(request) || roomActionState?.Invoke().Active != true || errorOpen || roomSwitch is not null || roomLoadOwner is not null
             || request.Identity.TargetValid?.Invoke() == false) return false;
@@ -111,11 +161,15 @@ public partial class App
         if (uri.Scheme is not ("http" or "https")) return false;
         if (Locked) return false;
         if (request.Identity.Mode == DepartureMode.Recovery) return roomActionState?.Invoke() is { Failed: true } or { Unfinished: false };
-        if (uri.AbsoluteUri.StartsWith(Navigation.BaseUri, StringComparison.Ordinal)
-            && RoomRoute(Navigation.ToBaseRelativePath(uri.AbsoluteUri)) is { } room && !Catalogue.Rooms.ContainsKey(room)) return false;
+        if (uri.AbsoluteUri.StartsWith(Navigation.BaseUri, StringComparison.Ordinal))
+        {
+            var path = Navigation.ToBaseRelativePath(uri.AbsoluteUri);
+            var room = RoomRoute(path) ?? (deferred && request.Identity.OneClick ? AuditRoom(path) : null);
+            if (room is { } id && !Catalogue.Rooms.ContainsKey(id)) return false;
+        }
         return true;
     }
-    private async Task<bool> AdmitRoomDepartureAsync(string target, string? history, DepartureMode mode, CancellationToken cancellation, Func<bool>? valid = null, Guid? dispatch = null)
+    private async Task<bool> AdmitRoomDepartureAsync(string target, string? history, DepartureMode mode, CancellationToken cancellation, Func<bool>? valid = null, Guid? dispatch = null, bool oneClick = false)
     {
         if (!CanInteract) return false;
         if (roomWorkspaceOwner is not { } visit) return true;
@@ -129,12 +183,14 @@ public partial class App
             departureFeedback = "This action cannot complete until room changes are recovered. Invoke it again after recovery.";
             StateHasChanged(); return false;
         }
-        var identity = new DepartureIdentity(dispatch ?? Guid.NewGuid(), visit, Navigation.ToAbsoluteUri(target).AbsoluteUri, history, mode, valid);
+        var identity = new DepartureIdentity(dispatch ?? Guid.NewGuid(), visit, Navigation.ToAbsoluteUri(target).AbsoluteUri, history, mode, valid, oneClick);
         var request = new Departure(identity, cancellation);
         if (roomDeparture is { } obsolete && !DepartureOwns(obsolete))
         {
+            var outgoing = CurrentDepartureChoice;
             RetireDeparture(obsolete);
             if (replacementDeparture is { } staleChoice) RetireDeparture(staleChoice);
+            CloseDepartureDialog(outgoing);
         }
         if (!state.Unfinished && roomDeparture is null)
         {
@@ -145,16 +201,19 @@ public partial class App
         {
             if (mode != DepartureMode.Framework && existing.Identity.Target == identity.Target && existing.Identity.Mode == mode)
             { departureDialogPending = !existing.Confirmed; StateHasChanged(); return false; }
+            var outgoing = CurrentDepartureChoice;
             if (replacementDeparture is { } oldReplacement) RetireDeparture(oldReplacement);
             replacementDeparture = request;
+            TryCloseDepartureDialog(outgoing);
         }
         else
         {
             roomDeparture = request;
-            if (!state.Unfinished)
-            { request.Confirmed = true; request.Signal.TrySetResult(true); }
+            if (oneClick) request.Signal.TrySetResult(true);
         }
-        departureFeedback = null; departureDialogPending = !request.Confirmed; StateHasChanged();
+        departureFeedback = null;
+        departureDialogPending = NeedsDepartureDialog;
+        StateHasChanged();
         try
         {
         using var registration = cancellation.Register(() =>
@@ -175,13 +234,15 @@ public partial class App
         {
             request.Signal = Departure.NewSignal();
             if (!DepartureOwns(request)) break;
-            if (!ReferenceEquals(roomDeparture, request) || replacementDeparture is not null || !request.Confirmed) continue;
+            if (!ReferenceEquals(roomDeparture, request) || replacementDeparture is not null
+                || !oneClick && !request.Confirmed) continue;
             state = roomActionState?.Invoke() ?? default;
             if (mode != DepartureMode.Recovery && state.Failed) break;
-            if (mode != DepartureMode.Recovery && state.Unfinished) continue;
-            if (!ValidDepartureTarget(request)) break;
+            if (mode != DepartureMode.Recovery && state.Unfinished && !request.LeaveNow) continue;
+            if (!ValidDepartureTarget(request, deferred: true)) break;
             // No await from fresh certification/consumption to dispatch/return.
-            RetireDeparture(request); CloseDepartureDialog(); StateHasChanged();
+            RetireDeparture(request);
+            StateHasChanged();
             if (mode == DepartureMode.Recovery) { recoveryWarningSuppression = identity.Id; PublishRoomWarning(); }
             return await DispatchDocumentAsync(request);
         }
@@ -197,31 +258,39 @@ public partial class App
     }
     private void ConfirmRoomDeparture(Guid id)
     {
-        if (roomDeparture is not { } request || request.Identity.Id != id || replacementDeparture is not null || !DepartureOwns(request)) return;
-        request.Confirmed = true; CloseDepartureDialog(); request.Signal.TrySetResult(true); StateHasChanged();
+        if (roomDeparture is not { Identity.OneClick: false } request || request.Identity.Id != id
+            || replacementDeparture is not null || !DepartureOwns(request)) return;
+        var outgoing = CurrentDepartureChoice;
+        request.Confirmed = true; CloseDepartureDialog(outgoing); request.Signal.TrySetResult(true); StateHasChanged();
+    }
+    private void LeaveRoomNow(Guid id)
+    {
+        if (InlineRoomNavigation is not { } request || request.Identity.Id != id) return;
+        // Consent skips only the unfinished-work test for this request. The
+        // original invocation still certifies live ownership, health and target.
+        if (roomActionState?.Invoke() is { Active: true, Failed: false, Unfinished: true })
+            request.LeaveNow = true;
+        request.Signal.TrySetResult(true);
+    }
+    private void CancelRoomNavigation(Guid id)
+    {
+        if (InlineRoomNavigation?.Identity.Id == id) CancelRoomDeparture();
     }
     private void ChooseDepartureReplacement(Guid original, Guid incoming, bool replace)
     {
         if (roomDeparture is not { } current || replacementDeparture is not { } next
             || current.Identity.Id != original || next.Identity.Id != incoming) return;
-        if (replace)
+        if (!DepartureOwns(next))
+            RetireDepartureAndPromote(next);
+        else if (!DepartureOwns(current))
+            RetireDepartureAndPromote(current);
+        else if (replace)
         {
-            RetireDeparture(current); replacementDeparture = null; roomDeparture = next;
             next.Confirmed = roomActionState?.Invoke().Unfinished != true;
-            departureDialogPending = !next.Confirmed;
-            if (next.Confirmed) { CloseDepartureDialog(); next.Signal.TrySetResult(true); }
+            RetireDepartureAndPromote(current);
         }
         else
-        {
-            RetireDeparture(next);
-            if (!DepartureOwns(current)) RetireDepartureAndPromote(current);
-            else
-            {
-                if (current.Confirmed) CloseDepartureDialog();
-                else departureDialogPending = true;
-                current.Signal.TrySetResult(true);
-            }
-        }
+            RetireDepartureAndPromote(next);
         StateHasChanged();
     }
     private void CancelRoomDeparture(Guid id)
@@ -229,17 +298,34 @@ public partial class App
         if (roomDeparture?.Identity.Id != id && replacementDeparture?.Identity.Id != id) return;
         CancelRoomDeparture();
     }
-    private async Task AdmitFrameworkRoomDepartureAsync(LocationChangingContext context)
+    private void CancelDepartureChoice(Guid? current, Guid? replacement)
+    {
+        if (current is not null && NeedsDepartureDialog && roomDeparture?.Identity.Id == current
+            && replacementDeparture?.Identity.Id == replacement)
+            CancelRoomDeparture();
+    }
+    private DirectRoomDestination? TakeDirectRoomDestination(LocationChangingContext context)
+    {
+        var direct = directRoomDestination;
+        if (direct is null || context.IsNavigationIntercepted || !ReferenceEquals(direct.Visit, roomWorkspaceOwner)
+            || direct.Target != Navigation.ToAbsoluteUri(context.TargetLocation).AbsoluteUri) return null;
+        directRoomDestination = null;
+        return direct;
+    }
+    private async Task<bool> AdmitFrameworkRoomDepartureAsync(LocationChangingContext context,
+        DirectRoomDestination? direct, string absoluteTarget, bool sceneCompletionNavigation)
     {
         var invocation = Guid.NewGuid();
         var visit = roomWorkspaceOwner;
         try
         {
-            var direct = directRoomDestination; directRoomDestination = null;
-            var target = Navigation.ToAbsoluteUri(context.TargetLocation).AbsoluteUri;
-            var valid = direct is not null && ReferenceEquals(direct.Visit, roomWorkspaceOwner) && direct.Target == target ? direct.Valid : null;
-            if (!await AdmitRoomDepartureAsync(context.TargetLocation, context.HistoryEntryState, DepartureMode.Framework, context.CancellationToken, valid, invocation))
-                context.PreventNavigation();
+            var oneClick = direct?.Unattended != true && !sceneCompletionNavigation
+                && absoluteTarget.StartsWith(Navigation.BaseUri, StringComparison.Ordinal);
+            if ((direct is null || ReferenceEquals(direct.Visit, visit))
+                && await AdmitRoomDepartureAsync(absoluteTarget, context.HistoryEntryState, DepartureMode.Framework,
+                    context.CancellationToken, direct?.Valid, invocation, oneClick))
+                return true;
+            context.PreventNavigation();
         }
         catch (Exception exception)
         {
@@ -248,6 +334,7 @@ public partial class App
             { departureFeedback = "Navigation could not be admitted. Room work has been retained."; StateHasChanged(); }
             Console.Error.WriteLine(exception);
         }
+        return false;
     }
     public bool HasRequestedRoomAction(object visit) => ReferenceEquals(roomWorkspaceOwner, visit) && roomDeparture is not null;
     public Task RefreshRoomDocumentAsync(object visit)

@@ -5,7 +5,8 @@ namespace SilksongRandoLogicManager.Client.RoomEditing;
 
 public enum RoomRowAction { Geometry, Metadata, Annotation, Archive, Restore, Delete, Inverse, FollowInverse, History }
 public sealed record RoomRowActionIntent(RoomOrderSection Section, Guid ClientId, RoomRowAction Action);
-public sealed record RoomNativeField(string Kind, string Client, string Field, string Value, long Generation, bool Composing);
+public sealed record RoomNativeField(string Kind, string Client, string Field, string Value, long Generation, bool Composing,
+    string? SubroomMirrorPreview = null, bool SubroomMirrorClosed = false);
 public enum RoomTableKind { Subroom, Transition, Connection, Check, Explanation }
 public enum RoomNativeTrigger { TextBlur, ControlBlur, BoundaryArrow, ControlChange }
 public enum RoomNativeDirection { Left, Right, Up, Down }

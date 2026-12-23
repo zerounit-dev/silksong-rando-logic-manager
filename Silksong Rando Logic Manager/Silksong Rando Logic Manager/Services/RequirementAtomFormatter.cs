@@ -42,11 +42,11 @@ public static class RequirementAtomFormatter
         RequirementOutputPlaceholder.Difficulty => inputSyntax == RequirementInputSyntax.OptionalDifficultyThenPredicate
             ? string.IsNullOrWhiteSpace(arguments.Difficulty) ? "none" : arguments.Difficulty
             : Required(arguments.Difficulty, "difficulty"),
-        RequirementOutputPlaceholder.Direction => inputSyntax is RequirementInputSyntax.PredicateThenOptionalDirection or RequirementInputSyntax.PredicateThenOptionalDirectionThenOptionalQuantity
+        RequirementOutputPlaceholder.Direction => inputSyntax is RequirementInputSyntax.PredicateThenOptionalDirection or RequirementInputSyntax.PredicateThenOptionalDirectionThenOptionalQuantity or RequirementInputSyntax.RequiredDifficultyThenPredicateThenOptionalDirection
             ? string.IsNullOrWhiteSpace(arguments.Direction) ? "none" : arguments.Direction
             : Required(arguments.Direction, "direction"),
         RequirementOutputPlaceholder.Item => Required(arguments.ItemOutputValue, "item output value"),
-        RequirementOutputPlaceholder.Quantity => PositiveQuantity(arguments.Quantity ??
+        RequirementOutputPlaceholder.Quantity => NonnegativeQuantity(arguments.Quantity ??
             (RequirementOperandSyntax.Describe(inputSyntax).Any(slot => slot.Role == "quantity" && slot.Optional) ? 1 : null)),
         RequirementOutputPlaceholder.Check => Required(arguments.CheckGraphId, "check graph ID"),
         RequirementOutputPlaceholder.Soul => Required(arguments.SoulOutputValue, "soul output value"),
@@ -62,7 +62,7 @@ public static class RequirementAtomFormatter
         ? value
         : throw new ArgumentException($"A nonblank {name} is required.", name);
 
-    private static string PositiveQuantity(int? quantity) => quantity is > 0
+    private static string NonnegativeQuantity(int? quantity) => quantity is >= 0
         ? quantity.Value.ToString(CultureInfo.InvariantCulture)
-        : throw new ArgumentOutOfRangeException(nameof(quantity), "Quantity must be a positive Int32.");
+        : throw new ArgumentOutOfRangeException(nameof(quantity), "Quantity must be a nonnegative Int32.");
 }

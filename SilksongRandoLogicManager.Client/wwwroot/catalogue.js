@@ -26,8 +26,13 @@ export function setRoomQueueWarning(unfinished) {
     if (enabled) window.addEventListener("beforeunload", warnRoomQueueLoss);
     else window.removeEventListener("beforeunload", warnRoomQueueLoss);
 }
-export function closeRoomDepartureDialog(dialog) {
-    if (dialog instanceof HTMLDialogElement && dialog.open) dialog.close();
+export function closeRoomDepartureDialog(dialog, choice) {
+    if (dialog instanceof HTMLDialogElement && dialog.isConnected && dialog.open
+        && dialog.dataset.departureChoice === choice) dialog.close();
+}
+export function showRoomDepartureDialog(dialog, errorDialog, choice) {
+    return dialog instanceof HTMLDialogElement && dialog.dataset.departureChoice === choice
+        && showDialog(dialog, errorDialog);
 }
 export function dispatchRoomDocument(target, top) {
     (top ? window.top : window).location.assign(target);

@@ -1,5 +1,6 @@
 window.mapNavigation = (() => {
     const viewport = window.areaMapViewportResolver;
+    const layers = window.areaMapLayers;
     const artworkBySurface = new WeakMap();
     const observeArtwork = (svg, surface, image, request, href, observer) => {
         const mounted = () => surface.isConnected && svg.parentElement === surface && image.parentElement === svg
@@ -27,14 +28,13 @@ window.mapNavigation = (() => {
     const key = svg => viewport.storageKey(svg);
     const parse = value => value.split(" ").map(Number);
     const save = (svg, state) => sessionStorage.setItem(key(svg), JSON.stringify(state));
-    const load = svg => { try { const state = JSON.parse(sessionStorage.getItem(key(svg)) || "{}"); return state && typeof state === "object" && !Array.isArray(state) ? state : {}; } catch { return {}; } };
-    const defaultVisible = (svg, owner) => owner !== "linked" || svg.dataset.hasOverlay !== "true";
-    const visible = (svg, state, owner) => state[owner] ?? defaultVisible(svg, owner);
-    const apply = (svg, state) => {
-        if (state.view) svg.setAttribute("viewBox", state.view.join(" "));
-        for (const owner of ["linked", "unlinked"]) svg.querySelectorAll(`[data-map-owner=${owner}]`).forEach(path => { const isVisible = visible(svg, state, owner); path.classList.toggle("hidden-linked-owner", owner === "linked" && !isVisible); path.style.display = isVisible || owner === "linked" ? "" : "none"; });
-        svg.querySelectorAll(".map-overlay-image").forEach(image => image.style.visibility = visible(svg, state, "image") ? "visible" : "hidden");
+    const load = svg => {
+        try {
+            const { view, viewVersion } = JSON.parse(sessionStorage.getItem(key(svg)) || "{}");
+            return { view, viewVersion };
+        } catch { return {}; }
     };
+    const apply = (svg, state) => svg.setAttribute("viewBox", state.view.join(" "));
     const mapPoint = (svg, clientX, clientY) => {
         const point = svg.createSVGPoint();
         point.x = clientX;
@@ -47,20 +47,9 @@ window.mapNavigation = (() => {
         let disposed = false, down = null, suppressClick = false, navigationBounds, initialFit, state = {}, activeKey;
         const controlListeners = new Map();
         const current = () => !disposed && svg.isConnected && svg.__mapNavigationOwner === owner;
-        const snapshot = () => ({ image: visible(svg, state, "image"), linked: visible(svg, state, "linked"), unlinked: visible(svg, state, "unlinked") });
-        const updatePrepaint = () => window.updateMapLayerPreferences?.(svg.dataset.mapKey, snapshot());
-        const applyControls = () => controlListeners.forEach((_, button) => {
-            const command = button.dataset.mapCommand;
-            if (command === "reset") return;
-            const shown = visible(svg, state, command);
-            button.setAttribute("aria-pressed", String(shown));
-            if (command === "image" && button.classList.contains("map-image-toggle-compact")) {
-                const label = shown ? "hide map image" : "show map image";
-                button.setAttribute("title", label); button.setAttribute("aria-label", label);
-            }
-        });
         const reconcileControls = () => {
-            const controls = new Set(svg.closest(".area-map-surface")?.querySelectorAll("[data-map-command]") || []);
+            const surface = svg.closest(".area-map-surface");
+            const controls = new Set(surface?.querySelectorAll("[data-map-command]") || []);
             controlListeners.forEach((listener, button) => {
                 if (controls.has(button)) return;
                 button.removeEventListener("click", listener);
@@ -68,23 +57,23 @@ window.mapNavigation = (() => {
             });
             controls.forEach(button => {
                 if (controlListeners.has(button)) return;
-                const listener = event => { if (!current()) return; event.preventDefault(); const command = button.dataset.mapCommand; if (command === "reset") reset(); else toggle(command); };
+                const listener = event => {
+                    if (!current() || button.disabled) return;
+                    event.preventDefault();
+                    const command = button.dataset.mapCommand;
+                    if (command === "reset") reset(); else layers.toggle(command);
+                };
                 controlListeners.set(button, listener);
                 button.addEventListener("click", listener);
             });
+            if (surface) layers.syncControls(surface);
         };
         const reconcile = () => {
-            if (!current()) return snapshot();
+            if (!current()) return;
             const nextKey = key(svg);
             if (activeKey !== nextKey) { activeKey = nextKey; state = load(svg); }
-            if (!state.visibilityDefaultsV4) {
-                if (state.image === undefined) state.image = true;
-                if (state.unlinked === undefined) state.unlinked = true;
-                if (state.linked === undefined) state.linked = svg.dataset.hasOverlay !== "true";
-                state.visibilityDefaultsV4 = true;
-            }
             let resolved = viewport.resolve(svg, state);
-            if (!resolved) return snapshot();
+            if (!resolved) return;
             if (resolved.hasViewVersion && state.viewVersion !== resolved.viewVersion) {
                 delete state.view;
                 state.viewVersion = resolved.viewVersion;
@@ -94,12 +83,11 @@ window.mapNavigation = (() => {
             initialFit = resolved.initialFit;
             state.view = resolved.view;
             reconcileControls();
-            apply(svg, state); applyControls(); save(svg, state); updatePrepaint(); return snapshot();
+            apply(svg, state); save(svg, state);
         };
-        const toggle = layer => { if (!current()) return snapshot(); state[layer] = !visible(svg, state, layer); apply(svg, state); applyControls(); save(svg, state); updatePrepaint(); return snapshot(); };
-        const reset = () => { if (!current()) return snapshot(); state.view = initialFit; apply(svg, state); applyControls(); save(svg, state); return snapshot(); };
+        const reset = () => { if (!current()) return; state.view = initialFit; apply(svg, state); save(svg, state); };
         const dispose = () => { if (disposed) return; disposed = true; abort.abort(); controlListeners.forEach((listener, button) => button.removeEventListener("click", listener)); controlListeners.clear(); down = null; if (svg.__mapNavigationOwner === owner) delete svg.__mapNavigationOwner; };
-        const owner = { snapshot, reconcile, toggle, reset, dispose };
+        const owner = { reconcile, dispose };
         svg.__mapNavigationOwner = owner;
         reconcile();
         const options = { signal: abort.signal };
@@ -113,6 +101,7 @@ window.mapNavigation = (() => {
             if (!current() || svg.dataset.mapKeyboard !== "true") return;
             const path = event.target.closest?.("[data-map-owner]");
             if (!path || !svg.contains(path)) return;
+            if (path.dataset.mapOwner === "unlinked" && !layers.isShown("unlinked")) return;
             const context = event.key === "ContextMenu" || event.key === "F10" && event.shiftKey;
             const primary = (event.key === "Enter" || event.key === " ") && path.dataset.mapOwner === "linked";
             if (!context && !primary) return;

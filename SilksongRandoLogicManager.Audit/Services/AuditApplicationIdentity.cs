@@ -47,6 +47,7 @@ internal sealed record PreparedAuditApplication(AuditApplicationHandle Handle, A
         RequirementInputSyntax.RequiredDifficultyThenPredicateThenOptionalQuantity or RequirementInputSyntax.RequiredDifficultyThenPredicateThenQuantity or
         RequirementInputSyntax.RequiredDifficultyThenMethodThenPredicateThenOptionalQuantity or
         RequirementInputSyntax.RequiredDifficultyThenPredicateThenDirection or
+        RequirementInputSyntax.RequiredDifficultyThenPredicateThenOptionalDirection or
         RequirementInputSyntax.RequiredDifficultyThenCrestThenPredicateThenOptionalQuantity or
         RequirementInputSyntax.RequiredDifficultyThenPredicateThenSoulThenOptionalQuantity)
         && Key.Arguments.Difficulty is "easy" or "medium" or "hard" or "cbt";

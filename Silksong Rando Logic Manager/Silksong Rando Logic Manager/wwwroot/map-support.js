@@ -1,8 +1,7 @@
 // Shared map-only prepaint support. Room/scene composition stays in editor.js.
 (() => {
+    if (window.areaMapLayers) return; // The document, not a map mount, owns these choices.
     const mapViewPreferencePrefix = "silksong-rando-logic.map-view.";
-    const mapLayerPreferences = new Map();
-    const cssAttributeString = value => `"${String(value).replace(/[\0-\x1f\x7f"\\]/g, character => character === "\0" ? "\\fffd " : `\\${character.codePointAt(0).toString(16)} `)}"`;
     window.areaMapViewportResolver = (() => {
         const parseViewBox = value => {
             const raw = typeof value === "string" ? value.trim() : "";
@@ -51,11 +50,56 @@
         };
         return Object.freeze({ storageKey, resolve, clamp });
     })();
+    window.areaMapLayers = (() => {
+        const shown = new Map([["image", true], ["linked", false], ["unlinked", true]]);
+        const surfaceSelector = ".area-map-surface";
+        const map = `${surfaceSelector} > .map-wireframe`;
+        const linked = `${map} [data-map-owner="linked"]`;
+        const style = document.createElement("style");
+        style.id = "area-map-layers";
+        const draw = () => {
+            // One stylesheet affects existing and future paths/images, including late arrivals.
+            style.textContent = [
+                shown.get("image") ? "" : `${map} .map-overlay-image { visibility: hidden; }`,
+                shown.get("unlinked") ? "" : `${map} [data-map-owner="unlinked"] { display: none; pointer-events: none; }`,
+                shown.get("linked") ? "" : `${linked} { fill: transparent; stroke: transparent; pointer-events: fill; cursor: pointer; }
+${linked}:is(:hover, :focus) { stroke: rgb(255 255 255 / 35%); stroke-width: 1px; }`
+            ].join("\n");
+        };
+        const syncControls = surface => {
+            for (const button of surface.querySelectorAll("[data-map-command]")) {
+                const command = button.dataset.mapCommand;
+                if (!shown.has(command)) continue;
+                const visible = shown.get(command);
+                button.setAttribute("aria-pressed", String(visible));
+                if (command === "image" && button.classList.contains("map-image-toggle-compact")) {
+                    const label = visible ? "hide map image" : "show map image";
+                    button.setAttribute("title", label);
+                    button.setAttribute("aria-label", label);
+                }
+            }
+        };
+        draw();
+        document.head.append(style);
+        return Object.freeze({
+            isShown: layer => shown.get(layer),
+            syncControls,
+            toggle(layer) {
+                if (!shown.has(layer)) return;
+                shown.set(layer, !shown.get(layer));
+                draw();
+                document.querySelectorAll(surfaceSelector).forEach(syncControls);
+            }
+        });
+    })();
     if (window.customElements && !customElements.get("area-map-prepaint")) {
         customElements.define("area-map-prepaint", class extends HTMLElement {
             connectedCallback() {
-                const svg = this.previousElementSibling;
-                if (!svg?.matches?.("svg.map-wireframe")) return;
+                const surface = this.parentElement;
+                const svg = surface?.querySelector(":scope > svg.map-wireframe");
+                if (!svg) return;
+                // This marker follows both the SVG and the action bar in either host.
+                window.areaMapLayers.syncControls(surface);
                 let state = {};
                 try { state = JSON.parse(sessionStorage.getItem(window.areaMapViewportResolver.storageKey(svg)) || "{}"); } catch { }
                 const resolved = window.areaMapViewportResolver.resolve(svg, state);
@@ -63,42 +107,4 @@
             }
         });
     }
-    const style = document.createElement("style");
-    style.id = "area-map-preferences";
-    document.head.append(style);
-    const apply = () => {
-        const rules = [`.map-wireframe .map-overlay-image, .map-wireframe [data-map-owner="unlinked"] { display: inline; }
-.map-wireframe[data-has-overlay="true"] [data-map-owner="linked"] { fill: transparent; stroke: transparent; pointer-events: fill; cursor: pointer; }
-.map-wireframe[data-has-overlay="true"] [data-map-owner="linked"]:is(:hover, :focus) { stroke: rgb(255 255 255 / 35%); stroke-width: 1px; }`];
-        for (const [viewportKey, layers] of mapLayerPreferences) {
-            const map = `.map-wireframe[data-map-key=${cssAttributeString(viewportKey)}]`;
-            if (typeof layers.image === "boolean") rules.push(`${map} .map-overlay-image { visibility: ${layers.image ? "visible" : "hidden"}; }`);
-            if (typeof layers.unlinked === "boolean") rules.push(`${map} [data-map-owner="unlinked"] { display: ${layers.unlinked ? "inline" : "none"};${layers.unlinked ? "" : " pointer-events: none;"} }`);
-            if (typeof layers.linked === "boolean") {
-                rules.push(layers.linked
-                    ? `${map} [data-map-owner="linked"] { fill: rgb(0 0 0 / 0%); stroke: var(--map-room-border, #fff); pointer-events: fill; cursor: default; }\n${map} [data-map-owner="linked"]:is(:hover, :focus) { stroke: var(--map-room-border, #fff); stroke-width: 1px; }\n${map} [data-map-owner="linked"]:focus { stroke-width: 2px; }`
-                    : `${map} [data-map-owner="linked"] { fill: transparent; stroke: transparent; pointer-events: fill; cursor: pointer; }\n${map} [data-map-owner="linked"]:is(:hover, :focus) { stroke: rgb(255 255 255 / 35%); stroke-width: 1px; }`);
-            }
-        }
-        style.textContent = rules.join("\n");
-    };
-    window.updateMapLayerPreferences = (viewportKey, layers) => {
-        if (typeof viewportKey !== "string" || !layers || typeof layers !== "object") return;
-        const next = { ...(mapLayerPreferences.get(viewportKey) || {}) };
-        for (const layer of ["image", "linked", "unlinked"]) if (typeof layers[layer] === "boolean") next[layer] = layers[layer];
-        mapLayerPreferences.set(viewportKey, next); apply();
-    };
-    try {
-        for (let index = 0; index < sessionStorage.length; index++) {
-            const storageKey = sessionStorage.key(index);
-            if (!storageKey?.startsWith(mapViewPreferencePrefix)) continue;
-            let stored;
-            try { stored = JSON.parse(sessionStorage.getItem(storageKey) || "{}"); } catch { continue; }
-            if (!stored || typeof stored !== "object" || Array.isArray(stored)) continue;
-            const layers = {};
-            for (const layer of ["image", "linked", "unlinked"]) if (typeof stored[layer] === "boolean") layers[layer] = stored[layer];
-            if (Object.keys(layers).length) mapLayerPreferences.set(storageKey.slice(mapViewPreferencePrefix.length), layers);
-        }
-    } catch { }
-    apply();
 })();

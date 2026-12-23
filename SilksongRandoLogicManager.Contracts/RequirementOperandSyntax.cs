@@ -4,7 +4,7 @@ using System.Text;
 
 namespace Silksong_Rando_Logic_Manager.Services;
 
-/// <summary>Bounded lexical descriptors, derived only from the twenty-seven approved choices.
+/// <summary>Bounded lexical descriptors, derived only from the approved finite choices.
 /// No identity resolution or parser-result sharing between the independent parsers.</summary>
 internal static class RequirementOperandSyntax
 {
@@ -42,7 +42,7 @@ internal static class RequirementOperandSyntax
         if (tokens.Length == 0) return optional;
         var token = tokens[^1];
         return (tokens.Length == 1 || tokens.Length == 2 && tokens[0] is "x" or "X") &&
-            token.Length > 0 && token[0] is >= '1' and <= '9' &&
+            (token == "0" || token.Length > 0 && token[0] is >= '1' and <= '9') &&
             token.All(character => character is >= '0' and <= '9') &&
             int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out quantity);
     }

@@ -725,6 +725,7 @@ html:has(#app .v3-shell), body:has(#app .v3-shell) { min-width: 0; height: auto;
 .map-wireframe-header { display: flex; align-items: baseline; flex-wrap: wrap; gap: .6rem; margin-bottom: .65rem; }
 .map-wireframe-header h1 { margin: 0; font-size: 1.5rem; font-weight: 500; }
 .map-wireframe { display: block; width: min(100%, 1040px); max-height: calc(100vh - 10rem); min-height: 18rem; border: 1px solid var(--ui-border-frame); background: var(--ui-surface-image); }
+.area-map-surface > .map-wireframe :is(.map-overlay-image, [data-map-owner="unlinked"]) { display: inline; }
 .map-overlay-image { pointer-events: none; }
 .chunk-frame { vector-effect: non-scaling-stroke; fill: none; stroke: var(--map-room-border, #fff); stroke-width: 1px; }
 .chunk-frame { cursor: default; }
@@ -737,10 +738,8 @@ html:has(#app .v3-shell), body:has(#app .v3-shell) { min-width: 0; height: auto;
 .chunk-frame[data-map-status="danger"] { --map-room-border: #fd7e14; }
 .chunk-frame[data-map-status="warning"] { --map-room-border: #ffc107; }
 .chunk-frame[data-map-status="success"] { --map-room-border: #198754; }
-.chunk-frame.linked-owner.hidden-linked-owner { fill: transparent; stroke: transparent; pointer-events: fill; cursor: pointer; }
 .chunk-frame.unlinked { fill: rgb(198 40 40 / 28%); pointer-events: fill; }
 .chunk-frame:focus { outline: none; stroke: var(--map-room-border, #fff); stroke-width: 2px; }
-.chunk-frame.linked-owner.hidden-linked-owner:is(:hover, :focus) { stroke: rgb(255 255 255 / 35%); stroke-width: 1px; }
 .map-empty { padding: .45rem .55rem; border-left: 2px solid var(--appearance-muted,#6c757d); background: var(--ui-surface-muted); color: var(--ui-text-muted-cool); }
 .area-map-status-anchor { position: relative; flex: none; height: 0; pointer-events: none; }
 .area-map-status { position: absolute; z-index: 1; inset-block-start: .5rem; inset-inline-start: .5rem; max-width: calc(100% - 1rem); }

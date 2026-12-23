@@ -404,7 +404,7 @@ internal sealed class AuditApplicationBinder(PreparedAuditRoom room, Cancellatio
             RequirementInputSyntax.RequiredDifficultyThenMethodThenPredicateThenOptionalQuantity => [difficulty, OperandName("method"), predicate, OptionalQuantity()],
             RequirementInputSyntax.RequiredDifficultyThenCrestThenPredicateThenOptionalQuantity => [difficulty, OperandName("crest"), predicate, OptionalQuantity()],
             RequirementInputSyntax.PredicateThenMethod => [predicate, OperandName("method")],
-            RequirementInputSyntax.RequiredDifficultyThenPredicateThenDirection => [difficulty, predicate, direction],
+            RequirementInputSyntax.RequiredDifficultyThenPredicateThenDirection or RequirementInputSyntax.RequiredDifficultyThenPredicateThenOptionalDirection => [difficulty, predicate, direction],
             RequirementInputSyntax.RequiredDifficultyThenPredicateThenSoulThenOptionalQuantity => [difficulty, predicate, OperandName("soul"), OptionalQuantity()],
             _ => throw new InvalidOperationException("Recognized audit application has no input shape")
         };

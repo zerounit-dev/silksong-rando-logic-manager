@@ -1,5 +1,5 @@
 using ImageMagick;
-using ImageMagick.Drawing;
+using System.Globalization;
 using Silksong_Rando_Logic_Manager.Data;
 
 namespace Silksong_Rando_Logic_Manager.Services.Publishing;
@@ -10,13 +10,10 @@ internal sealed class PublishingImageResult
     public HashSet<Guid> Annotated { get; } = [];
 }
 
-internal static class PublishingRenderer
+internal static partial class PublishingRenderer
 {
     internal const string FontHash = "c976e4b1b99edc88775377fcc21692ca4bfa46b6d6ca6522bfda505b28ff9d6a";
-    internal const string Version = "native-png-1;Magick.NET-Q8-14.16.0;NotoSans-Bold-" + FontHash;
-    private sealed record Rect(double L, double B, double R, double T);
-    private sealed record Marker(string Kind, Guid[] Ids, double X, double Y, string Text, Guid?[] Endpoints, bool Enemy);
-    private sealed record Label(Marker Marker, double X, double Y, Rect Box, double TextWidth, double Ascent, double Descent);
+    internal const string Version = "native-png-5;Magick.NET-Q8-14.16.0;NotoSans-Bold-" + FontHash;
     private static bool Finite(params double?[] values) => values.All(x => x is { } n && double.IsFinite(n));
     private static bool Same(string? a, string? b) => !string.IsNullOrWhiteSpace(a) && a.Trim().Equals(b?.Trim(), StringComparison.OrdinalIgnoreCase);
     private static bool Endpoint(SubroomConnection a, bool sourceA, SubroomConnection b, bool sourceB)
@@ -41,22 +38,21 @@ internal static class PublishingRenderer
         source.ColorSpace = ColorSpace.sRGB;
         decode.Complete();
         using var geometryTime = timing.Segment(PublishingMetric.Geometry);
-        var frames = new Dictionary<Guid, Rect>();
+        var frames = new Dictionary<Guid, Frame>();
         var subs = data.SubroomsByRoom[room.Id].ToArray();
-        var subroomNumbers = new Dictionary<Guid, int>();
-        for (var i = 0; i < subs.Length; i++) subroomNumbers.TryAdd(subs[i].Id, i + 1);
-        foreach (var s in subs)
+        foreach (var (s, i) in subs.Select((s, i) => (s, i)))
             if (s.EnableAnnotation && Finite(s.SceneUnitX, s.SceneUnitY, s.SceneUnitWidth, s.SceneUnitHeight) && s.SceneUnitWidth > 0 && s.SceneUnitHeight > 0 &&
                 Finite(s.SceneUnitX + s.SceneUnitWidth, s.SceneUnitY + s.SceneUnitHeight))
-                frames[s.Id] = new(s.SceneUnitX!.Value, s.SceneUnitY!.Value, (s.SceneUnitX + s.SceneUnitWidth)!.Value, (s.SceneUnitY + s.SceneUnitHeight)!.Value);
-        var markers = new List<Marker>();
+                frames[s.Id] = new(s.Id, "S" + (i + 1).ToString(CultureInfo.InvariantCulture),
+                    new(s.SceneUnitX!.Value, s.SceneUnitY!.Value, (s.SceneUnitX + s.SceneUnitWidth)!.Value, (s.SceneUnitY + s.SceneUnitHeight)!.Value));
+        var traversal = new List<Marker>();
         foreach (var t in data.TransitionsByRoom[room.Id].Where(x => x.EnableAnnotation && Finite(x.AnnotationSceneUnitX, x.AnnotationSceneUnitY)))
-            markers.Add(new("transitions", [t.Id], t.AnnotationSceneUnitX!.Value, t.AnnotationSceneUnitY!.Value, t.Alias, [t.ResolvedSourceSubroomId], false));
-        var checks = data.ChecksByRoom[room.Id].ToArray();
-        foreach (var (c, i) in checks.Select((c, i) => (c, i)))
+            traversal.Add(new(Tone.Exit, [t.Id], new(t.AnnotationSceneUnitX!.Value, t.AnnotationSceneUnitY!.Value), t.Alias, [t.ResolvedSourceSubroomId]));
+        var checks = new List<Marker>();
+        foreach (var (c, i) in data.ChecksByRoom[room.Id].Select((c, i) => (c, i)))
             if (c.EnableAnnotation && Finite(c.AnnotationSceneUnitX, c.AnnotationSceneUnitY))
-                markers.Add(new("checks", [c.Id], c.AnnotationSceneUnitX!.Value, c.AnnotationSceneUnitY!.Value, (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), [c.ResolvedSubroomId],
-                    new[] { "boss", "miniboss", "gauntlet", "enemy" }.Contains(c.LocationType?.Trim().ToLowerInvariant())));
+                checks.Add(new(CheckTone(c.LocationType), [c.Id], new(c.AnnotationSceneUnitX!.Value, c.AnnotationSceneUnitY!.Value),
+                    (i + 1).ToString(CultureInfo.InvariantCulture), [c.ResolvedSubroomId]));
         var connections = data.ConnectionsByRoom[room.Id].ToArray();
         if (subs.Length > 0)
             foreach (var grouping in connections.GroupBy(x => x.Alias.Trim(), StringComparer.OrdinalIgnoreCase))
@@ -69,171 +65,144 @@ internal static class PublishingRenderer
                     (group.Length == 2 && ((Endpoint(first, true, group[1], true) && Endpoint(first, false, group[1], false)) ||
                         !(Endpoint(first, true, group[1], false) && Endpoint(first, false, group[1], true)))) ||
                     !first.EnableAnnotation || !Finite(first.SceneUnitX, first.SceneUnitY)) continue;
-                markers.Add(new("connections", group.Select(x => x.Id).ToArray(), first.SceneUnitX!.Value, first.SceneUnitY!.Value, first.Alias,
-                    group.SelectMany(x => new[] { x.ResolvedSourceSubroomId, x.ResolvedDestinationSubroomId }).Distinct().ToArray(), false));
+                traversal.Add(new(group.Length == 1 ? Tone.OneWay : Tone.Reciprocal, group.Select(x => x.Id).ToArray(),
+                    new(first.SceneUnitX!.Value, first.SceneUnitY!.Value), first.Alias,
+                    group.SelectMany(x => new[] { x.ResolvedSourceSubroomId, x.ResolvedDestinationSubroomId }).Distinct().ToArray()));
             }
-        var left = room.SceneMinX; var right = room.SceneMaxX!.Value;
-        var bottom = room.SceneMinY; var top = room.SceneMaxY!.Value;
-        var width = right - left; var height = top - bottom;
-        foreach (var f in frames.Values) { left = Math.Min(left, f.L); right = Math.Max(right, f.R); bottom = Math.Min(bottom, f.B); top = Math.Max(top, f.T); }
-        foreach (var m in markers)
-        {
-            var rx = m.Kind == "checks" ? 3 : 7; var ry = m.Kind == "checks" ? 3 : 4;
-            left = Math.Min(left, m.X - rx); right = Math.Max(right, m.X + rx); bottom = Math.Min(bottom, m.Y - ry); top = Math.Max(top, m.Y + ry);
-        }
-        var spanX = right - left; var spanY = top - bottom;
-        if (!Finite(spanX, spanY)) throw new PublishingBlock($"{PublishingDocuments.Title(room)} (room {room.Id:D}): annotation extent is not finite.\nObserved span X: {spanX}; span Y: {spanY}\nInspect this room's scene bounds, subroom frames and annotation coordinates in the editor, correct the nonfinite extent, then prepare again.");
-        var scale = Math.Min(Math.Min(source.Width / width, source.Height / height), Math.Min(3500 / spanX, 3500 / spanY));
-        (double X, double Y) Project(double x, double y) => ((x - left) * scale, (top - y) * scale);
-        Dictionary<string, List<Label>> labels = [];
-        double minX = 0, minY = 0, maxX = 0, maxY = 0;
-        int canvasWidth = 0, canvasHeight = 0;
-        double fontSize = 0;
-        var fit = false;
+        var scene = new Bounds(room.SceneMinX, room.SceneMinY, room.SceneMaxX!.Value, room.SceneMaxY!.Value);
+        var extent = scene;
+        foreach (var frame in frames.Values) extent = extent.Include(frame.World);
+        foreach (var marker in traversal.Concat(checks)) extent = extent.Include(Bounds.At(marker.At));
+        if (!Finite(extent.Width, extent.Height) || extent.Width <= 0 || extent.Height <= 0)
+            throw new PublishingBlock($"{PublishingDocuments.Title(room)} (room {room.Id:D}): annotation extent is not finite and positive.\nObserved span X: {extent.Width}; span Y: {extent.Height}\nInspect this room's scene bounds, subroom frames and annotation coordinates in the editor, then prepare again.");
+        var grouped = GroupChecks(checks);
+        var traversalThreads = ResolveThreads(traversal, frames);
+        var checkThreads = ResolveThreads(grouped, frames);
         geometryTime.Complete();
-        using var layoutTime = timing.Segment(PublishingMetric.Layout);
-        // Keep only scalar results, never native metric objects, for this room/font.
-        var fontMetrics = new Dictionary<(string Text, double Size), (double TextWidth, double Ascent, double Descent)>();
-        for (var attempt = 0; attempt < 12; attempt++)
-        {
-            timing.Attempts = (timing.Attempts ?? 0) + 1;
-            fontSize = Math.Max(1, Math.Round(5 * scale, MidpointRounding.ToEven));
-            labels = new() { ["connections"] = [], ["checks"] = [] };
-            minX = -spanX * scale * .1; minY = -spanY * scale * .1; maxX = spanX * scale * 1.1; maxY = spanY * scale * 1.1;
-            foreach (var kind in new[] { "connections", "checks" })
-            {
-                var visible = markers.Where(x => (x.Kind == "checks") == (kind == "checks")).ToArray();
-                var occupied = new List<(Guid Id, Rect Box)>();
-                foreach (var marker in visible)
-                {
-                    var (x, y) = Project(marker.X, marker.Y); var rx = (marker.Kind == "checks" ? 3 : 7) * scale; var ry = (marker.Kind == "checks" ? 3 : 4) * scale;
-                    occupied.Add((marker.Ids[0], new(x - rx, y - ry, x + rx, y + ry)));
-                }
-                var entries = frames.Select(f => new Marker("frame", [f.Key], (f.Value.L + f.Value.R) / 2, (f.Value.B + f.Value.T) / 2,
-                    "S" + subroomNumbers[f.Key], [], false)).Concat(visible);
-                foreach (var entry in entries)
-                {
-                    var (px, py) = Project(entry.X, entry.Y);
-                    timing.Labels = (timing.Labels ?? 0) + 1;
-                    if (!fontMetrics.TryGetValue((entry.Text, fontSize), out var metrics))
-                    {
-                        var nativeMetrics = timing.Measure(PublishingMetric.FontMetrics, () => new Drawables().Font(font).FontPointSize(fontSize).FontTypeMetrics(entry.Text))
-                            ?? throw new PublishingBlock($"{PublishingDocuments.Title(room)} (room {room.Id:D}): the pinned font returned no metrics for a {entry.Kind} label on record {entry.Ids[0]:D}, at font size {fontSize}. Check the matching application's Assets/Publishing/NotoSans-Bold.ttf and native rendering dependencies before preparing again; this does not establish an image-decoding failure.");
-                        metrics = (nativeMetrics.TextWidth, nativeMetrics.Ascent, nativeMetrics.Descent);
-                        fontMetrics.Add((entry.Text, fontSize), metrics);
-                    }
-                    var tw = metrics.TextWidth + 6; var th = metrics.Ascent - metrics.Descent + 6;
-                    if (entry.Kind == "checks") tw = th = Math.Max(Math.Max(tw, th), 6 * scale);
-                    var obstacles = occupied.Where(x => x.Id != entry.Ids[0]).Select(x => x.Box).ToArray();
-                    var xs = new SortedSet<double> { px }; var ys = new SortedSet<double> { py };
-                    Rect? frame = null;
-                    if (entry.Kind == "frame")
-                    {
-                        var f = frames[entry.Ids[0]]; var a = Project(f.L, f.T); var c = Project(f.R, f.B);
-                        frame = new(a.X, a.Y, c.X, c.Y);
-                        xs.Add(a.X + tw / 2 + 3); xs.Add(c.X - tw / 2 - 3); ys.Add(a.Y + th / 2 + 3); ys.Add(c.Y - th / 2 - 3);
-                    }
-                    foreach (var o in obstacles) { xs.Add(o.L - tw / 2 - 3); xs.Add(o.R + tw / 2 + 3); ys.Add(o.B - th / 2 - 3); ys.Add(o.T + th / 2 + 3); }
-                    var candidates = xs.SelectMany(x => ys.Select(y => (X: x, Y: y)))
-                        .OrderBy(p => frame is not null && !(frame.L <= p.X - tw / 2 && p.X + tw / 2 <= frame.R && frame.B <= p.Y - th / 2 && p.Y + th / 2 <= frame.T))
-                        .ThenBy(p => Math.Pow(p.X - px, 2) + Math.Pow(p.Y - py, 2)).ThenBy(p => p.Y).ThenBy(p => p.X).ToArray();
-                    timing.Candidates = (timing.Candidates ?? 0) + candidates.LongLength;
-                    var selected = candidates.FirstOrDefault(p => obstacles.All(o => p.X + tw / 2 + 2 < o.L || p.X - tw / 2 - 2 > o.R || p.Y + th / 2 + 2 < o.B || p.Y - th / 2 - 2 > o.T), candidates[^1]);
-                    var box = new Rect(selected.X - tw / 2, selected.Y - th / 2, selected.X + tw / 2, selected.Y + th / 2);
-                    occupied.Add((entry.Ids[0], box));
-                    minX = Math.Min(minX, box.L - 8); minY = Math.Min(minY, box.B - 8); maxX = Math.Max(maxX, box.R + 8); maxY = Math.Max(maxY, box.T + 8);
-                    labels[kind].Add(new(entry, selected.X, selected.Y, box, metrics.TextWidth, metrics.Ascent, metrics.Descent));
-                }
-            }
-            var outputWidth = Math.Ceiling(maxX - minX); var outputHeight = Math.Ceiling(maxY - minY);
-            if (!Finite(outputWidth, outputHeight) || outputWidth <= 0 || outputHeight <= 0)
-                throw new PublishingBlock($"{PublishingDocuments.Title(room)} (room {room.Id:D}): annotation canvas dimensions are nonfinite or nonpositive.\nObserved width: {outputWidth}; height: {outputHeight}\nInspect this room's bounds and annotation coordinates for invalid extents before preparing again.");
-            if (Math.Max(outputWidth, outputHeight) <= 4096)
-            { canvasWidth = (int)outputWidth; canvasHeight = (int)outputHeight; fit = true; break; }
-            scale *= 4094d / Math.Max(outputWidth, outputHeight);
-        }
-        if (!fit) throw new PublishingBlock($"{PublishingDocuments.Title(room)} (room {room.Id:D}): annotation layout did not fit the 4096-pixel per-axis limit after 12 attempts.\nLast width: {Math.Ceiling(maxX - minX)}; height: {Math.Ceiling(maxY - minY)}\nReview this room's bounds and annotation placement before preparing again; if those are intended, report this room and these dimensions to the application maintainer. The limit does not by itself prove dense or corrupt geometry.");
-        layoutTime.Complete();
-        (double X, double Y) Point(double x, double y) { var p = Project(x, y); return (p.X - minX, p.Y - minY); }
-        source.FilterType = FilterType.Lanczos;
-        // Map both capture axes onto the actual scene bounds, even when their
-        // aspect ratios differ. The width/height overload only fits inside this box.
-        timing.Measure(PublishingMetric.Resize, () => source.Resize(new MagickGeometry((uint)Math.Max(1, Math.Round(width * scale)), (uint)Math.Max(1, Math.Round(height * scale)))
-        { IgnoreAspectRatio = true }));
-        using (var backgroundTime = timing.Segment(PublishingMetric.SharedBackgroundDraw))
-        using (var canvas = new MagickImage(new MagickColor(22, 25, 31), (uint)canvasWidth, (uint)canvasHeight))
-        {
-            var background = Point(room.SceneMinX, room.SceneMaxY.Value);
-            canvas.Composite(source, (int)Math.Round(background.X), (int)Math.Round(background.Y), CompositeOperator.Over);
-            backgroundTime.Complete();
-            source.Dispose(); // No native source image is needed after composition; the using also covers earlier failures.
 
-            WriteVariant(canvas, "scene", PublishingMetric.SceneDraw, PublishingMetric.SceneEncode, clone: true);
-            if (frames.Count != 0)
+        using var layoutTime = timing.Segment(PublishingMetric.Layout);
+        var layout = new LabelLayout(room, font, timing);
+        var views = PlanViews();
+        var (view, connectionsLayout, checksLayout, split) = views;
+        var zoom = split?.Panels;
+        layoutTime.Complete();
+        using (var canvas = NewCanvas(view.Width, view.Height))
+        {
+            DrawCapture(canvas, source, scene, view, timing);
+            using (var unmarked = canvas.Clone())
+            {
+                timing.Measure(PublishingMetric.SceneDraw, () => ConfigurePng(unmarked));
+                WriteVariant(unmarked, "scene", PublishingMetric.SceneEncode);
+            }
+            if (connectionsLayout.Frames.Length != 0)
             {
                 using var frameTime = timing.Segment(PublishingMetric.SharedFrameDraw);
-                var outlines = BeginAnnotationDraw();
-                foreach (var f in frames.Values) { var a = Point(f.L, f.T); var c = Point(f.R, f.B); outlines.Rectangle(a.X, a.Y, c.X, c.Y); }
-                outlines.Draw(canvas);
+                DrawFrames(canvas, view, connectionsLayout.Frames);
                 frameTime.Complete();
             }
-            WriteVariant(canvas, "connections", PublishingMetric.ConnectionsDraw, PublishingMetric.ConnectionsEncode, clone: true);
-            // Connections is disposed. Checks starts at the same framed pixels
-            // and is the last consumer, so it can take the base in place.
-            WriteVariant(canvas, "checks", PublishingMetric.ChecksDraw, PublishingMetric.ChecksEncode, clone: false);
+            using (var connected = zoom is null ? canvas.Clone() : null)
+            {
+                var image = connected ?? canvas;
+                using var drawing = timing.Segment(PublishingMetric.ConnectionsDraw);
+                DrawAnnotations(image, view, connectionsLayout, traversalThreads, [], font, isChecks: false);
+                ConfigurePng(image);
+                drawing.Complete();
+                WriteVariant(image, "connections", PublishingMetric.ConnectionsEncode);
+            }
+            if (zoom is null)
+            {
+                using var drawing = timing.Segment(PublishingMetric.ChecksDraw);
+                DrawAnnotations(canvas, view, checksLayout, checkThreads, [], font, isChecks: true);
+                ConfigurePng(canvas);
+                drawing.Complete();
+                WriteVariant(canvas, "checks", PublishingMetric.ChecksEncode);
+            }
         }
-        foreach (var id in frames.Keys.Concat(markers.SelectMany(x => x.Ids))) result.Annotated.Add(id);
+        if (split is not null)
+        {
+            var panels = split.Panels;
+            using var composite = NewCanvas(panels.Width, panels.Height);
+            DrawPanel(panels.Overview, checksLayout, split.OverviewThreads, split.OverviewCues, 0, 0, panels.Detail.World);
+            DrawPanel(panels.Detail, split.DetailLabels, split.DetailThreads, [], panels.DetailX, panels.DetailY, null);
+            timing.Measure(PublishingMetric.ChecksDraw, () => ConfigurePng(composite));
+            WriteVariant(composite, "checks", PublishingMetric.ChecksEncode);
+
+            void DrawPanel(Panel panel, LabelPlan labels, Thread[] threads, Point[] cues, int x, int y, Bounds? detailBox)
+            {
+                using var image = NewCanvas(panel.Width, panel.Height);
+                DrawCapture(image, source, scene, panel, timing);
+                using var drawing = timing.Segment(PublishingMetric.ChecksDraw);
+                DrawFrames(image, panel, labels.Frames);
+                DrawDetailBox(image, panel, detailBox ?? panel.World, overview: detailBox is not null);
+                DrawAnnotations(image, panel, labels, threads, cues, font, isChecks: true);
+                composite.Composite(image, x * RasterScale, y * RasterScale, CompositeOperator.Over);
+                drawing.Complete();
+            }
+        }
+        var renderedLabels = connectionsLayout.Labels.Concat(checksLayout.Labels);
+        if (split is not null) renderedLabels = renderedLabels.Concat(split.DetailLabels.Labels);
+        foreach (var id in renderedLabels.SelectMany(l => l.Marker.Ids)) result.Annotated.Add(id);
         // Machine-facing geometry never passes through the decoder/encoder.
         var rawDestination = PublishingStorage.Resolve(destination, $"01-geometry/{room.Id:D}.webp");
         var raw = timing.Measure(PublishingMetric.RawRead, () => File.ReadAllBytes(capture));
         storage.AtomicGeneratedCandidate(rawDestination, raw);
         return result;
 
-        static IDrawables<byte> BeginAnnotationDraw() =>
-            new Drawables().StrokeWidth(2).FillColor(MagickColors.Transparent).StrokeColor(new MagickColor(73, 214, 225));
-
-        void WriteVariant(MagickImage basis, string kind, PublishingMetric drawMetric, PublishingMetric encodeMetric, bool clone)
+        (Panel, LabelPlan, LabelPlan, SplitChecks?) PlanViews()
         {
-            using var drawTime = timing.Segment(drawMetric);
-            using var branch = clone ? basis.Clone() : null;
-            var canvas = branch ?? basis;
-            if (kind != "scene")
+            var normal = Panel.Fit(extent, 800, 1100, 46);
+            var detail = FindDetail(normal, grouped);
+            var sampleable = false;
+            foreach (var panel in new[] { normal, Panel.Fit(extent, 1200, 1450, 100, 420, 360),
+                         Panel.Fit(extent, 1660, 1660, 160, 2048, 2048) })
             {
-                // A fresh native draw must restore the frame state, including the
-                // transparent fill and 2px width inherited by connector lines.
-                var draw = BeginAnnotationDraw();
-                foreach (var label in labels[kind].Where(x => x.Marker.Kind != "frame"))
+                if (!CanSample(scene, panel, source)) continue;
+                sampleable = true;
+                var connectionLabels = layout.TryPlace(panel, frames.Values, traversal);
+                if (connectionLabels is null) continue;
+                if (detail is not null)
                 {
-                    var m = label.Marker; var p = Point(m.X, m.Y);
-                    foreach (var id in m.Endpoints)
-                        if (id is Guid key && frames.TryGetValue(key, out var f) && !(f.L <= m.X && m.X <= f.R && f.B <= m.Y && m.Y <= f.T))
-                        { var end = Point(Math.Clamp(m.X, f.L, f.R), Math.Clamp(m.Y, f.B, f.T)); draw.StrokeColor(new MagickColor(153, 139, 93)).Line(p.X, p.Y, end.X, end.Y); }
+                    // Keep a useful detail if it fits at ordinary size or with a
+                    // modest expansion; otherwise use a single-view reflow.
+                    foreach (var panels in new[] { detail, detail.Expand() })
+                    {
+                        if (!CanSample(scene, panels.Overview, source) || !CanSample(scene, panels.Detail, source)) continue;
+                        var crop = panels.Detail.World;
+                        var zoomed = grouped.Where(m => crop.Contains(m.At));
+                        var outside = grouped.Where(m => !crop.Contains(m.At));
+                        var overviewThreads = checkThreads.Where(t => !crop.Contains(t.At) || !crop.Contains(t.End)).ToArray();
+                        var cues = overviewThreads.Where(t => crop.Contains(t.At)).Select(t => t.At).Distinct().ToArray();
+                        var overview = layout.TryPlace(panels.Overview, frames.Values, outside, cues);
+                        if (overview is null) continue;
+                        var detailLabels = layout.TryPlace(panels.Detail, frames.Values, zoomed, detail: true);
+                        if (detailLabels is null) continue;
+                        var detailThreads = checkThreads.Where(t => crop.Contains(t.At) && crop.Contains(t.End)).ToArray();
+                        return (panel, connectionLabels, overview, new(panels, detailLabels, overviewThreads, detailThreads, cues));
+                    }
+                    detail = null; // Subsequent regular reflows won't change either detail panel.
                 }
-                foreach (var label in labels[kind])
-                {
-                    var m = label.Marker; var p = Point(m.X, m.Y); var lx = label.X - minX; var ly = label.Y - minY;
-                    var color = m.Kind switch { "frame" => new MagickColor(73, 214, 225), "checks" when m.Enemy => new MagickColor(210, 69, 72), "checks" => new MagickColor(48, 119, 208), "connections" => new MagickColor(135, 79, 202), _ => new MagickColor(220, 100, 39) };
-                    draw.StrokeColor(color).FillColor(color).StrokeWidth(2);
-                    if (m.Kind != "frame" && m.Kind != "checks") draw.Rectangle(p.X - 7 * scale, p.Y - 4 * scale, p.X + 7 * scale, p.Y + 4 * scale);
-                    if (m.Kind == "checks" && (lx != p.X || ly != p.Y))
-                    { var radius = Math.Max(2, .5 * scale); draw.Ellipse(p.X, p.Y, radius, radius, 0, 360); }
-                    if (lx != p.X || ly != p.Y) draw.Line(p.X, p.Y, lx, ly);
-                    var box = label.Box;
-                    if (m.Kind == "checks")
-                    { draw.Ellipse(lx, ly, (box.R - box.L) / 2, (box.T - box.B) / 2, 0, 360); }
-                    else draw.Rectangle(box.L - minX, box.B - minY, box.R - minX, box.T - minY);
-                    draw.StrokeColor(MagickColors.Transparent).FillColor(MagickColors.White).Font(font).FontPointSize(fontSize)
-                        .Text(lx - label.TextWidth / 2, ly + (label.Ascent + label.Descent) / 2, m.Text);
-                }
-                draw.Draw(canvas);
+                var checkLabels = layout.TryPlace(panel, frames.Values, grouped);
+                if (checkLabels is not null) return (panel, connectionLabels, checkLabels, null);
             }
+            if (!sampleable)
+                throw new PublishingBlock($"{PublishingDocuments.Title(room)} (room {room.Id:D}): the saved scene and annotation extents could not be aligned to the capture within the renderer's sampling range. Inspect the scene bounds and any distant annotations, then prepare again.");
+            throw new PublishingBlock($"{PublishingDocuments.Title(room)} (room {room.Id:D}): no legible annotation layout fit within 4096 pixels per axis.\n" +
+                $"Eligible labels before grouping: {frames.Count} subrooms, {traversal.Count} exits/connection groups, {checks.Count} checks. " +
+                "Inspect this room's crowded or coincident annotations and unusually large extents. If the saved geometry and visibility are intentional, report the room to the application maintainer. No partial annotation layout can be published.");
+        }
+
+        static void ConfigurePng(IMagickImage<byte> canvas)
+        {
             canvas.Strip(); canvas.Depth = 8; canvas.ColorType = ColorType.TrueColor; canvas.Format = MagickFormat.Png24;
             canvas.Settings.SetDefine(MagickFormat.Png, "exclude-chunks", "all");
             canvas.Settings.SetDefine(MagickFormat.Png, "compression-level", "9");
             canvas.Settings.SetDefine(MagickFormat.Png, "compression-filter", "5");
             canvas.Settings.SetDefine(MagickFormat.Png, "compression-strategy", "1");
+        }
+
+        void WriteVariant(IMagickImage<byte> canvas, string kind, PublishingMetric encodeMetric)
+        {
             var path = "00-annotations/" + data.Paths[room.Id][..^3] + "-" + kind + ".png";
-            drawTime.Complete();
             // Preserve left-to-right evaluation: destination resolution precedes encoding.
             var destinationPath = PublishingStorage.Resolve(destination, path);
             var png = timing.Measure(encodeMetric, () => canvas.ToByteArray());

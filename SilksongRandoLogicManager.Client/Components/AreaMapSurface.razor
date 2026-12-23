@@ -24,7 +24,6 @@
     <svg id="@Surface.Context.SvgId" @key="Surface.Context.SvgId" @ref="svgElement" class="map-wireframe @(Compact ? "room-context-wireframe" : "")"
          viewBox="@InitialViewBox" data-base-viewbox="@NavigationBoundsViewBox" data-initial-viewbox="@InitialViewBox"
          data-map-view-version="baked-v1" data-map-key="@Surface.Context.ViewportKey"
-         data-has-overlay="true"
          data-map-keyboard="@(KeyboardActivation ? "true" : null)"
          role="img" aria-label="@(Compact ? "Room zone map" : "Imported area map")">
         <image @key="artworkSerial" @ref="artworkElement" class="map-overlay-image" data-map-artwork-request="@artworkSerial" x="0" y="0"
@@ -58,13 +57,12 @@
             }
         </g>
     </svg>
-    <area-map-prepaint @key="PrepaintMarkerKey" hidden aria-hidden="true"></area-map-prepaint>
     @if (Compact)
     {
         <div class="room-map-context-map-actions">
             <div><button type="button" @onclick="() => EditAsync(null, null)"><i class="fa-solid fa-link" aria-hidden="true"></i> edit map links</button></div>
             <div>
-                <button type="button" class="map-image-toggle-compact" data-map-command="image" title="hide map image" aria-label="hide map image" aria-pressed="true" disabled="@(artwork != ArtworkState.Available)"><i class="fa-solid fa-image" aria-hidden="true"></i></button>
+                <button type="button" class="map-image-toggle-compact" data-map-command="image" disabled="@(artwork != ArtworkState.Available)"><i class="fa-solid fa-image" aria-hidden="true"></i></button>
                 <button type="button" data-map-command="linked"><i class="fa-solid fa-eye" aria-hidden="true"></i> linked</button>
                 <button type="button" data-map-command="unlinked"><i class="fa-solid fa-eye" aria-hidden="true"></i> unlinked</button>
                 <button type="button" data-map-command="reset"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> reset view</button>
@@ -85,6 +83,7 @@
             @ControlStatus
         </div>
     }
+    <area-map-prepaint @key="(Surface.Context.SvgId, Compact)" hidden aria-hidden="true"></area-map-prepaint>
 </div>
 
 @code {
@@ -111,7 +110,6 @@
     private bool browserInitialized, browserInitializationAttempted;
     private string NavigationBoundsViewBox => Bounds(Surface.MapBounds);
     private string InitialViewBox => Bounds(Surface.Context.InitialBounds);
-    private string PrepaintMarkerKey => $"area-map-prepaint:{Surface.Context.SvgId}";
     private string MapUnitToSvgTransform => $"translate(0 {Number(Surface.MapBounds.Height)}) scale(1 -1)";
     private string ClipId => $"{Surface.Context.SvgId}-artwork-frame";
     private string ArtworkUrl => $"/data/area-map.png?v={artworkRequest.Hash}";

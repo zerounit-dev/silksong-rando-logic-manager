@@ -408,6 +408,8 @@ internal static class ManagedRequirementValidator
 
     private sealed class Parser(string source, Guid owningRoomId, PreparedContext context)
     {
+        private static readonly RequirementOperandSyntax.Slot[] AdjacentAtomSlices =
+            [new("atom", false, false), new("atom", false, false)];
         private int position;
 
         internal bool Parse()
@@ -497,17 +499,29 @@ internal static class ManagedRequirementValidator
         {
             var text = raw.Trim();
             if (text.Length == 0) return false;
-            var normalized = RequirementCatalogueLanguage.NormalizeIdentification(text);
             var candidates = new List<bool>();
-            var hasSuccessfulSq1 = false;
-            foreach (var predicate in context.Predicates)
+            var hasSuccessfulScopedOperand = CollectAtomCandidates(text, context.Predicates.AsSpan(), candidates);
+            if (hasSuccessfulScopedOperand) return candidates.Count(resolved => resolved) == 1;
+            if (candidates.Count <= 1) return candidates.Count == 1 && candidates[0];
+
+            // A pair is evidence for discarding unresolved check guidance, never
+            // a successful whole candidate. Only probe when the count can change.
+            return candidates.Count(resolved => resolved) == 1 && HasDod1AdjacentPair(text);
+        }
+
+        private bool CollectAtomCandidates(string text, ReadOnlySpan<PreparedPredicate> predicates, List<bool> candidates)
+        {
+            var normalized = RequirementCatalogueLanguage.NormalizeIdentification(text);
+            var hasSuccessfulScopedOperand = false;
+            foreach (var predicate in predicates)
             {
                 if (RequirementOperandSyntax.UsesOperands(predicate.Syntax))
                 {
                     var previousCount = candidates.Count;
                     AddOperandCandidates(text, predicate, candidates);
-                    if (predicate.Syntax == RequirementInputSyntax.RequiredDifficultyThenPredicateThenSoulThenOptionalQuantity &&
-                        candidates.Count > previousCount) hasSuccessfulSq1 = true;
+                    if ((predicate.Syntax is RequirementInputSyntax.RequiredDifficultyThenPredicateThenSoulThenOptionalQuantity
+                        or RequirementInputSyntax.RequiredDifficultyThenPredicateThenOptionalDirection) &&
+                        candidates.Count > previousCount) hasSuccessfulScopedOperand = true;
                     continue;
                 }
                 if (text.IndexOfAny(['[', ']', ',']) >= 0) continue;
@@ -527,8 +541,9 @@ internal static class ManagedRequirementValidator
                             candidates.AddRange(context.Items.Where(alias => alias == item).Select(_ => true));
                         break;
                     case RequirementInputSyntax.PredicateThenQuantity:
-                        if (TryRemainder(normalized, predicate.NormalizedAlias, out var quantity) && quantity.Length > 0 && quantity[0] is >= '1' and <= '9' &&
-                            quantity.All(character => character is >= '0' and <= '9'))
+                        if (TryRemainder(normalized, predicate.NormalizedAlias, out var quantity) &&
+                            (quantity == "0" || quantity.Length > 0 && quantity[0] is >= '1' and <= '9' &&
+                             quantity.All(character => character is >= '0' and <= '9')))
                             candidates.Add(true);
                         break;
                     case RequirementInputSyntax.PredicateThenCheck:
@@ -549,9 +564,33 @@ internal static class ManagedRequirementValidator
                         throw new ArgumentOutOfRangeException();
                 }
             }
-            // An unresolved dependency remains legacy guidance, not a successful
-            // competitor against a complete SQ1 application.
-            return hasSuccessfulSq1 ? candidates.Count(resolved => resolved) == 1 : candidates.Count == 1 && candidates[0];
+            return hasSuccessfulScopedOperand;
+        }
+
+        private bool HasDod1AdjacentPair(string text)
+        {
+            var dod1 = context.Predicates.Where(predicate =>
+                predicate.Syntax == RequirementInputSyntax.RequiredDifficultyThenPredicateThenOptionalDirection).ToArray();
+            if (dod1.Length == 0) return false;
+
+            var nonCheck = context.Predicates.Where(predicate => predicate.Syntax != RequirementInputSyntax.PredicateThenCheck).ToArray();
+            var matches = new List<bool>();
+            // Reuse outside-list whitespace cuts; the two slices are not a new
+            // input syntax. Each must match independently as a non-check atom.
+            foreach (var slices in RequirementOperandSyntax.Partitions(text, AdjacentAtomSlices))
+            {
+                if ((Matches(slices[0], dod1) && Matches(slices[1], nonCheck)) ||
+                    (Matches(slices[1], dod1) && Matches(slices[0], nonCheck)))
+                    return true;
+            }
+            return false;
+
+            bool Matches(string slice, ReadOnlySpan<PreparedPredicate> predicates)
+            {
+                matches.Clear();
+                CollectAtomCandidates(slice, predicates, matches);
+                return matches.Count != 0;
+            }
         }
 
         private void AddOperandCandidates(string text, PreparedPredicate predicate, List<bool> candidates)

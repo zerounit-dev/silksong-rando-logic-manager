@@ -86,6 +86,7 @@ public partial class App
         NotifyAppearance("logicAppearance.finishStartupHistory");
         navigationAdmission = Navigation.RegisterLocationChangingHandler(async context =>
         {
+            var directDestination = TakeDirectRoomDestination(context);
             var attempt = BeginRoomEntryNavigation(context);
             var previousPreparation = roomEntryPreparation;
             // Supersession cancels the old read, but its sole lease must actually
@@ -113,7 +114,8 @@ public partial class App
                 context.PreventNavigation();
                 return;
             }
-            await AdmitFrameworkRoomDepartureAsync(context);
+            if (!await AdmitFrameworkRoomDepartureAsync(context, directDestination, absoluteTarget, sceneCompletionNavigation))
+                return;
             if (ready && roomWorkspaceOwner is null
                 && RoomRoute(Navigation.ToBaseRelativePath(attempt.Source)) is null
                 && absoluteTarget.StartsWith(Navigation.BaseUri, StringComparison.Ordinal)
@@ -240,11 +242,11 @@ public partial class App
             try { await errorClose.FocusAsync(); } catch { /* Markup and native autofocus remain available. */ }
         }
         if (disposed || Runtime.Retired || module is null) return;
-        if (departureDialogPending && roomDeparture is not null && !errorOpen)
+        if (departureDialogPending && NeedsDepartureDialog && !errorOpen && roomDeparture is { } request)
         {
-            var request = roomDeparture;
             var replacement = replacementDeparture;
-            var shown = await module.InvokeAsync<bool>("showDialog", departureDialog, errorDialog);
+            var shown = await module.InvokeAsync<bool>("showRoomDepartureDialog", departureDialog, errorDialog,
+                DepartureChoiceOwner(request, replacement));
             if (shown && ReferenceEquals(roomDeparture, request) && ReferenceEquals(replacementDeparture, replacement))
                 departureDialogPending = false;
         }
@@ -537,8 +539,15 @@ public partial class App
         { if (id is { } group) expanded.Add(group); created = result.CreatedRoomId; return Task.CompletedTask; });
         // Creation is already committed. Only this exact returned target departs;
         // canceling its navigation never repeats or undoes creation.
-        if (!disposed && ReferenceEquals(sourceNavigation, creationNavigationOwner)
-            && created is { } target && Catalogue.Rooms.ContainsKey(target)) Navigation.NavigateTo($"/rooms/{target}");
+        if (disposed || created is not { } target || !OwnsCreatedDestination()) return;
+        var destination = $"/rooms/{target:D}";
+        if (roomWorkspaceOwner is { } visit)
+            NavigateRoomAction(visit, destination, OwnsCreatedDestination, unattended: true);
+        else
+            Navigation.NavigateTo(destination);
+
+        bool OwnsCreatedDestination() => ReferenceEquals(sourceNavigation, creationNavigationOwner)
+            && Catalogue.Rooms.ContainsKey(target);
     }
     private Task AutoMatchAsync() => MutateAsync("auto", HttpMethod.Post, "rooms/auto-group", new { }, _ => Task.CompletedTask);
 

@@ -186,7 +186,7 @@ public sealed partial class RoomWorkspace
             var tail = old is null ? Empty(section, id) : Copy(old);
             var draftTail = Copy(tail);
             var fields = nativeClients[id.ToString()].ToDictionary(x => x.Field);
-            ReadRow(draftTail, (field, current) => fields.TryGetValue(field, out var value) ? value.Value : current);
+            ReadRow(draftTail, (field, current) => fields.TryGetValue(field, out var value) ? value.SubroomMirrorPreview ?? value.Value : current);
             // A reverted creator resumes its original draft identity. Keep a
             // meaningful already-mounted successor, but do not append a second
             // blank tail or allocate another identity during result installation.

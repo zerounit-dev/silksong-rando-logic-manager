@@ -47,7 +47,7 @@ public partial class RoomWorkspaceEditor
             if (!await JS.InvokeAsync<bool>("archipelagoConnection.followCurrent", token, root) || !OwnsFollow(token, page) || !FollowReady) return;
             if (!await nativeOwner!.InvokeAsync<bool>("followBoundary", token, nativeReference, page) || !OwnsFollow(token, page) || !FollowReady) return;
             if (!await JS.InvokeAsync<bool>("archipelagoConnection.followCurrent", token, root) || !OwnsFollow(token, page) || !FollowReady) return;
-            Shell.NavigateRoomAction(this, $"/rooms/{target:D}", () => OwnsFollow(token, page) && FollowReady);
+            Shell.NavigateRoomAction(this, $"/rooms/{target:D}", () => OwnsFollow(token, page) && FollowReady, unattended: true);
         }
         catch (OperationCanceledException) when (!Current) { }
         catch (JSDisconnectedException) { }

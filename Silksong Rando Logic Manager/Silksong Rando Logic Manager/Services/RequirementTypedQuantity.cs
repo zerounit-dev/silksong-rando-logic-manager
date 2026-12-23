@@ -13,7 +13,7 @@ internal static class RequirementTypedQuantity
         var token = text[..end];
         countable = text[end..].Trim();
         quantity = 0;
-        return token.Length > 0 && token[0] is >= '1' and <= '9' &&
+        return (token == "0" || token.Length > 0 && token[0] is >= '1' and <= '9') &&
             token.All(character => character is >= '0' and <= '9') &&
             int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out quantity) &&
             countable.Length > 0;
@@ -27,7 +27,7 @@ internal static class RequirementTypedQuantity
         var token = text[start..];
         countable = text[..start].TrimEnd();
         quantity = 0;
-        return countable.Length > 0 && token.Length > 0 && token[0] is >= '1' and <= '9' &&
+        return countable.Length > 0 && (token == "0" || token.Length > 0 && token[0] is >= '1' and <= '9') &&
             token.All(character => character is >= '0' and <= '9') &&
             int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out quantity);
     }

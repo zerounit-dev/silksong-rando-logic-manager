@@ -28,7 +28,8 @@ public enum RequirementInputSyntax
     PredicateThenMethod = 23,
     RequiredDifficultyThenPredicateThenDirection = 24,
     RequiredDifficultyThenCrestThenPredicateThenOptionalQuantity = 25,
-    RequiredDifficultyThenPredicateThenSoulThenOptionalQuantity = 26
+    RequiredDifficultyThenPredicateThenSoulThenOptionalQuantity = 26,
+    RequiredDifficultyThenPredicateThenOptionalDirection = 27
 }
 
 public sealed record RequirementInputSyntaxOption(RequirementInputSyntax Value, string PersistedValue, string DisplayLabel, string Group);

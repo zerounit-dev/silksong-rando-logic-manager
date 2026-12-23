@@ -479,10 +479,12 @@ internal static class RoomGraphRequirementTranslator
                     else if (TryRemainder(normalized, normalizedAlias, out var quantityText))
                     {
                         matched = true;
+                        // Preserve leading-zero positive values here, but only normalized "0" spells zero.
                         if (quantityText.Length > 0 && quantityText.All(value => value is >= '0' and <= '9') &&
-                            int.TryParse(quantityText, NumberStyles.None, CultureInfo.InvariantCulture, out var quantity) && quantity > 0)
+                            int.TryParse(quantityText, NumberStyles.None, CultureInfo.InvariantCulture, out var quantity) &&
+                            (quantity > 0 || quantityText == "0"))
                             arguments = arguments with { Quantity = quantity };
-                        else failure = $"invalid positive quantity: {quantityText}";
+                        else failure = $"invalid normalized quantity ('0' or a positive Int32 expected): {quantityText}";
                     }
                     break;
                 case RequirementInputSyntax.PredicateThenCheck:
@@ -503,7 +505,7 @@ internal static class RoomGraphRequirementTranslator
                     {
                         matched = true;
                         if (!RequirementTypedQuantity.TryRead(raw[countPrefix..], out var count, out var countableText))
-                            failure = $"a canonical positive Int32 quantity and countable are required for: {raw}";
+                            failure = $"a canonical nonnegative Int32 quantity and countable are required for: {raw}";
                         else
                         {
                             var identity = RequirementCatalogueLanguage.NormalizeIdentification(countableText);
@@ -519,7 +521,7 @@ internal static class RoomGraphRequirementTranslator
                     {
                         matched = true;
                         if (!RequirementTypedQuantity.TryReadLast(raw[countableFirstPrefix..], out var finalCount, out var countableFirstText))
-                            failure = $"a countable and final canonical positive Int32 quantity are required for: {raw}";
+                            failure = $"a countable and final canonical nonnegative Int32 quantity are required for: {raw}";
                         else
                         {
                             var countableFirstIdentity = RequirementCatalogueLanguage.NormalizeIdentification(countableFirstText);
@@ -558,7 +560,7 @@ internal static class RoomGraphRequirementTranslator
                     if (slot.Role == "quantity")
                     {
                         if (!RequirementOperandSyntax.TryQuantity(parts[index], slot.Optional, out var quantity))
-                        { failure = $"invalid or missing canonical positive Int32 quantity: {parts[index]}"; break; }
+                        { failure = $"invalid or missing canonical nonnegative Int32 quantity: {parts[index]}"; break; }
                         identities.Add(parts[index].Trim());
                         combinations = combinations.Select(combination => (combination.Arguments with { Quantity = quantity }, combination.Operands)).ToArray();
                         continue;

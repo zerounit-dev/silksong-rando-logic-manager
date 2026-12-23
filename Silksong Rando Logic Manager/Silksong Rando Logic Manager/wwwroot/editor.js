@@ -1411,7 +1411,10 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
       const expandedRequirementEditor = x => x instanceof HTMLTextAreaElement && x.matches("[data-v2-requirements-expanded-editor]");
        const identify = text => String(text).toLowerCase().replace(/[^\p{L}\p{Nd}\s]/gu, "").replace(/\s+/g, " ").trim();
        const sq1Syntax = "{difficulty} {predicate} [{soul}] {quantity?}";
+       const dod1Syntax = "{difficulty} {predicate} [{direction?}]";
        const minSoulQuantityCuts = 2; // Difficulty, predicate and Soul; quantity may be omitted.
+       const minDifficultyDirectionCuts = 1; // Difficulty and predicate; Direction may be omitted.
+       const usesServerOperandView = syntax => syntax===sq1Syntax||syntax===dod1Syntax;
        // .NET char/Rune.IsWhiteSpace: NEL is whitespace, BOM/FEFF is not.
        const serverSpace = character => /[\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]/u.test(character);
        const legacySpace = character => /\s/u.test(character);
@@ -1441,21 +1444,22 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
             matches.uniqueDefinition=matches.length===1?definition:matches.uniqueDefinition===definition?definition:null;
         };
          const compileRequirementView = (context,space,normalize) => {
-               const roomsByReference=new Map(),checksByName=new Map(),checksByRoom=new Map(),itemAliases=new Map(),countableAliases=new Map(),soulAliases=new Map(),crestAliases=new Map(),methodAliases=new Map(),predicateAliasesByFirstToken=new Map(),predicateAliases=[],sq1Predicates=[];
+               const roomsByReference=new Map(),checksByName=new Map(),checksByRoom=new Map(),itemAliases=new Map(),countableAliases=new Map(),soulAliases=new Map(),crestAliases=new Map(),methodAliases=new Map(),predicateAliasesByFirstToken=new Map(),predicateAliases=[],sq1Predicates=[],dod1Predicates=[];
              for(const room of context.rooms||[])addRequirementLookup(roomsByReference,normalize(room.referenceId),room);
              for(const check of context.checks||[]){const name=normalize(check.friendlyName);addRequirementLookup(checksByName,name,check);let roomChecks=checksByRoom.get(check.roomId);if(!roomChecks){roomChecks=new Map();checksByRoom.set(check.roomId,roomChecks);}addRequirementLookup(roomChecks,name,check);}
                for(const [rows,map] of [[context.items,itemAliases],[context.countables,countableAliases],[context.souls,soulAliases],[context.crests,crestAliases],[context.methods,methodAliases]])
                  for(const row of rows||[])for(const alias of row.aliases||[])addFriendlyNameAliasLookup(map,normalize(alias),row);
                for(const predicate of context.predicates||[])for(const alias of predicate.aliases||[]){
-                   const sq1=predicate.inputSyntax===sq1Syntax;
-                   if(sq1&&space===legacySpace)continue;
+                   const input=predicate.inputSyntax;
+                   if(space===legacySpace&&usesServerOperandView(input))continue;
                    const normalized=normalize(alias),tokens=normalized?normalized.split(" "):[];
                    if(!tokens.length)continue;
                    const candidate={predicate,tokens,normalizedAlias:normalized};
-                   if(sq1)sq1Predicates.push(candidate);
+                   if(input===sq1Syntax)sq1Predicates.push(candidate);
+                   else if(input===dod1Syntax)dod1Predicates.push(candidate);
                    else {addRequirementLookup(predicateAliasesByFirstToken,tokens[0],candidate);predicateAliases.push(candidate);}
                }
-                return {space,normalize,roomsByReference,checksByName,checksByRoom,itemAliases,countableAliases,soulAliases,crestAliases,methodAliases,predicateAliasesByFirstToken,predicateAliases,sq1Predicates};
+                return {space,normalize,roomsByReference,checksByName,checksByRoom,itemAliases,countableAliases,soulAliases,crestAliases,methodAliases,predicateAliasesByFirstToken,predicateAliases,sq1Predicates,dod1Predicates};
          };
           // Match the server's trimmed ordinal-ignore-case policy, not the
           // requirement vocabulary's punctuation-insensitive identification.
@@ -1472,7 +1476,7 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
               return key;
           };
           const compileRequirementsLookups = context => {
-              const server=(context.predicates||[]).some(predicate=>predicate.inputSyntax===sq1Syntax)
+              const server=(context.predicates||[]).some(predicate=>usesServerOperandView(predicate.inputSyntax))
                   ?compileRequirementView(context,serverSpace,identifyServer):null;
               let postfixView=server;
               return {
@@ -1538,7 +1542,8 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
              const seePositions=[];
              for(let at=source.indexOf("SEE");at>=0;at=source.indexOf("SEE",at+3))
                  if(wordAtIn(source,"SEE",at))seePositions.push(at);
-             let ordinary,postfix;
+             const trackOpaque=seePositions.length>0;
+             let postfix;
              const exposesSee = ({opaque}) => {
                  let range=0;
                  return seePositions.some(at=>{
@@ -1546,36 +1551,36 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
                      return range===opaque.length||opaque[range].start>at||opaque[range].end<at+3;
                  });
              };
-             if(seePositions.length){
+             if(trackOpaque){
                  postfix=parseRequirementsV2WithSpace(source,roomId,serverSpace,true,true,archivedLookups);
                  if(exposesSee(postfix)){
                      if(!postfix.sawSee)postfix.danger=true;
                      return postfix;
                  }
-                 ordinary=parseRequirementsV2WithSpace(source,roomId,legacySpace,false,true,archivedLookups);
-                 // A plausible legacy dependency name is not proof of an
-                 // opaque keyword. A disagreement cannot authorize fallback.
-                 if(exposesSee(ordinary))return {...postfix,danger:true};
-             }else ordinary=parseRequirementsV2WithSpace(source,roomId,legacySpace);
-            if(!ordinary.boundaryDifference)return ordinary;
-            // Only an actual divergent expression boundary can require another walk.
-            // If neither walk finds SQ1, retain the legacy expression result.
-             const server=parseRequirementsV2WithSpace(source,roomId,serverSpace,false,seePositions.length>0,archivedLookups);
-             if(!ordinary.usedSq1&&!server.usedSq1)return ordinary;
-             return postfix&&exposesSee(server)?{...postfix,danger:true}:server;
+             }
+             let ordinary=parseRequirementsV2WithSpace(source,roomId,legacySpace,false,trackOpaque,archivedLookups);
+             if(ordinary.boundaryDifference){
+                 // Either walk can find participation by a server-lexical shape;
+                 // a divergent gap alone must not replace legacy expression paint.
+                 const server=parseRequirementsV2WithSpace(source,roomId,serverSpace,false,trackOpaque,archivedLookups);
+                 if(ordinary.usedServerOperands||server.usedServerOperands)ordinary=server;
+             }
+             // Only the selected ordinary walk can confirm that every SEE
+             // was opaque. Disagreement must not authorize fallback.
+             return postfix&&exposesSee(ordinary)?{...postfix,danger:true}:ordinary;
         };
          const parseRequirementsV2WithSpace = (source, roomId, expressionSpace, seeMode=false, trackOpaque=false, archivedLookups=null) => {
            const spans=[], attachments=[], opaque=[], add=(text,cls="")=>spans.push([text,cls]); let danger=false, at=0, stopped=false;
-          const serverView=requirementsLookups.server,hasSq1=!!serverView?.sq1Predicates.length;
-          let usedSq1=false,boundaryDifference=false,sawSee=false;
+          const serverView=requirementsLookups.server;
+          let usedServerOperands=false,boundaryDifference=false,sawSee=false;
          const mark=(text,cls="requirements-malformed")=>{danger=true;add(text,cls);};
           const wordAt=(word,index)=>wordAtIn(source,word,index);
                 const syntax = { only:"{predicate}", optional:"{difficulty?} {predicate}", required:"{difficulty} {predicate}", direction:"{predicate} [{direction}]", optionalDirection:"{predicate} [{direction?}]", item:"{predicate} {item}", check:"{predicate} {check}", quantity:"{predicate} {quantity}", difficultySoul:"{difficulty} {predicate} [{soul}]", soul:"{predicate} [{soul}]", countable:"{predicate} {quantity} {countable}", countableFirst:"{predicate} {countable} {quantity}", crestDirection:"[{crest}] {predicate} {direction}", difficultyCrest:"{difficulty} [{crest}] {predicate}", optionalCrestDirection:"[{crest?}] {predicate} {direction}", difficultyOptionalCrest:"{difficulty} [{crest?}] {predicate}", difficultyMethod:"{difficulty} [{method}] {predicate}" };
              const quantityShapes = ["{predicate} {quantity?}", "{predicate} [{direction}] {quantity?}", "{difficulty} {predicate} {quantity?}", "{difficulty} {predicate} {quantity}", "{difficulty} [{method}] {predicate} {quantity?}", "{predicate} [{direction?}] {quantity?}", "{difficulty} [{crest}] {predicate} {quantity?}", sq1Syntax];
-            const requiredOperandShapes = ["{predicate} [{method}]", "{difficulty} {predicate} [{direction}]"];
-            const operandShapes=new Map([...Object.values(syntax).filter(pattern=>pattern.includes("[")),...quantityShapes,...requiredOperandShapes].map(pattern=>[pattern,pattern.split(" ").map(marker=>({role:marker.replace(/[\[\]{}?]/gu,""),optional:marker.includes("?"),list:marker.startsWith("[")}))]));
+            const additionalOperandShapes = ["{predicate} [{method}]", "{difficulty} {predicate} [{direction}]", dod1Syntax];
+            const operandShapes=new Map([...Object.values(syntax).filter(pattern=>pattern.includes("[")),...quantityShapes,...additionalOperandShapes].map(pattern=>[pattern,pattern.split(" ").map(marker=>({role:marker.replace(/[\[\]{}?]/gu,""),optional:marker.includes("?"),list:marker.startsWith("[")}))]));
             // Composed final Quantity is raw syntax: optional omission, N, or separate plain x/X N.
-           // Keep the old normalized/unbounded quantity and Countable paths untouched.
+           // Legacy Quantity only uses normalized/unbounded digits; Countable has no marker.
            const rawChunks = (text,space) => {
                if(space===legacySpace)return [...text.matchAll(/\S+/gu)].map(match=>({start:match.index,end:match.index+match[0].length}));
                const chunks=[],end=text.length;
@@ -1595,7 +1600,7 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
                 const spelling=token=>raw.slice(token.start,token.end);
                 if(tokens.length!==1&&(tokens.length!==2||!/^[xX]$/u.test(spelling(tokens[0]))))return null;
                 const number=tokens.at(-1),token=spelling(number),start=part.start+number.start;
-                if(!/^[1-9][0-9]*$/u.test(token)||Number(token)>2147483647)return null;
+                if(!/^(?:0|[1-9][0-9]*)$/u.test(token)||Number(token)>2147483647)return null;
                 return {identity:raw,roles:[{start,end:start+token.length,className:"requirements-quantity"}]};
            };
            const difficulty = new Set(["easy","medium","hard","cbt","intended"]), direction = new Set(["left","right","up","down","both","either","any","all"]);
@@ -1677,9 +1682,9 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
               }
               return entries;
           };
-           const positionedSq1Predicates = ({tokenized,cuts},view) => {
+           const positionedServerPredicate = ({tokenized,cuts},view) => {
                const {text}=tokenized,{space,normalize}=view;
-               const aliases=new Set(view.sq1Predicates.map(candidate=>candidate.normalizedAlias));
+               const aliases=new Set([...view.sq1Predicates,...view.dod1Predicates].map(candidate=>candidate.normalizedAlias));
                const ends=[...cuts,text.length];
                const isPredicate=(start,end)=>{
                    const raw=text.slice(start,end);
@@ -1770,7 +1775,7 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
                 const start=argumentStart(text,prefixEnd,view.space),tail=text.slice(start),chunks=rawChunks(tail,view.space);
                 if(chunks.length<2)return null;
                 const quantity=countableFirst?chunks.at(-1):chunks[0],token=tail.slice(quantity.start,quantity.end);
-                if(!/^[1-9][0-9]*$/u.test(token)||Number(token)>2147483647)return null;
+                if(!/^(?:0|[1-9][0-9]*)$/u.test(token)||Number(token)>2147483647)return null;
                 const countableStart=countableFirst?start:start+chunks[1].start;
                 const countableEnd=countableFirst?start+chunks.at(-2).end:text.length;
                 const counted={start:countableStart,end:countableEnd,className:"requirements-countable"};
@@ -1800,10 +1805,10 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
                         if(argument)for(const row of view.countableAliases.get(argument.identity)||[])complete.push({type:"non-check",roles:argument.roles});
                         incomplete=true;
                     }
-                    // Keep the old normalized positive-quantity grammar; Countable and
+                    // Quantity only allows normalized 0 or the existing positive digit spelling; Countable and
                     // composed quantity take raw chunks with the selected whitespace.
                     if(input===syntax.quantity){
-                        if(/^[1-9][0-9]*$/u.test(restNorm))complete.push({type:"non-check",argumentStart:argumentStart(text,match.prefixEnd,space),argumentEnd:text.length,className:"requirements-quantity"});
+                        if(/^(?:0|[1-9][0-9]*)$/u.test(restNorm))complete.push({type:"non-check",argumentStart:argumentStart(text,match.prefixEnd,space),argumentEnd:text.length,className:"requirements-quantity"});
                         else incomplete=true;
                     }
                     if(input===syntax.item){
@@ -1834,50 +1839,73 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
                  const structural=!!text&&validListStructure(text,view.space);
                  return {range,tokenized:tokenizeAtom(text,view),structural,cuts:structural?operandCuts(text,view.space):[]};
              };
-             const describeAtom = (analysis,view,sq1,nonCheckOnly=false) => {
+             const serverOperandCandidates = (analysis,view) => {
+                 const assess=(aliases,minCuts)=>analysis?.structural&&aliases.length&&analysis.cuts.length>=minCuts
+                     ?operandCandidates(analysis,view,aliases,false):null;
+                 return {
+                     sq1:assess(view.sq1Predicates,minSoulQuantityCuts),
+                     dod1:assess(view.dod1Predicates,minDifficultyDirectionCuts)
+                 };
+             };
+             const hasServerCompletion = scoped => !!(scoped?.sq1?.complete.length||scoped?.dod1?.complete.length);
+             const successfulCandidate = candidate => candidate.type!=="dependency"||candidate.resolved;
+             const describeAtom = (analysis,view,scoped,nonCheckOnly=false) => {
                  if(!analysis.structural)return {complete:[],structuralFailure:true};
                  const {tokenized}=analysis;
                  const operands=operandCandidates(analysis,view,view.predicateAliases,!nonCheckOnly);
                  const ordinary=ordinaryCandidates(tokenized,view,nonCheckOnly);
                  // Keep unresolved check candidates for legacy guidance, but not
-                 // as competitors against a successful whole SQ1 application.
-                 const competitors=sq1?.complete.length
-                     ?ordinary.complete.filter(candidate=>candidate.type!=="dependency"||candidate.resolved)
+                 // as competitors against a successful whole SQ2 or DOD1 application.
+                 const competitors=hasServerCompletion(scoped)
+                     ?ordinary.complete.filter(successfulCandidate)
                      :ordinary.complete;
-                 return {complete:[...operands.complete,...competitors,...(sq1?.complete||[])],
+                 return {complete:[...operands.complete,...competitors,...(scoped?.sq1?.complete||[]),...(scoped?.dod1?.complete||[])],
                      incomplete:operands.incomplete||ordinary.incomplete,
                      malformedScope:ordinary.malformed,forbiddenGlobal:ordinary.forbiddenGlobal,
-                     rejectedAllocation:operands.rejectedAllocation||sq1?.rejectedAllocation};
+                     rejectedAllocation:operands.rejectedAllocation||scoped?.sq1?.rejectedAllocation||scoped?.dod1?.rejectedAllocation};
              };
-             const completeNonCheck = (raw,view,onlySq1=false) => {
+             const completeNonCheck = (raw,view) => {
                  const analysis=analyzeAtom(raw,view);
-                 if(!analysis.structural)return false;
-                 const sq1=analysis.cuts.length>=minSoulQuantityCuts&&operandCandidates(analysis,view,view.sq1Predicates,false).complete.length>0;
-                 return sq1||!onlySq1&&describeAtom(analysis,view,null,true).complete.length>0;
+                 if(!analysis.structural)return null;
+                 const scoped=serverOperandCandidates(analysis,view);
+                 if(scoped.dod1?.complete.length)return "dod1";
+                 if(scoped.sq1?.complete.length)return "sq2";
+                 return describeAtom(analysis,view,null,true).complete.length?"legacy":null;
              };
-             const adjacentCompleteOperands = ({tokenized,cuts},view,requireSq1=false) => {
+             const adjacentCompleteOperands = ({tokenized,cuts},view,requireServerOperand=false) => {
                  const {text}=tokenized;
+                 const minCuts=view.dod1Predicates.length?minDifficultyDirectionCuts:minSoulQuantityCuts;
+                 let pair=null;
                  for(const [index,cut] of cuts.entries()){
-                     const left=text.slice(0,cut),right=text.slice(argumentStart(text,cut,view.space));
-                     if(!requireSq1){
-                         if(completeNonCheck(left,view)&&completeNonCheck(right,view))return true;
-                     }else if(index>=minSoulQuantityCuts&&completeNonCheck(left,view,true)&&completeNonCheck(right,view) ||
-                         cuts.length-index-1>=minSoulQuantityCuts&&completeNonCheck(right,view,true)&&completeNonCheck(left,view))return true;
+                     if(requireServerOperand&&index<minCuts&&cuts.length-index-1<minCuts)continue;
+                     const left=completeNonCheck(text.slice(0,cut),view);
+                     if(!left)continue;
+                     const right=completeNonCheck(text.slice(argumentStart(text,cut,view.space)),view);
+                     if(!right)continue;
+                     if(left==="dod1"||right==="dod1")return "dod1";
+                     if(!requireServerOperand||left!=="legacy"||right!=="legacy"){
+                         pair="other";
+                         if(!view.dod1Predicates.length)break;
+                     }
                  }
-                 return false;
+                 return pair;
              };
+                // Only a proven DOD1 pair can displace unresolved whole-check
+                // guidance; keep all genuine whole competitors and scope facts.
+                const preferDod1Pair = (outcome,pair) => pair==="dod1"
+                    ?{...outcome,complete:outcome.complete.filter(successfulCandidate)}:outcome;
                 const canAttach = ({complete}) => complete.length===1
-                    &&(complete[0].type!=="dependency"||complete[0].resolved);
+                    &&successfulCandidate(complete[0]);
                 let atomCanAnnotate=false;
                 const atom = original => {
                   const legacyView=requirementsLookups;
-                  const render = (analysis,outcome,view,diagnosis,sq1=null) => {
+                  const render = (analysis,outcome,view,diagnosis,scoped=null,actualArchive=false) => {
                      if(trackOpaque){
-                         // Archived legacy paint intentionally lacks dependency
-                         // facts, but proving opacity still requires a real atom.
+                         // Legacy/SQ2 ordinary archive paint remains cleared.
+                         // Only that path needs a separate real opacity check.
                          const actual=view.space===legacySpace?archivedLookups:archivedLookups?.server;
-                         atomCanAnnotate=canAttach(!seeMode&&actual
-                             ?describeAtom(analysis,actual,sq1):outcome);
+                         atomCanAnnotate=canAttach(!actualArchive&&actual
+                             ?describeAtom(analysis,actual,scoped):outcome);
                      }
                      const {range}=analysis;
                     if(range.start)add(original.slice(0,range.start));
@@ -1885,9 +1913,9 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
                      if(complete.length===1){
                          const candidate=complete[0];
                          if(candidate.type==="dependency"){
-                             // Clearing both room and check lookups makes every
-                             // dependency argument unresolved for archive paint.
-                             renderDependency(raw,seeMode&&archivedLookups
+                             // When selection used real archive facts, mute only
+                             // the displayed dependency, not its eligibility.
+                             renderDependency(raw,actualArchive
                                  ?{...candidate,className:"requirements-unresolved"}:candidate,view.space);
                          }
                         else if(candidate.type==="non-check")renderNonCheck(raw,candidate);
@@ -1905,35 +1933,44 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
                      if(guidance||outcome.incomplete)return "requirements-incomplete";
                       return outcome.rejectedAllocation?"requirements-malformed":"requirements-unknown";
                   };
+                  const renderShared = (analysis,view,scoped,pair=null) => {
+                      // A whole DOD1 match or proven DOD1 pair owns archive
+                      // adjudication using actual facts. The postfix view is
+                      // already actual. Neither decision depends on the paint.
+                      const actualArchive=!!archivedLookups&&(seeMode||scoped.dod1?.complete.length>0||pair==="dod1");
+                      const owner=actualArchive&&!seeMode?archivedLookups.server:view;
+                      const whole=describeAtom(analysis,owner,scoped);
+                      if(seeMode&&(!whole.complete.length||owner.dod1Predicates.length&&whole.complete.some(candidate=>!successfulCandidate(candidate))))
+                          pair=adjacentCompleteOperands(analysis,owner);
+                      const outcome=preferDod1Pair(whole,pair);
+                      const known=render(analysis,outcome,owner,sharedDiagnosis(outcome,pair,false),scoped,actualArchive);
+                      return seeMode?canAttach(outcome):known;
+                  };
                   if(seeMode){
                       // Use one server-space assessment for both operand
                       // completion and paint. Legacy guidance cannot veto it.
                       const view=requirementsLookups.postfixView(),analysis=analyzeAtom(original,view);
-                      const sq1=analysis.cuts.length>=minSoulQuantityCuts
-                          ?operandCandidates(analysis,view,view.sq1Predicates,false):null;
-                      const outcome=describeAtom(analysis,view,sq1);
-                      render(analysis,outcome,view,sharedDiagnosis(outcome,
-                          !outcome.complete.length&&adjacentCompleteOperands(analysis,view),false));
-                       return canAttach(outcome);
+                      return renderShared(analysis,view,serverOperandCandidates(analysis,view));
                   }
-                 const server=hasSq1?analyzeAtom(original,serverView):null;
-                 const sq1=server?.cuts.length>=minSoulQuantityCuts?operandCandidates(server,serverView,serverView.sq1Predicates,false):null;
+                 const server=serverView?analyzeAtom(original,serverView):null;
+                 const scoped=server&&serverOperandCandidates(server,serverView);
+                 const whole=hasServerCompletion(scoped);
                  // Eligibility is independent of the winning diagnostic. A proven
                  // pair can nominate a view whose whole candidate then wins.
-                 const pair=!!sq1&&!sq1.complete.length&&adjacentCompleteOperands(server,serverView,true);
-                 if(sq1?.complete.length||pair){
-                     usedSq1=true;
-                     const outcome=describeAtom(server,serverView,sq1);
-                      return render(server,outcome,serverView,sharedDiagnosis(outcome,pair,false),sq1);
+                 const pair=server?.structural&&!scoped.dod1?.complete.length&&(!whole||serverView.dod1Predicates.length)
+                     ?adjacentCompleteOperands(server,serverView,true):null;
+                 if(whole||pair){
+                     usedServerOperands=true;
+                     return renderShared(server,serverView,scoped,pair);
                  }
                  const legacy=analyzeAtom(original,legacyView);
                  const outcome=describeAtom(legacy,legacyView,null);
-                 if(server?.structural&&!outcome.complete.length&&positionedSq1Predicates(server,serverView)){
-                     const shared=describeAtom(server,serverView,sq1);
+                 if(server?.structural&&!outcome.complete.length&&positionedServerPredicate(server,serverView)){
+                     const shared=describeAtom(server,serverView,scoped);
                      const diagnosis=sharedDiagnosis(shared,false,true);
                      if(!shared.complete.length&&diagnosis==="requirements-incomplete"){
-                         usedSq1=true;
-                          return render(server,shared,serverView,diagnosis,sq1);
+                         usedServerOperands=true;
+                          return render(server,shared,serverView,diagnosis,scoped);
                      }
                  }
                  // Preserve the historical precedence for standalone older forms.
@@ -1947,7 +1984,7 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
             let operandStart=0, operandEnd=0;
             while(at<source.length){
              const gapStart=at;
-             if(hasSq1&&expressionSpace===legacySpace&&!boundaryDifference&&(legacySpace(source[at])||serverSpace(source[at]))){
+             if(serverView&&expressionSpace===legacySpace&&!boundaryDifference&&(legacySpace(source[at])||serverSpace(source[at]))){
                  let next=at,different=false;
                  while(next<source.length&&(legacySpace(source[next])||serverSpace(source[next]))){
                      if(legacySpace(source[next])!==serverSpace(source[next]))different=true;
@@ -2055,8 +2092,8 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
                  // If a renderer cannot preserve it, show the source, not a
                  // broken overlay or attachment offsets for the broken paint.
                  if(trackOpaque&&spans.map(([text])=>text).join("")!==source)
-                     return {spans:[[source,"requirements-malformed"]],attachments:[],opaque,danger:true,usedSq1,boundaryDifference,sawSee};
-                 return {spans,attachments,opaque,danger,usedSq1,boundaryDifference,sawSee};
+                     return {spans:[[source,"requirements-malformed"]],attachments:[],opaque,danger:true,usedServerOperands,boundaryDifference,sawSee};
+                 return {spans,attachments,opaque,danger,usedServerOperands,boundaryDifference,sawSee};
             } catch { throw new Error("Requirements highlighter failed."); }
       };
         const rawRequirements = (layer,value) => { const target=layer?.querySelector?.("[data-v2-requirements-highlight]");if(target){target.replaceChildren();target.textContent=value;}layer?.removeAttribute?.("data-v2-requirements-highlight-ready");layer?.classList?.remove("requirements-parser-danger");if(layer?.matches?.(".requirements-inline-layer"))layer.closest("td")?.classList.remove("requirements-parser-danger"); };
@@ -2331,6 +2368,7 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
        let roomHeaderOwner = null;
         let roomInteraction = 0;
         const roomComposing = new Set();
+        const subroomCompositions = new WeakMap();
         let roomCompositionRetired = false;
         let roomCompositionContinuation = 0;
         const composingRoomField = field => !roomCompositionRetired && (roomComposing.has(field)
@@ -2344,13 +2382,25 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
           if (c && field.dataset[c.client]) return { kind, client: field.dataset[c.client], field: field.dataset[c.field] };
           return field?.dataset?.v2HeaderField ? { kind: "header", client: "", field: field.dataset.v2HeaderField } : null;
       };
-      const nativeKey = identity => JSON.stringify([identity.kind, identity.client, identity.field]);
+       const nativeKey = identity => JSON.stringify([identity.kind, identity.client, identity.field]);
+       const subroomReferenceField = identity => identity.kind === "subroom" && identity.field === "reference";
+       const roomSubroomReference = field => {
+           const identity = nativeIdentity(field);
+           return identity !== null && subroomReferenceField(identity);
+       };
+       const settleSubroomComposition = (field, composition) => {
+           if (subroomCompositions.get(field) !== composition) return;
+           roomComposing.delete(field);
+           observeRoomNative(field);
+       };
       const roomAliasField = field => field instanceof HTMLInputElement && field.hasAttribute("data-v3-room-alias-initial");
-      const projectRoomAlias = value => value.replace(/[\r\n]/g, "");
+       const projectRoomTextInput = value => value.replace(/[\r\n]/g, "");
       const nativeValue = field => activeRequirement?.inline === field && activeRequirement.proxy && !field.disabled && !field.readOnly
           ? activeRequirement.proxy.value : field instanceof HTMLInputElement && field.type === "checkbox" ? String(field.checked) : field.value;
        const nativeInitialValue = field => field instanceof HTMLInputElement && field.type === "checkbox" ? String(field.defaultChecked)
-           : field instanceof HTMLSelectElement ? ([...field.options].find(option => option.defaultSelected)?.value ?? field.options[0]?.value ?? "") : field.defaultValue;
+           : field instanceof HTMLSelectElement ? ([...field.options].find(option => option.defaultSelected)?.value ?? field.options[0]?.value ?? "")
+           : field instanceof HTMLInputElement && field.dataset.v3RoomTextInitial !== undefined
+               ? projectRoomTextInput(field.dataset.v3RoomTextInitial) : field.defaultValue;
        const writeRoomNativeValue = (field,value) => {
            if(field instanceof HTMLInputElement&&field.type==="checkbox"){field.checked=value==="true";return;}
            const identity=nativeIdentity(field);
@@ -2361,13 +2411,14 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
            }
            field.value=value;
        };
-       const observeRoomNative = (field, nativeEvent = false, settledInput = false) => {
+        const observeRoomNative = (field, nativeEvent = false, settledInput = false) => {
           if (!roomProjectionEnabled || !control(field) || !root.contains(field)) return null;
           const identity = nativeIdentity(field);
           if (!identity) return null;
             const key = nativeKey(identity), prior = roomNative.get(key);
             // Installation can retire a field before Razor removes its old DOM.
             if (retiredRoomNative.has(key)) return null;
+           const subroomReference = subroomReferenceField(identity);
            const alias = roomAliasField(field), composing = composingRoomField(field);
            const initial = alias ? field.dataset.v3RoomAliasInitial : nativeInitialValue(field);
            // A section transfer/visibility change may recreate a DOM control while
@@ -2376,21 +2427,51 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
            // a value already edited away from that frame wins instead.
            if (!roomNativeElements.has(field)) {
                roomNativeElements.add(field);
-                 if (prior && !nativeEvent && !composing && nativeValue(field) === (alias ? projectRoomAlias(initial) : initial)) {
-                   writeRoomNativeValue(field,prior.value);
+                 if (prior && !nativeEvent && !composing && nativeValue(field) === (alias ? projectRoomTextInput(initial) : initial)) {
+                    writeRoomNativeValue(field,prior.subroomMirrorPreview ?? prior.value);
                }
            }
-           let value = nativeValue(field);
+            let value = nativeValue(field);
+            let preview = subroomReference ? prior?.subroomMirrorPreview : null;
+            const referenceInput = subroomReference && settledInput;
+            const closed = subroomReference && prior?.subroomMirrorClosed === true;
+            const composition = subroomReference && !roomCompositionRetired ? subroomCompositions.get(field) : null;
+            const compositionUnchanged = composition && !composing && value === composition.display;
+            let editedOverPreview = false;
+            if (subroomReference && composing) {
+                // No provisional input can replace the authored generation or its
+                // preview, even when a different cell captures the whole row.
+                value = prior?.value ?? initial;
+            } else if (compositionUnchanged) {
+                value = composition.replacement ?? prior?.value ?? initial;
+                if (closed || preview == null) {
+                    if (nativeValue(field) !== value) writeRoomNativeValue(field, value);
+                    preview = null;
+                }
+            } else if (preview != null) {
+                if (referenceInput || value !== preview) {
+                    preview = null;
+                    editedOverPreview = true;
+                } else {
+                    value = prior.value;
+                    if (closed) {
+                        writeRoomNativeValue(field, value);
+                        preview = null;
+                    }
+                }
+            }
+            if (composition && !composing) subroomCompositions.delete(field);
            if (alias) {
                // Keep the exact installed/initial Alias in the native frame until
                // an edit, even though the text input strips CR/LF from its value.
                // During IME retain the last settled value and generation, not the
                // provisional string (including on a boundary from another field).
                const baseline = prior?.value ?? initial;
-               if (composing || !settledInput && value === projectRoomAlias(baseline)) value = baseline;
+               if (composing || !settledInput && value === projectRoomTextInput(baseline)) value = baseline;
            }
            if(field instanceof HTMLSelectElement)for(const option of field.querySelectorAll("option[data-v3-room-unknown]"))if(option.value!==value)option.remove();
-           const state = { ...identity, value, generation: prior ? prior.generation + (prior.value === value ? 0 : 1) : (initial === value ? 0 : 1), composing };
+            const state = { ...identity, value, generation: prior ? prior.generation + (!compositionUnchanged && (prior.value !== value || editedOverPreview) ? 1 : 0) : (initial === value ? 0 : 1), composing };
+            if (subroomReference) Object.assign(state, { subroomMirrorPreview: preview ?? null, subroomMirrorClosed: closed });
           roomNative.set(key, state);
           return state;
       };
@@ -2408,7 +2489,7 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
            // Include them in preflight and the next atomic authoritative install.
            return [...roomNative.values()];
       };
-       const installRoomNative = (patches, requireCompositionIdle) => {
+        const installRoomNative = (patches, requireCompositionIdle, subroomAuthoritative = false) => {
            if (disposed || !roomProjectionEnabled || !Array.isArray(patches) || typeof requireCompositionIdle !== "boolean") throw new Error("The room native installation is unavailable.");
           const desired = new Map();
           for (const patch of patches) {
@@ -2429,13 +2510,21 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
                const current = observeRoomNative(field);
                if (!current) continue;
                const patch = desired.get(nativeKey(current));
-               if (!patch || current.composing || current.generation !== patch.generation) continue;
-              if (current.value === patch.value) continue;
+                if (!patch || current.generation !== patch.generation) continue;
+               const subroomReference = subroomReferenceField(current);
+               if (current.composing) {
+                   const composition = subroomReference ? subroomCompositions.get(field) : null;
+                   if (composition && subroomAuthoritative) composition.replacement = patch.value;
+                   continue;
+               }
+               const display = subroomReference && !patch.subroomMirrorClosed
+                   ? current.subroomMirrorPreview ?? patch.value : patch.value;
+               if (subroomReference ? nativeValue(field) === display : current.value === patch.value) continue;
               const focused = activeRequirement?.inline === field && activeRequirement.proxy ? activeRequirement.proxy : field;
               const selection = document.activeElement === focused && (focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement)
                   ? { start: focused.selectionStart, end: focused.selectionEnd, direction: focused.selectionDirection } : null;
-               writeRoomNativeValue(field,patch.value);
-              roomNative.set(nativeKey(current), { ...current, value: patch.value });
+                writeRoomNativeValue(field,display);
+               roomNative.set(nativeKey(current), { ...current, value: patch.value });
               if (activeRequirement?.inline === field) {
                   activeRequirement.value = patch.value;
                   if (activeRequirement.proxy) activeRequirement.proxy.value = patch.value;
@@ -2455,7 +2544,14 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
            for (const [key, patch] of desired) {
                retiredRoomNative.delete(key);
                const current = roomNative.get(key);
-                if (!current || !current.composing && current.generation === patch.generation) roomNative.set(key, { ...patch, composing: false });
+                 if (subroomReferenceField(patch)) {
+                     if (current && current.generation !== patch.generation) continue;
+                     // Close the hook before Razor removes it. Install the new
+                     // baseline under IME only if the composition settles unchanged.
+                     const composing = current?.composing === true;
+                     const preview = !patch.subroomMirrorClosed || composing ? current?.subroomMirrorPreview : null;
+                     roomNative.set(key, { ...patch, value: composing ? current.value : patch.value, composing, subroomMirrorPreview: preview ?? null });
+                 } else if (!current || !current.composing && current.generation === patch.generation) roomNative.set(key, { ...patch, composing: false });
            }
             for (const [key,current] of roomNative) if (!desired.has(key) && !current.composing) { roomNative.delete(key); retiredRoomNative.add(key); }
            return snapshotRoomNative();
@@ -2531,7 +2627,7 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
       };
             const keydown = event => { if(!owned(event)||typeof event.key!=="string")return; const field=event.target;if(expandedRequirementEditor(field)){refreshRequirementAccess(activeRequirement);if(event.key==="Tab"||event.key==="Escape"){event.preventDefault();event.stopImmediatePropagation();closeRequirements(true);}return;}if(field.disabled||field.readOnly)return; const kind=kindOf(field); if(!kind||!control(field))return; if(event.key==="Tab"){if(field.value?.length>0)tabSources.add(field);return;} if(!event.key.startsWith("Arrow")||field instanceof HTMLSelectElement||(field instanceof HTMLInputElement&&field.type==="checkbox"))return;
                 const composingKey = event.isComposing===true || event.keyCode===229;
-                if(requirementEditor(field)&&composingKey || roomProjectionEnabled&&roomAliasField(field)&&(composingKey||composingRoomField(field)))return;
+                if(requirementEditor(field)&&composingKey || roomProjectionEnabled&&(roomAliasField(field)||roomSubroomReference(field))&&(composingKey||composingRoomField(field)))return;
                 const c=config(kind), owner=owners[kind], direction=event.key.slice(5).toLowerCase(), suffix=`${direction[0].toUpperCase()}${direction.slice(1)}`, encoded=data(field,kind,suffix); if(!encoded||!caretAtBoundary(field,event.key)||!owner?.invokeMethodAsync)return; const [row,target]=encoded.split("|"), latent=data(field,kind,`${suffix}Latent`)==="true"; if(!row||!target||(!latent&&!root.querySelector(`#editor-row-${row}-${target}`)))return; event.preventDefault();event.stopImmediatePropagation(); const args=[c.method,field.dataset[c.client],field.dataset[c.field],direction,field.value];dispatchBoundary(kind,owner,args).catch(()=>{}); };
          const pointerdown = event => { pointerRequirementCaret=null;if(!owned(event)||event.isPrimary!==true||event.button!==0)return;const inline=event.target;if(requirementEditor(inline))pointerRequirementCaret={id:inline.id,pointerId:event.pointerId,offset:pointerSourceOffset(inline,event)}; };
          const pointercancel = () => { pointerRequirementCaret=null; };
@@ -2577,15 +2673,38 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
             scene.explicitLayerIntent(kind, match[3], row.dataset.v2RowAnnotationId);
         };
     const dragend=()=>{if(drag)clear(drag.kind);drag=null;};
-         const input=event=>{
-             const field=event.target;
-              if(owned(event)&&friendlyNameEditor(field))renderFriendlyName(field);
-             if(owned(event)&&!field.disabled&&!field.readOnly&&(field instanceof HTMLInputElement||field instanceof HTMLTextAreaElement)&&field.dataset.v2ChildMirrorTarget){
-                 const target=root.querySelector(`#${CSS.escape(field.dataset.v2ChildMirrorTarget)}`);
-                 if(target instanceof HTMLInputElement&&!target.disabled&&!target.readOnly&&field.closest("tr")?.contains(target))target.value=field.value;
-             }
-               if(expandedRequirementEditor(field)){if(activeRequirement?.proxy===field&&synchronizeRequirement(activeRequirement))observeRoomNative(activeRequirement.inline,true);return;}
-               if(owned(event)){observeRoomNative(field,true,!event.isComposing && !event.inputType?.includes("Composition"));if(field.dataset?.v2ChildMirrorTarget)observeRoomNative(root.querySelector(`#${CSS.escape(field.dataset.v2ChildMirrorTarget)}`),true);}
+          const input=event=>{
+              const field=event.target;
+              const mirrorTarget = field.dataset?.v2ChildMirrorTarget;
+              let ordinaryMirrorTarget = null;
+               if(owned(event)&&friendlyNameEditor(field))renderFriendlyName(field);
+              if(owned(event)&&!field.disabled&&!field.readOnly&&(field instanceof HTMLInputElement||field instanceof HTMLTextAreaElement)&&mirrorTarget){
+                  const target=root.querySelector(`#${CSS.escape(mirrorTarget)}`);
+                  if(target instanceof HTMLInputElement&&!target.disabled&&!target.readOnly&&field.closest("tr")?.contains(target)){
+                      const identity = roomProjectionEnabled ? nativeIdentity(target) : null;
+                      if (identity && subroomReferenceField(identity)) {
+                          const reference = observeRoomNative(target);
+                          if (reference && !reference.subroomMirrorClosed && !reference.composing) {
+                              target.value = field.value;
+                              roomNative.set(nativeKey(reference), { ...reference, subroomMirrorPreview: target.value });
+                          }
+                      } else {
+                          target.value=field.value;
+                          ordinaryMirrorTarget=target;
+                      }
+                  }
+              }
+                if(expandedRequirementEditor(field)){if(activeRequirement?.proxy===field&&synchronizeRequirement(activeRequirement))observeRoomNative(activeRequirement.inline,true);return;}
+                if(owned(event)){
+                    if(roomProjectionEnabled && !roomCompositionRetired && event.isComposing===true && roomSubroomReference(field) && !roomComposing.has(field)){
+                        const prior=roomNative.get(nativeKey(nativeIdentity(field)));
+                        const display=prior?.subroomMirrorPreview ?? (prior?.value ?? nativeInitialValue(field)).replace(/[\r\n]/g,"");
+                        subroomCompositions.set(field,{display});
+                        roomComposing.add(field);
+                    }
+                    observeRoomNative(field,true,!event.isComposing && !event.inputType?.includes("Composition"));
+                    if(ordinaryMirrorTarget)observeRoomNative(ordinaryMirrorTarget,true);
+                }
               if(requirementEditor(field))renderInlineRequirement(field);
          };
         const scroll=event=>{if(activeRequirement?.proxy===event.target)alignExpandedRequirement(activeRequirement);};
@@ -2595,13 +2714,21 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
               const field=activeRequirement?.proxy===event.target?refreshRequirementAccess(activeRequirement):event.target;
               if(!control(field)||field.disabled||field.readOnly||!nativeIdentity(field))return;
               if(roomAliasField(field))observeRoomNative(field);
+              if(roomSubroomReference(field)){
+                  const previous=subroomCompositions.get(field);
+                  if(previous?.ending)settleSubroomComposition(field,previous);
+                  observeRoomNative(field);
+                  subroomCompositions.set(field,{display:nativeValue(field)});
+              }
               roomCompositionContinuation++;roomComposing.add(event.target);
               if(activeRequirement?.proxy===event.target)activeRequirement.composing=true;
               observeRoomNative(field,true);
           };
           const compositionend=event=>{
               if(!roomProjectionEnabled||roomCompositionRetired||!owned(event))return;
-              const ended=roomComposing.delete(event.target);
+              const composition=subroomCompositions.get(event.target);
+              const ended=composition ? roomComposing.has(event.target) : roomComposing.delete(event.target);
+              if(composition)composition.ending=true;
               const state=activeRequirement?.proxy===event.target?activeRequirement:null;
               if(state){state.composing=false;refreshRequirementAccess(state);}
              // Sample the actual final native value after composition's synchronous
@@ -2610,6 +2737,10 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
               if(!ended)return;
               const continuation=++roomCompositionContinuation, owner=roomHeaderOwner;
               queueMicrotask(()=>{
+                  // A final input may follow compositionend in the same native
+                  // turn. Keep provisional Reference out of any intervening
+                  // whole-row boundary, then settle without issuing a save.
+                  if(composition&&!disposed&&!roomCompositionRetired)settleSubroomComposition(event.target,composition);
                    if(disposed||roomCompositionRetired||continuation!==roomCompositionContinuation||owner!==roomHeaderOwner||!owner)return;
                   snapshotRoomNative();
                   owner.invokeMethodAsync("RoomNativeCompositionEnded").catch(()=>{});
@@ -2648,8 +2779,10 @@ window.createV2ChildInteractionOwner = (root, initialRequirementsContext) => {
                         }
                         const fields=snapshotRoomNative();
                         // The retained positional text argument is not the V3
-                        // edit source. Do not forward provisional Alias text there either.
-                        if(method===descriptor.blur && args[1]==="alias" && fields.some(field=>field.kind===kind && field.client===args[0] && field.field==="alias" && field.composing))args[3]=null;
+                         // edit source. Do not forward provisional Alias or subroom
+                         // Reference text there either.
+                         if(method===descriptor.blur && (args[1]==="alias" || kind==="subroom" && args[1]==="reference")
+                             && fields.some(field=>field.kind===kind && field.client===args[0] && field.field===args[1] && field.composing))args[3]=null;
                         return reference.invokeMethodAsync("DispatchRoomBoundary",kind,method,args,fields,roomInteraction,focusTarget);
                     }};
                    api.register(receiver,kind,descriptor);

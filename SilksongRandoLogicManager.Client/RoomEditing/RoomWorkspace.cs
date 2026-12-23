@@ -90,7 +90,7 @@ public sealed partial class RoomWorkspace
         {
             var kind = Kind(row); var client = row.ClientId.ToString();
             var draft = Copy(row);
-            ReadRow(draft, (field, current) => frame.TryGetValue(new(kind, client, field), out var value) ? ReadRowField(value, current) : current);
+            ReadRow(draft, (field, current) => frame.TryGetValue(new(kind, client, field), out var value) ? ReadRowField(row, value, current) : current);
             if (row.EntityId is null ? Meaningful(draft) : !Fields(row).SequenceEqual(Fields(draft))) return true;
         }
         return false;
@@ -126,7 +126,7 @@ public sealed partial class RoomWorkspace
         if (original.IsArchived) return null;
         var submitted = Copy(original);
         var map = native.Where(x => x.Kind == kind && x.Client == clientId.ToString()).ToDictionary(x => x.Field);
-        ReadRow(submitted, (field, current) => map.TryGetValue(field, out var value) ? ReadRowField(value, current) : current);
+        ReadRow(submitted, (field, current) => map.TryGetValue(field, out var value) ? ReadRowField(original, value, current) : current);
         var alias = map.GetValueOrDefault("alias");
         string? committedAlias = null;
         // The native input's display is not an edit. Only a new, settled Alias
@@ -219,8 +219,8 @@ public sealed partial class RoomWorkspace
         if (row is null || AuthoringBlocked) return;
         var draft = Copy(row);
         var fields = live.Where(x => x.Kind == kind && x.Client == clientId.ToString()).ToDictionary(x => x.Field);
-        if (fields.Values.Any(x => !CanAcceptGeneration(x))) return; // Do not retire an IME-owned Alias tail.
-        ReadRow(draft, (field, current) => fields.TryGetValue(field, out var value) ? ReadRowField(value, current) : current);
+        if (fields.Values.Any(x => !CanAcceptGeneration(x))) return; // Do not retire an IME-owned Alias or subroom Reference tail.
+        ReadRow(draft, (field, current) => fields.TryGetValue(field, out var value) ? ReadRowField(row, value, current) : current);
         if (Meaningful(draft)) return;
         var section = Section(row);
         if (!revertedCreations.Remove(clientId)) { tails[section] = latent[section]; latent[section] = Guid.NewGuid(); }
@@ -268,7 +268,7 @@ public sealed partial class RoomWorkspace
         var first = Stage(prepared.Confirmed, prepared.PendingIntent, snapshot, prepared.Response.Blocked, restored);
         using var nativeTiming = OperationTiming.Start("save.native-install-restage");
         var patches = NativePatches(first, snapshot, restoredAccepted);
-        var installed = nativeOwner.Invoke<RoomNativeField[]>("installRoomNative", new object?[] { patches, false }).ToImmutableArray();
+        var installed = nativeOwner.Invoke<RoomNativeField[]>("installRoomNative", new object?[] { patches, false, true }).ToImmutableArray();
         ValidateNative(installed);
         var final = Stage(prepared.Confirmed, prepared.PendingIntent, installed, prepared.Response.Blocked, restored);
         nativeTiming.End();
@@ -294,7 +294,7 @@ public sealed partial class RoomWorkspace
         try
         {
             AcceptGenerations(snapshot);
-            var installed = nativeOwner.Invoke<RoomNativeField[]>("installRoomNative", new object?[] { NativePatches(staged, snapshot), true }).ToImmutableArray();
+            var installed = nativeOwner.Invoke<RoomNativeField[]>("installRoomNative", new object?[] { NativePatches(staged, snapshot), true, true }).ToImmutableArray();
             ValidateNative(installed);
             if (installed.Any(x => x.Composing))
             {
@@ -314,9 +314,20 @@ public sealed partial class RoomWorkspace
         }
     }
     private static bool IsAuthoredAlias(RoomNativeField field) => field.Field == "alias" && field.Kind is ("transition" or "connection");
-    private static bool CanAcceptGeneration(RoomNativeField field) => !IsAuthoredAlias(field) || !field.Composing;
+    private static bool IsSubroomReference(RoomNativeField field) => field is { Kind: "subroom", Field: "reference" };
+    private static bool CanAcceptGeneration(RoomNativeField field) => !field.Composing || !(IsAuthoredAlias(field) || IsSubroomReference(field));
     private bool HasNewAliasEdit(RoomNativeField field) => !field.Composing && field.Generation > accepted.GetValueOrDefault(Key(field));
-    private string ReadRowField(RoomNativeField field, string current) => !IsAuthoredAlias(field) || HasNewAliasEdit(field) ? field.Value : current;
+    private string ReadRowField(RoomTableRow row, RoomNativeField field, string current)
+    {
+        if (IsSubroomReference(field))
+        {
+            // The native frame retains the last settled draft during IME. Capture
+            // it for a true tail without accepting the composing generation.
+            if (row.EntityId is null) return field.SubroomMirrorPreview ?? field.Value;
+            return !field.Composing && field.Generation > accepted.GetValueOrDefault(Key(field)) ? field.Value : current;
+        }
+        return !IsAuthoredAlias(field) || HasNewAliasEdit(field) ? field.Value : current;
+    }
     private void AcceptGenerations(IEnumerable<RoomNativeField> fields)
     {
         foreach (var field in fields.Where(CanAcceptGeneration)) accepted[Key(field)] = field.Generation;
@@ -335,7 +346,7 @@ public sealed partial class RoomWorkspace
         foreach (var row in rows)
         {
             var kind = Kind(row); var client = row.ClientId.ToString(); var draft = Copy(row);
-            ReadRow(draft, (field, current) => frame.TryGetValue(new(kind, client, field), out var value) ? ReadRowField(value, current) : current);
+            ReadRow(draft, (field, current) => frame.TryGetValue(new(kind, client, field), out var value) ? ReadRowField(row, value, current) : current);
             if (!Fields(row).SequenceEqual(Fields(draft))) return false;
         }
         return true;
@@ -369,16 +380,26 @@ public sealed partial class RoomWorkspace
     }
     private RoomNativeField[] NativePatches(Installation projection, ImmutableArray<RoomNativeField> snapshot, IReadOnlyDictionary<FieldKey, long>? generations = null)
     {
-        var desired = new Dictionary<FieldKey, string>();
-        foreach (var pair in Fields(projection.Header)) desired[new("header", "", pair.Key)] = pair.Value;
-        foreach (var row in projection.Rows)
-            foreach (var pair in Fields(row)) desired[new(Kind(row), row.ClientId.ToString(), pair.Key)] = pair.Value;
+        var desired = new Dictionary<FieldKey, RoomNativeField>();
         var observed = snapshot.ToDictionary(Key);
+        foreach (var pair in Fields(projection.Header)) Add(new("header", "", pair.Key), pair.Value);
+        foreach (var row in projection.Rows)
+            foreach (var pair in Fields(row))
+                Add(new(Kind(row), row.ClientId.ToString(), pair.Key), pair.Value,
+                    row is RoomSubroomRow { LastConfirmed: not null } && pair.Key == "reference");
         // Installation includes absent fields too: their retained native frame must
         // be current before I, not depend on a later archive/section/comments mount.
-        return desired.Select(pair => observed.TryGetValue(pair.Key, out var field)
-            ? field with { Value = field.Composing || field.Generation > (generations ?? accepted).GetValueOrDefault(pair.Key) ? field.Value : pair.Value }
-            : new RoomNativeField(pair.Key.Kind, pair.Key.Client, pair.Key.Field, pair.Value, 0, false)).ToArray();
+        return desired.Values.ToArray();
+
+        void Add(FieldKey key, string value, bool closeMirror = false)
+        {
+            var field = observed.GetValueOrDefault(key);
+            if (field is not null && (field.Generation > (generations ?? accepted).GetValueOrDefault(key)
+                || field.Composing && !IsSubroomReference(field)))
+                value = field.Value;
+            desired.Add(key, new(key.Kind, key.Client, key.Field, value, field?.Generation ?? 0,
+                field?.Composing == true, SubroomMirrorClosed: closeMirror));
+        }
     }
     private RoomTableRow? CreationDraft(RoomEditOperation operation)
     {

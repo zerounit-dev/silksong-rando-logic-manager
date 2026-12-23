@@ -162,7 +162,24 @@ else
         }
         <main class="@(AuditRoute ? "v3-audit-main" : "workspace")" aria-label="@(AuditRoute ? "Room audit workspace" : null)">
             @if (departureFeedback is not null) { <p class="v3-feedback" role="status">@departureFeedback</p> }
-            @if (roomDeparture is { Confirmed: true } waiting)
+            @{ var navigationWait = InlineRoomNavigation; }
+            <div class="@(navigationWait is not null ? "v3-feedback" : null)">
+                <div role="status">
+                    @if (navigationWait is not null)
+                    {
+                        <span style="overflow-wrap: anywhere">Saving changes… we’ll continue to @navigationWait.Identity.Target when it’s done. New edits extend the wait.</span>
+                    }
+                </div>
+                @if (navigationWait is not null)
+                {
+                    <div @key="navigationWait.Identity.Id">
+                        <button type="button" aria-describedby="room-navigation-loss" @onclick="() => LeaveRoomNow(navigationWait.Identity.Id)">Leave now</button>
+                        <span id="room-navigation-loss">Unsaved changes may be lost. A save already sent may still finish.</span>
+                        <button type="button" @onclick="() => CancelRoomNavigation(navigationWait.Identity.Id)">Cancel navigation</button>
+                    </div>
+                }
+            </div>
+            @if (roomDeparture is { Identity.OneClick: false, Confirmed: true } waiting)
             {
                 <div class="v3-feedback" role="status">Waiting for room changes before opening @waiting.Identity.Target. New edits extend the wait.
                     <button type="button" @onclick="() => CancelRoomDeparture(waiting.Identity.Id)">Cancel action</button>
@@ -185,20 +202,24 @@ else
 }
 @if (ready)
 {
-<dialog @ref="departureDialog" class="confirmation-modal v3-dialog" aria-labelledby="v3-departure-title" @oncancel="() => CancelRoomDeparture()" @oncancel:preventDefault>
-    @if (roomDeparture is { } requested)
+    @if (NeedsDepartureDialog && roomDeparture is { } requested)
     {
-        @if (replacementDeparture is { } replacement)
+        var replacement = replacementDeparture;
+        var choiceOwner = DepartureChoiceOwner(requested, replacement);
+        // Escape still has its native default on this exact node even if managed
+        // retirement or close interop has failed to remove it yet.
+<dialog @key="choiceOwner" @ref="departureDialog" data-departure-choice="@choiceOwner" class="confirmation-modal v3-dialog" aria-labelledby="v3-departure-title" @oncancel="() => CancelDepartureChoice(requested.Identity.Id, replacement?.Identity.Id)">
+        @if (replacement is not null)
         {
             <h2 id="v3-departure-title">Replace requested action?</h2>
             <p>Keep @requested.Identity.Target, or replace it with @replacement.Identity.Target?</p>
             <div class="confirmation-actions">
                 <button type="button" @onclick="() => ChooseDepartureReplacement(requested.Identity.Id, replacement.Identity.Id, false)">Keep current action</button>
                 <button type="button" @onclick="() => ChooseDepartureReplacement(requested.Identity.Id, replacement.Identity.Id, true)">Replace action</button>
-                <button type="button" @onclick="() => CancelRoomDeparture(requested.Identity.Id)">Cancel action</button>
+                <button type="button" @onclick="() => CancelDepartureChoice(requested.Identity.Id, replacement.Identity.Id)">Cancel action</button>
             </div>
         }
-        else
+        else if (!requested.Identity.OneClick && !requested.Confirmed)
         {
             var unfinished = roomActionState?.Invoke().Unfinished == true;
             <h2 id="v3-departure-title">@(requested.Identity.Mode == DepartureMode.Recovery ? "Discard pending local work and refresh?" : unfinished ? "Wait for room changes before leaving?" : "Continue requested action?")</h2>
@@ -209,11 +230,11 @@ else
             else { <p>Room changes have completed. Continue to @requested.Identity.Target?</p> }
             <div class="confirmation-actions">
                 <button type="button" @onclick="() => ConfirmRoomDeparture(requested.Identity.Id)">@(requested.Identity.Mode == DepartureMode.Recovery ? "Discard local work and refresh" : unfinished ? "Wait, then continue" : "Continue")</button>
-                <button type="button" @onclick="() => CancelRoomDeparture(requested.Identity.Id)">Cancel action</button>
+                <button type="button" @onclick="() => CancelDepartureChoice(requested.Identity.Id, null)">Cancel action</button>
             </div>
         }
-    }
 </dialog>
+    }
 <dialog @ref="groupDialog" class="confirmation-modal group-edit-modal v3-dialog" aria-labelledby="v3-group-title" @oncancel="CloseEditorAsync" @oncancel:preventDefault>
     @if (editor is not null)
     {

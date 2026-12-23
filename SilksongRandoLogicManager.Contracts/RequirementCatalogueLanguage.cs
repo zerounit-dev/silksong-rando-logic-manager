@@ -12,6 +12,7 @@ public static class RequirementCatalogueLanguage
         new RequirementInputSyntaxOption(RequirementInputSyntax.RequiredDifficultyThenPredicate, "{difficulty} {predicate}", "Required difficulty", "Basic"),
         new RequirementInputSyntaxOption(RequirementInputSyntax.PredicateThenOptionalDirection, "{predicate} [{direction?}]", "Optional direction", "Direction"),
         new RequirementInputSyntaxOption(RequirementInputSyntax.PredicateThenDirection, "{predicate} [{direction}]", "Required direction", "Direction"),
+        new RequirementInputSyntaxOption(RequirementInputSyntax.RequiredDifficultyThenPredicateThenOptionalDirection, "{difficulty} {predicate} [{direction?}]", "Difficulty + optional direction", "Direction"),
         new RequirementInputSyntaxOption(RequirementInputSyntax.RequiredDifficultyThenPredicateThenDirection, "{difficulty} {predicate} [{direction}]", "Difficulty + required direction", "Direction"),
         new RequirementInputSyntaxOption(RequirementInputSyntax.PredicateThenOptionalDirectionThenOptionalQuantity, "{predicate} [{direction?}] {quantity?}", "Optional direction + optional quantity", "Direction"),
         new RequirementInputSyntaxOption(RequirementInputSyntax.PredicateThenDirectionThenOptionalQuantity, "{predicate} [{direction}] {quantity?}", "Required direction + optional quantity", "Direction"),
@@ -153,7 +154,7 @@ public static class RequirementCatalogueLanguage
         RequirementInputSyntax.PredicateOnly => new HashSet<RequirementOutputPlaceholder>(),
         RequirementInputSyntax.OptionalDifficultyThenPredicate or RequirementInputSyntax.RequiredDifficultyThenPredicate => new HashSet<RequirementOutputPlaceholder> { RequirementOutputPlaceholder.Difficulty },
         RequirementInputSyntax.PredicateThenDirection or RequirementInputSyntax.PredicateThenOptionalDirection => new HashSet<RequirementOutputPlaceholder> { RequirementOutputPlaceholder.Direction },
-        RequirementInputSyntax.RequiredDifficultyThenPredicateThenDirection => new HashSet<RequirementOutputPlaceholder> { RequirementOutputPlaceholder.Difficulty, RequirementOutputPlaceholder.Direction },
+        RequirementInputSyntax.RequiredDifficultyThenPredicateThenDirection or RequirementInputSyntax.RequiredDifficultyThenPredicateThenOptionalDirection => new HashSet<RequirementOutputPlaceholder> { RequirementOutputPlaceholder.Difficulty, RequirementOutputPlaceholder.Direction },
         RequirementInputSyntax.PredicateThenMethod => new HashSet<RequirementOutputPlaceholder> { RequirementOutputPlaceholder.Method },
         RequirementInputSyntax.PredicateThenItem => new HashSet<RequirementOutputPlaceholder> { RequirementOutputPlaceholder.Item },
         RequirementInputSyntax.PredicateThenCheck => new HashSet<RequirementOutputPlaceholder> { RequirementOutputPlaceholder.Check },
@@ -198,7 +199,7 @@ public sealed record RequirementOutputPlaceholderToken(RequirementOutputPlacehol
 
 public static class RequirementOutputTemplate
 {
-    // ONS1, RM1, PMD1, CQ1 and SQ1 input list markers never become output placeholder markers.
+    // ONS1, RM1, PMD1, CQ1, SQ1 and DOD1 input list markers never become output placeholder markers.
     // Keep literal-output handling of the other choices unchanged.
     internal static bool HasBracketedOns1Placeholder(RequirementInputSyntax syntax, string template) =>
         syntax == RequirementInputSyntax.RequiredDifficultyThenOptionalCrestThenPredicate &&
@@ -206,7 +207,7 @@ public static class RequirementOutputTemplate
         syntax == RequirementInputSyntax.RequiredDifficultyThenMethodThenPredicate &&
         (template.Contains("[{difficulty}]", StringComparison.Ordinal) || template.Contains("[{method}]", StringComparison.Ordinal)) ||
         syntax == RequirementInputSyntax.PredicateThenMethod && template.Contains("[{method}]", StringComparison.Ordinal) ||
-        syntax == RequirementInputSyntax.RequiredDifficultyThenPredicateThenDirection &&
+        (syntax is RequirementInputSyntax.RequiredDifficultyThenPredicateThenDirection or RequirementInputSyntax.RequiredDifficultyThenPredicateThenOptionalDirection) &&
         (template.Contains("[{difficulty}]", StringComparison.Ordinal) || template.Contains("[{direction}]", StringComparison.Ordinal)) ||
         syntax == RequirementInputSyntax.RequiredDifficultyThenCrestThenPredicateThenOptionalQuantity && template.Contains("[{crest}]", StringComparison.Ordinal) ||
         syntax == RequirementInputSyntax.RequiredDifficultyThenPredicateThenSoulThenOptionalQuantity && template.Contains("[{soul}]", StringComparison.Ordinal) ||
