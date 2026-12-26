@@ -245,8 +245,7 @@ internal static class RoomGraphRequirementTranslator
             var raw = source[start..position].Trim();
             atomStart = start;
             atomLength = raw.Length;
-            var translatedAtom = TranslateAtom(raw);
-            var atom = translatedAtom;
+            var atom = TranslateAtom(raw);
             if (atom is null)
             {
                 // Keep the canonical first failure. For prepared evidence only,
@@ -272,13 +271,7 @@ internal static class RoomGraphRequirementTranslator
                 }
                 else if (atom is not InvalidAtom) atom = new NotedNode(atom, note!);
             }
-            var operand = ParseExplanation(atom, atom is not InvalidAtom, grouped);
-            // Only the atom's own note, SEE and endpoint qualify its bindings.
-            // A later sibling or enclosing group's suffix cannot undo this proof.
-            if (evidence?.SoulBindings is { } souls && translatedAtom is not null &&
-                operand is not (null or InvalidAtom) && HasOperandEndpoint(grouped))
-                ObserveSouls(translatedAtom, souls);
-            return operand;
+            return ParseExplanation(atom, atom is not InvalidAtom, grouped);
         }
 
         private Node? ParseExplanation(Node operand, bool completeOperand, bool grouped)
@@ -343,22 +336,6 @@ internal static class RoomGraphRequirementTranslator
                 case OrNode alternative:
                     ObserveDependencies(alternative.Left, evidence);
                     ObserveDependencies(alternative.Right, evidence);
-                    break;
-            }
-        }
-
-        private static void ObserveSouls(Node atom, HashSet<Guid> souls)
-        {
-            switch (atom)
-            {
-                case AtomNode { Evidence: { } binding }:
-                    foreach (var operand in binding.Operands)
-                        if (operand.Role == "soul" && operand.Id is { } id)
-                            souls.Add(id);
-                    break;
-                case OrNode alternative:
-                    ObserveSouls(alternative.Left, souls);
-                    ObserveSouls(alternative.Right, souls);
                     break;
             }
         }

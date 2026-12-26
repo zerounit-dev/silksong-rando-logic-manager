@@ -63,8 +63,6 @@ public sealed class RoomGraphExportService(IDbContextFactory<LogicDbContext> con
         if (evidence is not null)
         {
             evidence.TranslationAvailable = context is not null;
-            if (context is not null)
-                evidence.Souls = context.Souls.Select(x => new PreparedSoulName(x.Id, x.Name)).ToArray();
             evidence.Explanations = explanationRows.Select(x =>
                 new PreparedGraphExplanation(x.Id, x.RoomId, x.Definition.Name, x.Definition.Reference)).ToArray();
             preparedExplanations = evidence.Explanations.ToLookup(x => (x.RoomRecordId, x.Reference));
@@ -73,13 +71,11 @@ public sealed class RoomGraphExportService(IDbContextFactory<LogicDbContext> con
         var preparedRooms = evidence is null ? null : new List<PreparedGraphRoom>();
         var rooms = structure.Rooms.Select(room =>
         {
-            RoomGraphRequirement Rule(string raw, string kind, string name, Guid id, bool collectSoulBindings = false)
+            RoomGraphRequirement Rule(string raw, string kind, string name, Guid id)
             {
                 if (evidence is null || context is null) return Translate(raw, room.Row.Id, context);
-                var rule = new PreparedRuleEvidence(collectSoulBindings);
+                var rule = new PreparedRuleEvidence();
                 var result = RoomGraphRequirementTranslator.Translate(raw, room.Row.Id, context, rule);
-                if (rule.SoulBindings is { Count: > 0 } bindings)
-                    evidence.CheckSoulBindings.Add(id, bindings);
                 if (rule.RecognizedExplanationSuffixes.Count != 0)
                 {
                     evidence.ExplanationSpans.Add((kind, id), rule.RecognizedExplanationSuffixes.Select(x => x.MaskSpan).ToArray());
@@ -109,8 +105,7 @@ public sealed class RoomGraphExportService(IDbContextFactory<LogicDbContext> con
             }).ToArray();
             var locations = room.Locations.Select(x =>
             {
-                var requirement = Rule(x.Row.Requirements, "location", x.Row.Name, x.Row.Id,
-                    collectSoulBindings: evidence is not null && Publishing.PublishingSoulRequirements.AppliesTo(x.Type));
+                var requirement = Rule(x.Row.Requirements, "location", x.Row.Name, x.Row.Id);
                 var reasons = WithRequirementReason(x.Reasons, requirement);
                 return new RoomGraphLocation(x.Id, x.Row.Name, x.Row.InGameId, x.Type, x.HasPersistedState, x.NodeId, requirement,
                     x.Row.Notes, x.Row.IsTodo, x.Row.IsVerified, reasons.Count == 0 ? "active" : "unresolved", reasons);

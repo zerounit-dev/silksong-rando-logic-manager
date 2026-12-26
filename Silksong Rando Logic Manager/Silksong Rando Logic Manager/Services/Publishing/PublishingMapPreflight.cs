@@ -67,7 +67,6 @@ internal sealed class PublishingMapPreflight(PreparedGraphEvidence evidence)
         new (PublishingDocuments.RuleViolation Violation, MapCheck Row)[]
         {
             (PublishingDocuments.RuleViolation.Combat, new("Rule violations", "Missing Combat Requirements", "A boss or gauntlet check doesn’t include Combat Requirements.")),
-            (PublishingDocuments.RuleViolation.Soul, new("Rule violations", "Missing Soul Requirements", "A Soul requirement is missing, or its name is missing from the Friendly Name.")),
             (PublishingDocuments.RuleViolation.Pogo, new("Rule violations", "Incorrect Pogo Difficulty", "A pogo-off requirement doesn’t use Intended difficulty for an enemy designed for pogoing."))
         }.Select(check =>
         {

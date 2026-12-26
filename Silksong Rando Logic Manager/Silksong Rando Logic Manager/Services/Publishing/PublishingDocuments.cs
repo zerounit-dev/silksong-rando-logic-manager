@@ -66,7 +66,7 @@ internal sealed class PublishingDocuments
         return result;
     }
     internal static string Title(Room r) => Regex.Replace(r.FriendlyName + (string.IsNullOrEmpty(r.InGameId) ? "" : $" ({r.InGameId})"), @"\s+", " ").Trim();
-    internal enum RuleViolation { Combat, Soul, Pogo }
+    internal enum RuleViolation { Combat, Pogo }
     internal sealed record RuleIssue(RuleViolation Violation, Guid RoomId, string Kind, Guid RecordId, string Reason);
     internal List<RuleIssue> Validate(PreparedGraphEvidence graph)
     {
@@ -93,7 +93,6 @@ internal sealed class PublishingDocuments
                         issues.Add(new(RuleViolation.Pogo, room.Id, row.Kind, row.Id, $"{string.Join(", ", names)} pogo-off must use Intended."));
                 }
         }
-        issues.AddRange(PublishingSoulRequirements.FindIssues(graph));
         return issues;
 
         string RuleText(string kind, Guid id, string raw)
