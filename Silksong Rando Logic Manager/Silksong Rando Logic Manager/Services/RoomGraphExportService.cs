@@ -171,18 +171,6 @@ public sealed class RoomGraphExportService(IDbContextFactory<LogicDbContext> con
         foreach (var row in itemRows)
             if (RequirementCatalogueLanguage.TryCanonicalizeAliases(row.Aliases, out var canonical, out _, out _) && canonical != row.Aliases)
                 Add($"requirement item '{row.Name}' has noncanonical aliases; apply the definition again before export", $"Requirement item: {row.Name}", "item", row.Id);
-        var invalidCheckOutputs = predicates.Where(x => x.Syntax == RequirementInputSyntax.PredicateThenCheck).Where(predicate =>
-        {
-            try
-            {
-                const string marker = "location:room::type/name";
-                return RequirementAtomFormatter.Format(predicate.Syntax, predicate.OutputSyntax, new(CheckGraphId: marker)) != $"dependency:{marker}";
-            }
-            catch { return true; }
-        }).Select(x => x.Name).ToArray();
-        if (invalidCheckOutputs.Length != 0)
-            Add($"check-consuming requirement predicate output must emit exactly 'dependency:{{check}}'; correct: {string.Join(", ", invalidCheckOutputs)}",
-                $"Requirement predicates: {string.Join(", ", invalidCheckOutputs)}", "check-consuming predicates");
         var countables = BuildTypedValues(countableRows, "countable", failures, evidence);
         var souls = BuildTypedValues(soulRows, "soul", failures, evidence);
         var crests = BuildTypedValues(crestRows, "crest", failures, evidence);
