@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Silksong_Rando_Logic_Manager.Data;
 using CheckSoulText = SilksongRandoLogicManager.Contracts.CheckSoulText;
+using FishingGroupText = SilksongRandoLogicManager.Contracts.FishingGroupText;
 
 namespace Silksong_Rando_Logic_Manager.Services;
 
@@ -75,6 +76,11 @@ public sealed partial class SceneImportService
         var fishing = AdmitFishing(request, current.Preview.Fishing, room, checks);
         var fishingWrites = fishing.Count != 0 || request.Archives.Any(a => a.Family == SceneMutationFamily.Fishing);
         var boundsChange = request.Bounds is { } proposed && (room.SceneMaxX != proposed.MaxX || room.SceneMaxY != proposed.MaxY);
+        var onlyFishingLabels = fishing.Count != 0 && !boundsChange &&
+            request.TransitionCreates.Count == 0 && request.TransitionUpdates.Count == 0 &&
+            request.CheckCreates.Count == 0 && request.CheckUpdates.Count == 0 &&
+            request.EnemyUpdates.Count == 0 && request.Archives.Count == 0 &&
+            fishing.All(p => p.Pool.Creates.Count == 0 && p.Pool.Matches.All(m => checks[m.CheckId].InGameId == m.SourceKey));
         // An unchanged Fishing match supplied directly to the API is not a reason
         // to run resolver or auto-grouping. Leave the ordinary empty Apply alone.
         if (!fishingWrites && request.FishingPools.Count != 0 && !boundsChange &&
@@ -123,11 +129,16 @@ public sealed partial class SceneImportService
                         SortOrder = subroomOrder++, EnableAnnotation = true, SceneUnitX = child.Frame.X, SceneUnitY = child.Frame.Y,
                         SceneUnitWidth = child.Frame.Width, SceneUnitHeight = child.Frame.Height });
                 foreach (var match in pool.Matches)
-                    FishingCheck(match.CheckId).InGameId = match.SourceKey;
+                {
+                    var check = FishingCheck(match.CheckId);
+                    if (check.InGameId != match.SourceKey) check.InGameId = match.SourceKey;
+                    if (match.LabelChange is { } label) check.FishingGroup = FishingGroupText.Normalize(label.Submitted);
+                }
                 var frame = pool.NewSubroom?.Frame ?? pool.ExistingAttachmentPoolFrame;
                 foreach (var group in pool.Creates)
                     createdChecks.Add(new CheckLocation { RoomId = room.Id, FriendlyName = group.FriendlyName,
                         InGameId = group.SourceKey, LocationType = CheckLocationTypeCatalogue.Reelbugs,
+                        FishingGroup = FishingGroupText.Normalize(group.FishingGroup),
                         AnnotationSceneUnitX = frame is null ? null : frame.X + frame.Width / 2,
                         AnnotationSceneUnitY = frame is null ? null : frame.Y + frame.Height / 2,
                         Requirements = group.Requirements, Notes = "", SubroomReferenceText = reference, EnableAnnotation = true,
@@ -137,15 +148,18 @@ public sealed partial class SceneImportService
         if (boundsChange) SetMaxima(room, request.Bounds!.MaxX, request.Bounds.MaxY);
         db.AddRange(createdTransitions); db.AddRange(createdChecks);
         await db.SaveChangesAsync();
-        var resolver = new LogicReferenceResolver(db);
-        if (!fishingWrites) await resolver.ResolveAsync();
-        else await resolver.ResolveFishingApplyAsync(room.Id,
-            request.Archives.Where(a => a.Family == SceneMutationFamily.Fishing).Select(a => a.Id).ToArray());
-        var context = await requirementStatus.LoadContextAsync(db, room.Id, CancellationToken.None);
-        foreach (var t in createdTransitions) t.RequirementsParseSucceeded = requirementStatus.ValidateSafely(context, room.Id, t.Id, RequirementBearingRowKind.Transition, t.Requirements);
-        foreach (var c in createdChecks.Concat(validateChecks)) c.RequirementsParseSucceeded = requirementStatus.ValidateSafely(context, room.Id, c.Id, RequirementBearingRowKind.Check, c.Requirements);
-        using (db.SuppressAuditMetadata()) await db.SaveChangesAsync();
-        if (await LogicCatalogService.TryAutoAssignRoomGroupFromMapZoneAsync(db, room, CancellationToken.None)) await db.SaveChangesAsync();
+        if (!onlyFishingLabels)
+        {
+            var resolver = new LogicReferenceResolver(db);
+            if (!fishingWrites) await resolver.ResolveAsync();
+            else await resolver.ResolveFishingApplyAsync(room.Id,
+                request.Archives.Where(a => a.Family == SceneMutationFamily.Fishing).Select(a => a.Id).ToArray());
+            var context = await requirementStatus.LoadContextAsync(db, room.Id, CancellationToken.None);
+            foreach (var t in createdTransitions) t.RequirementsParseSucceeded = requirementStatus.ValidateSafely(context, room.Id, t.Id, RequirementBearingRowKind.Transition, t.Requirements);
+            foreach (var c in createdChecks.Concat(validateChecks)) c.RequirementsParseSucceeded = requirementStatus.ValidateSafely(context, room.Id, c.Id, RequirementBearingRowKind.Check, c.Requirements);
+            using (db.SuppressAuditMetadata()) await db.SaveChangesAsync();
+            if (await LogicCatalogService.TryAutoAssignRoomGroupFromMapZoneAsync(db, room, CancellationToken.None)) await db.SaveChangesAsync();
+        }
         await transaction.FinalizeAsync(CancellationToken.None);
         var receipt = new SceneAppliedReceipt(room.Id, createdTransitions.Select(t => t.Id).ToArray(), createdChecks.Select(t => t.Id).ToArray(),
             request.TransitionUpdates.Select(u => u.Id).Concat(createdTransitions.Select(t => t.Id)).ToArray());
@@ -296,7 +310,14 @@ public sealed partial class SceneImportService
             foreach (var group in pool.Creates)
                 if (!checkNames.Add(SceneFishingSource.CheckNameKey(group.FriendlyName)))
                     throw Ineligible("The proposed Fishing check name is already in use in this room.");
-            var mutations = pool.Matches.Where(m => activeChecks[m.CheckId].InGameId != m.SourceKey).ToArray();
+            foreach (var match in pool.Matches)
+                if (match.LabelChange is { } label &&
+                    FishingGroupText.Normalize(activeChecks[match.CheckId].FishingGroup) != FishingGroupText.Normalize(label.Original))
+                    throw new SceneEvidenceStaleException();
+            var mutations = pool.Matches.Select(m => m.LabelChange is { } label &&
+                FishingGroupText.Normalize(label.Original) == FishingGroupText.Normalize(label.Submitted)
+                    ? m with { LabelChange = null } : m)
+                .Where(m => activeChecks[m.CheckId].InGameId != m.SourceKey || m.LabelChange is not null).ToArray();
             if (pool.Creates.Count != 0 || mutations.Length != 0)
                 admitted.Add((pool with { Matches = mutations }, reference));
         }

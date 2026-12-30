@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using ExplanationRules = SilksongRandoLogicManager.Contracts.ExplanationRules;
 using CheckSoulText = SilksongRandoLogicManager.Contracts.CheckSoulText;
+using FishingGroupText = SilksongRandoLogicManager.Contracts.FishingGroupText;
 using SoulIntendedDifficulty = SilksongRandoLogicManager.Contracts.SoulIntendedDifficulty;
 using V2Severity = Silksong_Rando_Logic_Manager.Components.RoomEditorV2.Contracts.V2Severity;
 
@@ -20,6 +21,7 @@ internal sealed class PublishingDocuments
     internal Dictionary<Guid, string> Paths = [];
     internal Dictionary<Guid, string> GroupPaths = [];
     private Dictionary<Guid, RequirementSoul> souls = [];
+    private HashSet<string> fishingGroupOutputs = new(FishingGroupText.NameComparer);
     private ILookup<Guid?, Room> roomsByGroup = null!;
     private ILookup<Guid, Room> roomsById = null!;
     private ILookup<Guid, Subroom> subroomsById = null!;
@@ -38,7 +40,8 @@ internal sealed class PublishingDocuments
             Transitions = await db.RoomTransitions.Where(x => !x.IsArchived).OrderBy(x => x.SortOrder).ThenBy(x => x.FriendlyName).ThenBy(x => x.Id).ToListAsync(),
             Connections = await db.SubroomConnections.Where(x => !x.IsArchived).OrderBy(x => x.SortOrder).ThenBy(x => x.FriendlyName).ThenBy(x => x.Id).ToListAsync(),
             Checks = await db.CheckLocations.Where(x => !x.IsArchived).OrderBy(x => x.SortOrder).ThenBy(x => x.FriendlyName).ThenBy(x => x.Id).ToListAsync(),
-            souls = await db.RequirementSouls.AsNoTracking().ToDictionaryAsync(x => x.Id)
+            souls = await db.RequirementSouls.AsNoTracking().ToDictionaryAsync(x => x.Id),
+            fishingGroupOutputs = MembershipOutputs(await db.FishingGroups.AsNoTracking().Select(x => x.OutputValue).ToListAsync())
         };
         // Lookup buckets retain the already ordered frozen lists, including first ID matches.
         d.roomsByGroup = d.Rooms.ToLookup(x => x.RoomGroupId);
@@ -68,7 +71,7 @@ internal sealed class PublishingDocuments
         return result;
     }
     internal static string Title(Room r) => Regex.Replace(r.FriendlyName + (string.IsNullOrEmpty(r.InGameId) ? "" : $" ({r.InGameId})"), @"\s+", " ").Trim();
-    internal enum RuleViolation { Combat, SoulDifficulty, MissingSoul, SoulNotInCatalogue }
+    internal enum RuleViolation { Combat, SoulDifficulty, MissingSoul, SoulNotInCatalogue, MissingFishingGroup, FishingGroupNotInCatalogue }
     internal sealed record RuleIssue(RuleViolation Violation, Guid RoomId, string Kind, Guid RecordId, string Reason);
     internal List<RuleIssue> Validate(PreparedGraphEvidence graph)
     {
@@ -97,16 +100,26 @@ internal sealed class PublishingDocuments
                     issues.Add(new(RuleViolation.SoulDifficulty, rule.RoomRecordId, rule.Kind, rule.RecordId, reason));
             }
         }
-        var soulNames = souls.Values.Select(x => x.Name.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var soulOutputs = MembershipOutputs(souls.Values.Select(x => x.OutputValue));
         foreach (var room in Rooms)
         foreach (var check in ChecksByRoom[room.Id].Where(x => CheckSoulText.WarnWhenUnset(x.LocationType)))
         {
             if (CheckSoulText.Normalize(check.Soul) is not { } soul)
                 issues.Add(new(RuleViolation.MissingSoul, room.Id, "location", check.Id,
                     $"No Soul is set for ‘{check.FriendlyName}’. Set it in the check’s Edit dialog."));
-            else if (!soulNames.Contains(soul.Trim()))
+            else if (!soulOutputs.Contains(soul.Trim()))
                 issues.Add(new(RuleViolation.SoulNotInCatalogue, room.Id, "location", check.Id,
                     $"The Soul ‘{soul}’ set for ‘{check.FriendlyName}’ doesn’t match an entry in the Souls catalogue. Check the spelling or add the missing catalogue entry."));
+        }
+        foreach (var room in Rooms)
+        foreach (var check in ChecksByRoom[room.Id].Where(x => FishingGroupText.WarnWhenUnset(x.LocationType)))
+        {
+            if (FishingGroupText.Normalize(check.FishingGroup) is not { } group)
+                issues.Add(new(RuleViolation.MissingFishingGroup, room.Id, "location", check.Id,
+                    $"No Fishing Group is set for ‘{check.FriendlyName}’. Set it in the check’s Edit dialog."));
+            else if (!fishingGroupOutputs.Contains(group.Trim()))
+                issues.Add(new(RuleViolation.FishingGroupNotInCatalogue, room.Id, "location", check.Id,
+                    $"The Fishing Group ‘{group}’ set for ‘{check.FriendlyName}’ doesn’t match an entry in the Fishing Groups catalogue. Check the spelling or add the missing catalogue entry."));
         }
         return issues;
 
@@ -125,6 +138,11 @@ internal sealed class PublishingDocuments
             return operandText.ToString();
         }
     }
+
+    private static HashSet<string> MembershipOutputs(IEnumerable<string?> values) =>
+        values.Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => value!.Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
     internal void Write(PublishingStorage storage, string directory, string captures, string font, PreparedGraphEvidence graph,
         Action<string?, int, int> progress, PublishingTimings timings)
     {

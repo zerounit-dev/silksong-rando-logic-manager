@@ -38,8 +38,9 @@ public sealed record SceneFishingFrame(double X, double Y, double Width, double 
         double.IsFinite(Y + Height) && Y + Height > Y;
 }
 public sealed record SceneFishingNewSubroom(string FriendlyName, string ReferenceId, SceneFishingFrame Frame);
-public sealed record SceneFishingGroupCreate(string SourceKey, string FriendlyName, string Requirements);
-public sealed record SceneFishingGroupMatch(Guid CheckId, string SourceKey);
+public sealed record SceneFishingGroupCreate(string SourceKey, string FriendlyName, string Requirements, string? FishingGroup);
+public sealed record SceneFishingGroupLabelChange(string? Original, string? Submitted);
+public sealed record SceneFishingGroupMatch(Guid CheckId, string SourceKey, SceneFishingGroupLabelChange? LabelChange);
 public sealed record SceneFishingPoolMutation(Guid? ExistingSubroomId, SceneFishingNewSubroom? NewSubroom,
     IReadOnlyList<SceneFishingGroupCreate> Creates, IReadOnlyList<SceneFishingGroupMatch> Matches)
 {

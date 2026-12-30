@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Collections.Immutable;
 using System.Text.Json;
 using SilksongRandoLogicManager.Contracts;
 
@@ -6,7 +7,8 @@ namespace SilksongRandoLogicManager.Client;
 
 // Invocation-private decoded inputs. Freeze methods alone publish durable leaves.
 internal sealed record LocalCatalogueReply(LocalCacheState State, LocalCatalogueInventory[] Inventory,
-    LocalCatalogueRoom[] Rooms, LocalCatalogueGroup[] Groups, LocalVocabularySource<LocalCatalogueDefinition> Vocabulary);
+    LocalCatalogueRoom[] Rooms, LocalCatalogueGroup[] Groups, LocalVocabularySource<LocalCatalogueDefinition> Vocabulary,
+    ImmutableArray<FishingGroupName> FishingGroups);
 
 internal sealed record LocalCatalogueInventory(Guid Id, long CacheFlagTicks, int CompletionStatus);
 internal sealed record LocalCatalogueObservation(Guid RoomId, DateTime CacheFlagUtc)

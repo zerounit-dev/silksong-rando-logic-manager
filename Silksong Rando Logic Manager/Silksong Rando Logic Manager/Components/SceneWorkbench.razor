@@ -1,6 +1,7 @@
 @using Microsoft.AspNetCore.Components.Routing
 @using Silksong_Rando_Logic_Manager.Components
 @using CheckSoulText = SilksongRandoLogicManager.Contracts.CheckSoulText
+@using FishingGroupName = SilksongRandoLogicManager.Contracts.FishingGroupName
 @using static Silksong_Rando_Logic_Manager.Services.SceneWorkbenchTargets
 @implements IAsyncDisposable
 @inject SceneReviewProjectionService ReviewProjection
@@ -122,7 +123,10 @@
                             <datalist id="scene-enemy-soul-names">
                                 @foreach (var soul in preview.EnemyNames)
                                 {
-                                    <option value="@soul.Name"></option>
+                                    @if (!string.IsNullOrWhiteSpace(soul.OutputValue))
+                                    {
+                                        <option value="@soul.OutputValue" label="@soul.Name"></option>
+                                    }
                                 }
                             </datalist>
                         }
@@ -150,7 +154,7 @@
                                         @if (editSoul)
                                         {
                                             <div @key="(renderedTargetRoom, draft.Mode, draft.ExistingRecordId)">
-                                                <label>Soul<input list="scene-enemy-soul-names" value="@draft.Soul" aria-label="Soul for @node.Name" disabled="@DraftBlocked"
+                                                <label>soul<input list="scene-enemy-soul-names" value="@draft.Soul" aria-label="soul for @node.Name" disabled="@DraftBlocked"
                                                     @oninput="args => SetSoul(renderedModalReview, renderedTargetRoom, node, draft, args.Value?.ToString())" /></label>
                                                 @if (soulChanged)
                                                 {
@@ -269,7 +273,7 @@
                         <SceneFishingReviewPanel SceneName="@renderedModalReview.SceneName" Drafts="fishing" Frame="FishingFrame" ImageUrl="@FishingImage"
                             ShowImageWithoutOverlay="@reconciling"
                             ReconcileIncoming="@(reconciling ? FishingIncomingInCaptureOrder(renderedModalReview, fishing) : null)"
-                            Existing="existingFishing" Archives="fishingArchives" Conflicts="conflicts"
+                            Existing="existingFishing" Archives="fishingArchives" Conflicts="conflicts" FishingGroups="FishingGroups"
                             AwaitingRoomChoice="@(preview.MatchingRooms.Count > 1 && renderedRoomId is null)"
                             DraftBlocked="DraftBlocked" RemoveConflict="@(choice => RemoveFishingConflict(renderedModalReview, choice))"
                             Edited="@(change => EditFishing(renderedModalReview, renderedRoomId, observation, change))"
@@ -305,6 +309,7 @@
     [Parameter] public Func<bool>? CanEditDraft { get; set; }
     [Parameter] public bool FishingEnabled { get; set; }
     [Parameter] public EventCallback<SceneWorkbenchCommand> Apply { get; set; }
+    [Parameter] public IReadOnlyList<FishingGroupName> FishingGroups { get; set; } = [];
     [Parameter] public EventCallback Cancelled { get; set; }
     [Parameter] public EventCallback<Exception> Failed { get; set; }
     [CascadingParameter(Name = "ApplicationCodeFailure")] public Action? ApplicationCodeFailure { get; set; }
@@ -645,7 +650,7 @@
               retained.Mode == SceneImportMode.Update && Targets.For(node.Classification).Find(retained.ExistingRecordId) is not null))
              .ToDictionary(node => node.Id, node => drafts[node.Id]);
         var automatic = ReviewProjection.WorkbenchDrafts(importable, preview!, Targets, deliberate);
-        var journalNames = SceneReviewProjectionService.CanonicalJournalNames(preview!);
+        var journalOutputs = SceneReviewProjectionService.CanonicalJournalOutputs(preview!);
         foreach (var node in importable)
         {
             drafts.TryGetValue(node.Id, out var retained);
@@ -659,7 +664,7 @@
             else if (node.Classification == SceneDumpClassification.Enemy)
             {
                 var target = Targets.For(node.Classification).Find(next.ExistingRecordId);
-                if (CanEditSoul(next, target)) next = next with { Soul = InitialSoul(node, target, journalNames) };
+                if (CanEditSoul(next, target)) next = next with { Soul = InitialSoul(node, target, journalOutputs) };
             }
             drafts[node.Id] = next;
             preparedClassifications[node.Id] = node.Classification;
@@ -717,7 +722,7 @@
             : draft with { Mode = SceneImportMode.Create, ExistingRecordId = null };
         selected = selected with { Unresolved = false };
         var soul = node.Classification == SceneDumpClassification.Enemy && CanEditSoul(selected, target)
-            ? SameSoulBinding(draft, selected) ? draft.Soul : InitialSoul(node, target, SceneReviewProjectionService.CanonicalJournalNames(preview!))
+            ? SameSoulBinding(draft, selected) ? draft.Soul : InitialSoul(node, target, SceneReviewProjectionService.CanonicalJournalOutputs(preview!))
             : null;
         drafts[node.Id] = selected with { HasDeliberateRecordSelection = true, MatchReason = "Deliberate choice", Soul = soul,
             Requirements = target?.Requirements ?? SceneEnemySpawnNotesResolver.EnemyRequirements(node),
@@ -728,8 +733,8 @@
     private static bool CanEditSoul(SceneReviewImportDraft draft, SceneImportSelectableRecord? target) =>
         !draft.Unresolved && (draft.Mode == SceneImportMode.Create || CheckSoulText.IsSceneEnemyTarget(target?.LocationType));
 
-    private static string? InitialSoul(SceneDumpObject node, SceneImportSelectableRecord? target, IReadOnlyDictionary<string, string> journalNames) =>
-        CheckSoulText.Normalize(target?.Soul) ?? SceneReviewProjectionService.ProposedSoul(node, journalNames);
+    private static string? InitialSoul(SceneDumpObject node, SceneImportSelectableRecord? target, IReadOnlyDictionary<string, string> journalOutputs) =>
+        CheckSoulText.Normalize(target?.Soul) ?? SceneReviewProjectionService.ProposedSoul(node, journalOutputs);
 
     private static bool SameSoulBinding(SceneReviewImportDraft left, SceneReviewImportDraft right) =>
         left.Mode == right.Mode && left.ExistingRecordId == right.ExistingRecordId && left.Unresolved == right.Unresolved;
@@ -807,7 +812,6 @@
         var mode = text == "new" ? SceneFishingDisposition.New :
             Guid.TryParse(text, out _) ? SceneFishingDisposition.Existing : SceneFishingDisposition.Unresolved;
         var targetId = Guid.TryParse(text, out var guid) ? guid : (Guid?)null;
-        var targetChanged = field is SceneFishingReviewPanel.Field.Subroom or SceneFishingReviewPanel.Field.Check;
         switch (field)
         {
             case SceneFishingReviewPanel.Field.Subroom when mode == SceneFishingDisposition.New && draft.Frame is null:
@@ -832,12 +836,17 @@
             case SceneFishingReviewPanel.Field.Requirements when decision.Group == SceneFishingDisposition.New:
                 decision = decision with { Requirements = text };
                 break;
+            case SceneFishingReviewPanel.Field.FishingGroup when draft.Resolved && edit.Draft.SourceKey == draft.SourceKey &&
+                SameFishingLabelTarget(edit.Draft.Decision, decision):
+                decision = decision with { FishingGroup = text };
+                break;
             case SceneFishingReviewPanel.Field.Apply when draft.HasMutation &&
                 edit.Draft.Frame == draft.Frame && edit.Draft.Decision == decision:
                 decision = decision with { Apply = edit.Checked };
                 break;
             default: return;
         }
+        var targetChanged = !SameFishingLabelTarget(draft.Decision, decision);
         if (targetChanged && decision.Group == SceneFishingDisposition.New)
         {
             var updated = draft with { Decision = decision };
@@ -848,11 +857,24 @@
                 Requirements = field == SceneFishingReviewPanel.Field.Check
                     ? SceneFishingSource.RequirementsFor(draft.Pool.Kind) : decision.Requirements };
         }
+        if (targetChanged)
+            decision = decision with
+            {
+                FishingGroup = decision.Group == SceneFishingDisposition.Unresolved ? null :
+                    SceneFishingReview.InitialFishingGroup(draft.Pool, draft.Checks.FirstOrDefault(c => c.Id == decision.CheckId)),
+                Apply = false
+            };
+        if (!(draft with { Decision = decision }).HasMutation)
+            decision = decision with { Apply = false };
         fishingDecisions[id] = decision;
-        if (decision.Apply && (draft with { Decision = decision }).HasMutation)
+        if (decision.Apply)
             fishingSelected[id] = new(id, EffectiveTargetRoomId, observation, decision, draft.Frame);
         else fishingSelected.Remove(id);
     }
+
+    private static bool SameFishingLabelTarget(SceneFishingDecision a, SceneFishingDecision b) =>
+        a.Group == b.Group && a.CheckId == b.CheckId &&
+        (a.Group != SceneFishingDisposition.New || a.Subroom == b.Subroom && a.SubroomId == b.SubroomId);
 
     private void SetFishingArchive(SceneDumpReview renderedReview, SceneFishingCheck check, bool archive)
     {

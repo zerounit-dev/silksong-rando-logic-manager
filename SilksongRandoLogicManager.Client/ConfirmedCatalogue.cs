@@ -55,6 +55,7 @@ public sealed partial class ConfirmedCatalogue(HttpClient http, MapDataOwner map
     public ImmutableDictionary<Guid, ImageState> Images { get; private set; } = ImmutableDictionary<Guid, ImageState>.Empty;
     public ConfirmedVocabulary? Vocabulary { get; private set; }
     public ConfirmedManager? Manager { get; private set; }
+    public ImmutableArray<FishingGroupName> FishingGroups { get; private set; } = [];
     public Sidebar Sidebar { get; private set; } = new([], []);
     public ImmutableArray<Guid> PresentationRoomIds { get; private set; } = [];
     public SidebarPresentation? Presentation { get; private set; }

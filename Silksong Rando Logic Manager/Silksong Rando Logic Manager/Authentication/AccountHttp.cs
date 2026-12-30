@@ -393,7 +393,7 @@ public static class AccountHttp
             var path = candidate.Split(new[] { '?', '#' }, 2)[0];
             if (path is "/" or "/requirements") return path;
             var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
-            if (parts is ["requirements", var kind] && (kind is "predicates" or "crests" or "methods" or "items" or "countables" or "souls") && path == "/requirements/" + kind)
+            if (parts is ["requirements", var kind] && (kind is "predicates" or "crests" or "methods" or "items" or "countables" or "souls" or "reelbug-groups") && path == "/requirements/" + kind)
                 return "/requirements/" + kind;
             if ((parts is ["rooms", _] || parts is ["rooms", _, "audit"]) && Guid.TryParseExact(parts[1], "D", out var id))
             {

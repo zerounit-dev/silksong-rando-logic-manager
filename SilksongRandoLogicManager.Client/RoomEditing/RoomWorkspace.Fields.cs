@@ -128,7 +128,8 @@ public sealed partial class RoomWorkspace
                 PathwayIcon = r.PathwayIcon, PathwayClass = r.PathwayClass, PathwayTitle = r.PathwayTitle, CanScaffoldInverse = r.CanScaffoldInverse,
                 AnnotationMarkerId = r.AnnotationMarkerId, AttentionSourceSubroomId = r.AttentionSourceSubroomId, AttentionDestinationSubroomId = r.AttentionDestinationSubroomId },
             RoomCheckRow r => new RoomCheckRow(r.ClientId, r.Initial, r.Enemies)
-            { Values = r.Values, Metadata = r.Metadata, EnableAnnotation = r.EnableAnnotation, Soul = r.Soul, SavedSoulWarning = r.SavedSoulWarning },
+            { Values = r.Values, Metadata = r.Metadata, EnableAnnotation = r.EnableAnnotation, Soul = r.Soul, SavedSoulWarning = r.SavedSoulWarning,
+                FishingGroup = r.FishingGroup, SavedFishingGroupWarning = r.SavedFishingGroupWarning },
             _ => throw new InvalidOperationException()
         };
         copy.EntityId = row.EntityId; copy.LastConfirmed = row.LastConfirmed; copy.IsArchived = row.IsArchived;

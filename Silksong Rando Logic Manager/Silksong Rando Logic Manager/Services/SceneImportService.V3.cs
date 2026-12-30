@@ -95,7 +95,7 @@ public sealed partial class SceneImportService
             .Where(c => !c.IsArchived && ids.Contains(c.RoomId) && c.LocationType == CheckLocationTypeCatalogue.Reelbugs)
             .OrderBy(c => c.SortOrder).ThenBy(c => c.Id)
             .Select(c => new { View = new SceneFishingCheck(c.Id, c.RoomId, c.FriendlyName, c.InGameId,
-                c.Requirements, c.SubroomReferenceText, c.ResolvedSubroomId), c.SortOrder, c.UpdatedUtc }).ToArrayAsync(token);
+                c.Requirements, c.SubroomReferenceText, c.ResolvedSubroomId, c.FishingGroup), c.SortOrder, c.UpdatedUtc }).ToArrayAsync(token);
         using var hash = SHA256.Create();
         await using (var stream = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write, leaveOpen: true))
         {

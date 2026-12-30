@@ -122,7 +122,10 @@ public static class RoomEditingMerge
         var coordinates = MetadataValues(merge, original.Coordinates, submitted.Coordinates, current.Coordinates, review?.Reviewed.Coordinates);
         var soul = merge.Value(RoomMetadataField.Soul, CheckSoulText.Normalize(original.Soul),
             CheckSoulText.Normalize(submitted.Soul), current.Soul, review?.Reviewed.Soul);
-        return merge.Result(new RoomCheckMetadata(coordinates, soul));
+        var fishingGroup = merge.Value(RoomMetadataField.FishingGroup, FishingGroupText.Normalize(original.FishingGroup),
+            FishingGroupText.Normalize(submitted.FishingGroup), FishingGroupText.Normalize(current.FishingGroup),
+            FishingGroupText.Normalize(review?.Reviewed.FishingGroup));
+        return merge.Result(new RoomCheckMetadata(coordinates, soul, fishingGroup));
     }
 
     private static RoomInGameMetadata MetadataValues(Fields<RoomMetadataField> merge,

@@ -116,6 +116,7 @@ internal sealed class LocalNamedReadReader(byte[] bytes)
         });
         var groups = Array(25, Group);
         var definitions = Definitions<LocalCatalogueDefinition>((predicate, soul, minimum) => Array(minimum, () => Definition(predicate, soul)));
+        var fishingGroups = List(16, () => new FishingGroupName(G(), S(), I(), N(), N()), row => row.Id);
         var rooms = Array(42, () =>
         {
             var id = G();
@@ -139,7 +140,7 @@ internal sealed class LocalNamedReadReader(byte[] bytes)
             var owner = rooms[OwnerIndex(rooms.Length)];
             owner.Checks.Add(new(G(), B(), S(), N()));
         }
-        return Complete(new LocalCatalogueReply(state, inventory, rooms, groups, definitions));
+        return Complete(new LocalCatalogueReply(state, inventory, rooms, groups, definitions, fishingGroups));
     }
 
     internal ImmutableArray<LocalRoomInventory> Inventory() =>
@@ -198,8 +199,8 @@ internal sealed class LocalNamedReadReader(byte[] bytes)
         var connections = List(55, () => new LocalConnectionSource(Owner(), new(Row(), I(),
             new(S(), S(), S(), S(), S(), S(), B(), NB()), ND(), ND(), B(), NB(), NG(), NG())),
             item => item.Snapshot.Observation.EntityId);
-        var checks = List(57, () => new LocalCheckSource(Owner(), new(Row(), I(),
-            new(S(), N(), S(), S(), N(), B(), NB()), Metadata(), B(), NB(), NG(), N())),
+        var checks = List(61, () => new LocalCheckSource(Owner(), new(Row(), I(),
+            new(S(), N(), S(), S(), N(), B(), NB()), Metadata(), B(), NB(), NG(), N(), N())),
             item => item.Snapshot.Observation.EntityId);
         var groups = List(25, () => Group().Freeze(), item => item.Id);
         if (groups.Length != (groupId is null ? 0 : 1) || groups.SingleOrDefault()?.Id != groupId) throw Invalid();

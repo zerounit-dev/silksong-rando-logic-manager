@@ -8,7 +8,7 @@ export const vocabularyTables = Object.freeze(['RequirementPredicates', 'Require
 // Parent-first for inserts, reversed for transaction-private deletion staging.
 // Self-referencing transition edges are checked after the complete final graph exists.
 export const tables = Object.freeze(['Maps', 'MapArtwork', 'MapZones', 'RoomGroups', 'Rooms', 'Subrooms', 'RequirementExplanations',
-    'RoomTransitions', 'SubroomConnections', 'CheckLocations', 'MapPieces', ...vocabularyTables]);
+    'RoomTransitions', 'SubroomConnections', 'CheckLocations', 'MapPieces', ...vocabularyTables, 'ReelbugGroups']);
 const audit = 'Id CreatedUtc UpdatedUtc';
 const archive = `${audit} IsArchived ArchivedUtc`;
 const position = 'InGamePositionX InGamePositionY InGamePositionZ LocalPositionX LocalPositionY LocalPositionZ AnnotationSceneUnitX AnnotationSceneUnitY';
@@ -24,14 +24,14 @@ export const fields = Object.freeze(Object.fromEntries(Object.entries({
     RequirementExplanations: `${archive} RoomId ReferenceId FriendlyName Link Notes SortOrder`,
     RoomTransitions: `${archive} RoomId Alias FriendlyName InGameId IsUnsafeArrival ${position} EnableAnnotation SourceSubroomReferenceText DestinationRoomReferenceText DestinationTransitionAliasText ResolvedSourceSubroomId ResolvedDestinationRoomId ResolvedDestinationTransitionId ${logic}`,
     SubroomConnections: `${archive} RoomId Alias FriendlyName SourceSubroomReferenceText DestinationSubroomReferenceText EnableAnnotation SceneUnitX SceneUnitY ResolvedSourceSubroomId ResolvedDestinationSubroomId ${logic}`,
-    CheckLocations: `${archive} RoomId FriendlyName InGameId ${position} SubroomReferenceText LocationType EnableAnnotation ResolvedSubroomId ${logic} Soul`,
+    CheckLocations: `${archive} RoomId FriendlyName InGameId ${position} SubroomReferenceText LocationType EnableAnnotation ResolvedSubroomId ${logic} Soul ReelbugGroup`,
     Maps: 'Id MapWidth MapHeight PixelsPerUnit',
     MapArtwork: 'Id ImageSha256',
     MapZones: `Id MapId InGameId ${bounds}`,
     MapPieces: `Id MapZoneId InGameId PieceName ${bounds} DisplayOutline IsDisplayed DisplayZ RoomReferenceText ResolvedRoomId`,
     RequirementPredicates: 'Id Name Category InputSyntax OutputSyntax Aliases Notes SortOrder',
     RequirementItems: value, RequirementCrests: value, RequirementMethods: value,
-    RequirementCountables: value, RequirementSouls: `${value} IntendedDifficulty`
+    RequirementCountables: value, RequirementSouls: `${value} IntendedDifficulty`, ReelbugGroups: 'Id Name SortOrder OutputValue Comment'
 }).map(([table, columns]) => [table, Object.freeze(columns.split(' '))])));
 
 export const uuid = value => typeof value === 'string' &&

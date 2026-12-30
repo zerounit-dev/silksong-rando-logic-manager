@@ -16,7 +16,7 @@ public sealed class RequirementCatalogueWriteCoordinator(IDbContextFactory<Logic
 
     public async Task<T> ExecuteAsync<T>(Authentication.LiveAccess access, Func<LogicDbContext, CancellationToken, Task<T>> operation,
         Func<T, VocabularyMutationPatch, T> attachPublication, Func<T, string?, T> attachHistory,
-        bool replacement, CancellationToken cancellationToken = default)
+        bool replacement, CancellationToken cancellationToken = default, bool fishingGroups = false)
     {
         await gate.WaitAsync(cancellationToken);
         try
@@ -25,6 +25,19 @@ public sealed class RequirementCatalogueWriteCoordinator(IDbContextFactory<Logic
             var historyActor = HistoryActor.From(await access.RequireAsync(Authentication.AccessPolicies.Author, cancellationToken));
             await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
             await using var transaction = await LogicWriteScope.BeginAsync(db, publication, historyActor, cancellationToken);
+            if (fishingGroups)
+            {
+                var beforeGroups = await ReadFishingGroupsAsync(db, cancellationToken);
+                var groupResult = await operation(db, cancellationToken);
+                await transaction.FinalizeAsync(cancellationToken);
+                var afterGroups = await ReadFishingGroupsAsync(db, cancellationToken);
+                var groupPublication = publication.PrepareAdvance(false, !beforeGroups.SequenceEqual(afterGroups));
+                var groupPatch = new VocabularyMutationPatch(groupPublication.Timestamps.Requirements, true, [], [], null)
+                    { FishingGroups = afterGroups };
+                var groupPublishedResult = attachPublication(groupResult, groupPatch);
+                var groupHistory = await transaction.CommitAsync(() => publication.PublishCommitted(groupPublication), cancellationToken);
+                return attachHistory(groupPublishedResult, groupHistory.Warning);
+            }
             var before = await SharedCatalogueService.ReadVocabularyAsync(db, publication.Tokens.RequirementsUtc, cancellationToken);
             var result = await operation(db, cancellationToken);
             await transaction.FinalizeAsync(cancellationToken);
@@ -45,6 +58,10 @@ public sealed class RequirementCatalogueWriteCoordinator(IDbContextFactory<Logic
             gate.Release();
         }
     }
+
+    private static Task<FishingGroupName[]> ReadFishingGroupsAsync(LogicDbContext db, CancellationToken token) =>
+        db.FishingGroups.AsNoTracking().OrderBy(x => x.SortOrder).ThenBy(x => x.Id)
+            .Select(x => new FishingGroupName(x.Id, x.Name, x.SortOrder, x.OutputValue, x.Comment)).ToArrayAsync(token);
 
     private static VocabularyMutationPatch TargetedPatch(CatalogueVocabulary before, CatalogueVocabulary after, ScopeTimestampBracket timestamps)
     {

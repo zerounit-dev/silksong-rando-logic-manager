@@ -19,12 +19,13 @@ public sealed partial class ConfirmedCatalogue
         internal ReadObservations Reads { get; init; } = ReadObservations.Empty();
         internal LookupIdentities Identities { get; init; } = LookupIdentities.Empty;
         internal ImmutableHashSet<Guid> ChangedRooms { get; init; } = [];
+        internal ImmutableArray<FishingGroupName> FishingGroups { get; init; } = [];
         internal RoomEditing.RoomDiagnosticIndex.Facts Diagnostics { get; init; } = RoomEditing.RoomDiagnosticIndex.Empty;
     }
 
     private Candidate CaptureCandidate() => new(Rooms, Groups, PresentationRoomIds,
         Statuses, Images, Vocabulary, Manager, Sidebar, Presentation, Search, Initialized)
-        { Reads = readObservations, Identities = lookupIdentities, Diagnostics = Diagnostics };
+        { Reads = readObservations, Identities = lookupIdentities, Diagnostics = Diagnostics, FishingGroups = FishingGroups };
 
     private static Candidate PrepareCandidate(Candidate prior, ImmutableDictionary<Guid, ConfirmedRoomFacts> rooms,
         ImmutableArray<CatalogueGroup> groups, ImmutableArray<Guid> order,
@@ -67,7 +68,8 @@ public sealed partial class ConfirmedCatalogue
         timing.End();
         return new(rooms, groups, order, statuses, images, vocabulary, manager, sidebar,
             presentation, search, true)
-            { Reads = prior.Reads, Identities = identities, Diagnostics = diagnostics, ChangedRooms = prior.ChangedRooms.Union(changed) };
+            { Reads = prior.Reads, Identities = identities, Diagnostics = diagnostics, ChangedRooms = prior.ChangedRooms.Union(changed),
+                FishingGroups = prior.FishingGroups };
     }
 
     // A StateId witnesses the local SQL read, not a later synchronous feature install.
@@ -95,7 +97,7 @@ public sealed partial class ConfirmedCatalogue
         using var timing = OperationTiming.Start("shared.publication", enabled: previous.Initialized);
         var factsChanged = !ReferenceEquals(previous.Rooms, value.Rooms) || previous.Groups != value.Groups
             || !ReferenceEquals(previous.Statuses, value.Statuses) || !ReferenceEquals(previous.Images, value.Images)
-            || previous.Order != value.Order || !ReferenceEquals(previous.Vocabulary, value.Vocabulary)
+            || previous.Order != value.Order || previous.FishingGroups != value.FishingGroups || !ReferenceEquals(previous.Vocabulary, value.Vocabulary)
                 && (previous.Vocabulary is null || value.Vocabulary is null || !SameVocabularyFacts(previous.Vocabulary, value.Vocabulary));
         var previousProof = localInstallProof;
         // No observer runs until both shared storage and prepared workspace/I are
@@ -132,6 +134,7 @@ public sealed partial class ConfirmedCatalogue
         Rooms = value.Rooms; Groups = value.Groups; PresentationRoomIds = value.Order;
         Statuses = value.Statuses; Images = value.Images;
         Vocabulary = value.Vocabulary; Manager = value.Manager; Sidebar = value.Sidebar;
+        FishingGroups = value.FishingGroups;
         Presentation = value.Presentation; Search = value.Search;
         Initialized = value.Initialized;
         readObservations = value.Reads;

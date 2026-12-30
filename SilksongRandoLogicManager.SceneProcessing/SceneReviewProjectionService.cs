@@ -224,17 +224,22 @@ public sealed class SceneReviewProjectionService
         return new(shownPoints, null, Bounds(extent));
     }
 
-    public static IReadOnlyDictionary<string, string> CanonicalJournalNames(SceneImportPreview preview) =>
+    private static IEnumerable<(string Key, SceneImportEnemyName Entry)> UniqueJournalEntries(SceneImportPreview preview) =>
         preview.EnemyNames
             .GroupBy(mapping => RequirementCatalogueLanguage.NormalizeIdentification(mapping.OutputValue), StringComparer.Ordinal)
             .Where(group => group.Key.Length != 0 && group.Select(mapping => mapping.Id).Distinct().Count() == 1)
-            .Select(group => (group.Key, Name: group.First().Name))
-            .Where(mapping => !string.IsNullOrWhiteSpace(mapping.Name))
-            .ToDictionary(mapping => mapping.Key, mapping => mapping.Name, StringComparer.Ordinal);
+            .Select(group => (group.Key, Entry: group.First()));
 
-    public static string? ProposedSoul(SceneDumpObject node, IReadOnlyDictionary<string, string> canonicalNames) =>
+    public static IReadOnlyDictionary<string, string> CanonicalJournalNames(SceneImportPreview preview) =>
+        UniqueJournalEntries(preview).Where(mapping => !string.IsNullOrWhiteSpace(mapping.Entry.Name))
+            .ToDictionary(mapping => mapping.Key, mapping => mapping.Entry.Name, StringComparer.Ordinal);
+
+    public static IReadOnlyDictionary<string, string> CanonicalJournalOutputs(SceneImportPreview preview) =>
+        UniqueJournalEntries(preview).ToDictionary(mapping => mapping.Key, mapping => mapping.Entry.OutputValue, StringComparer.Ordinal);
+
+    public static string? ProposedSoul(SceneDumpObject node, IReadOnlyDictionary<string, string> canonicalOutputs) =>
         node.JournalName is { } journal
-            ? canonicalNames.GetValueOrDefault(RequirementCatalogueLanguage.NormalizeIdentification(journal)) : null;
+            ? canonicalOutputs.GetValueOrDefault(RequirementCatalogueLanguage.NormalizeIdentification(journal)) : null;
 
     public void AllocateNames(IEnumerable<SceneDumpObject> sourceOrder, SceneImportPreview preview, Guid? targetRoomId,
         IDictionary<Guid, SceneReviewImportDraft> drafts, IDictionary<Guid, SceneReviewSpawnerDraft>? spawners = null)

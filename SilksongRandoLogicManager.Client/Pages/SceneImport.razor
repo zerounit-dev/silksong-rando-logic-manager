@@ -30,7 +30,7 @@
             <button type="button" disabled="@(!App.CanUseScene(this))" @onclick="AcknowledgeUncertainAsync">I checked the existing room; enable an explicit resubmission</button>
         }
         <button class="scene-cancel-button" disabled="@(applying || !App.CanUseScene(this))" @onclick="RestartEvidenceAsync">Restart current-record review</button>
-        <SceneWorkbench @key="reviewKey" Review="review" Preview="evidence.Preview" ForeignMatches="evidence.ForeignMatches" Busy="applying" ApplyUnavailable="uncertain" CanInteract="CanInteract" CanEditDraft="CanEditDraft" FishingEnabled="true" Apply="ApplyAsync" Cancelled="CancelReviewAsync" Failed="FailAsync" />
+        <SceneWorkbench @key="reviewKey" Review="review" Preview="evidence.Preview" ForeignMatches="evidence.ForeignMatches" Busy="applying" ApplyUnavailable="uncertain" CanInteract="CanInteract" CanEditDraft="CanEditDraft" FishingEnabled="true" FishingGroups="Catalogue.FishingGroups" Apply="ApplyAsync" Cancelled="CancelReviewAsync" Failed="FailAsync" />
     }
     else if (review is not null && !preparing)
     {
@@ -42,6 +42,7 @@
 
 @code {
     [CascadingParameter] public App App { get; set; } = default!;
+    [CascadingParameter] public ConfirmedCatalogue Catalogue { get; set; } = default!;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { RespectRequiredConstructorParameters = true };
     private SceneDumpReview? review;
     private SceneReviewEvidence? evidence;

@@ -92,5 +92,7 @@ public sealed class RoomCheckRow(Guid clientId, RoomCheckValues initial, bool en
     public RoomInGameMetadata Metadata { get; set; } = new(null, null, null, null, null, null, null, null, null);
     public string? Soul { get; set; }
     public bool SavedSoulWarning { get; init; }
+    public string? FishingGroup { get; set; }
+    public bool SavedFishingGroupWarning { get; init; }
     public bool EnableAnnotation { get; set; } = true;
 }

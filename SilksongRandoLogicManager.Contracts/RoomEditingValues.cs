@@ -15,7 +15,7 @@ public sealed record RoomConnectionValues(string Alias, string FriendlyName, str
     string DestinationSubroomReferenceText, string Requirements, string Notes, bool IsTodo, bool? IsVerified);
 public sealed record RoomCheckValues(string FriendlyName, string? SubroomReferenceText, string Requirements,
     string Notes, string? LocationType, bool IsTodo, bool? IsVerified);
-public sealed record RoomCheckMetadata(RoomInGameMetadata Coordinates, string? Soul);
+public sealed record RoomCheckMetadata(RoomInGameMetadata Coordinates, string? Soul, string? FishingGroup);
 
 public enum RoomHeaderField { FriendlyName, ReferenceId, InGameId, Contributors, Comments }
 public enum RoomSubroomField { FriendlyName, ReferenceId, Notes }
@@ -34,7 +34,7 @@ public enum RoomCheckField { FriendlyName, SubroomReferenceText, Requirements, N
 public enum RoomMetadataField
 {
     InGameId, InGamePositionX, InGamePositionY, InGamePositionZ,
-    LocalPositionX, LocalPositionY, LocalPositionZ, AnnotationSceneUnitX, AnnotationSceneUnitY, Soul
+    LocalPositionX, LocalPositionY, LocalPositionZ, AnnotationSceneUnitX, AnnotationSceneUnitY, Soul, FishingGroup
 }
 public enum RoomGeometryField { X, Y, Width, Height, EnableAnnotation }
 

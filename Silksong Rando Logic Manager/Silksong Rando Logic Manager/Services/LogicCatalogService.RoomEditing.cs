@@ -127,10 +127,12 @@ public sealed partial class LogicCatalogService
         var current = exit is not null ? Metadata(exit) : Metadata(check!);
         Wire.RoomInGameMetadata value;
         string? soul = null;
+        string? fishingGroup = null;
         if (operation is Wire.SaveRoomCheckMetadata checkSave)
         {
-            var stored = new Wire.RoomCheckMetadata(current, check!.Soul);
-            var submitted = checkSave.Submitted with { Soul = Wire.CheckSoulText.Normalize(checkSave.Submitted.Soul) };
+            var stored = new Wire.RoomCheckMetadata(current, check!.Soul, check.FishingGroup);
+            var submitted = checkSave.Submitted with { Soul = Wire.CheckSoulText.Normalize(checkSave.Submitted.Soul),
+                FishingGroup = Wire.FishingGroupText.Normalize(checkSave.Submitted.FishingGroup) };
             var merge = Wire.RoomEditingMerge.CheckMetadata(checkSave.Origin.Original, submitted, stored, tracker.CheckMetadataReview);
             if (!merge.CanApply)
             {
@@ -141,6 +143,7 @@ public sealed partial class LogicCatalogService
             }
             value = merge.Values.Coordinates;
             soul = merge.Values.Soul;
+            fishingGroup = merge.Values.FishingGroup;
         }
         else
         {
@@ -167,6 +170,7 @@ public sealed partial class LogicCatalogService
         {
             ApplyMetadata(check!, value);
             check!.Soul = soul;
+            check.FishingGroup = fishingGroup;
         }
         await db.SaveChangesAsync(CancellationToken.None);
         var scene = value.AnnotationSceneUnitX != current.AnnotationSceneUnitX || value.AnnotationSceneUnitY != current.AnnotationSceneUnitY

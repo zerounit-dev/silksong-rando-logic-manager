@@ -69,7 +69,9 @@ internal sealed class PublishingMapPreflight(PreparedGraphEvidence evidence)
             (PublishingDocuments.RuleViolation.Combat, new("Rule violations", "Missing Combat Requirements", "A boss or gauntlet check doesn’t include Combat Requirements.")),
             (PublishingDocuments.RuleViolation.SoulDifficulty, new("Rule violations", "Incorrect Soul Difficulty", "A Soul requirement specifies a difficulty that does not match the Soul’s catalogue setting.")),
             (PublishingDocuments.RuleViolation.MissingSoul, new("Rule violations", "Missing Soul", "An Enemy or Miniboss check has no Soul set.")),
-            (PublishingDocuments.RuleViolation.SoulNotInCatalogue, new("Rule violations", "Soul not in catalogue", "An Enemy or Miniboss check names a Soul that is not in the Souls catalogue."))
+            (PublishingDocuments.RuleViolation.SoulNotInCatalogue, new("Rule violations", "Soul not in catalogue", "An Enemy or Miniboss check names a Soul that is not in the Souls catalogue.")),
+            (PublishingDocuments.RuleViolation.MissingFishingGroup, new("Rule violations", "Missing Fishing Group", "A Reelbugs check has no Fishing Group set.")),
+            (PublishingDocuments.RuleViolation.FishingGroupNotInCatalogue, new("Rule violations", "Fishing Group not in catalogue", "A Reelbugs check names a Fishing Group that is not in the Fishing Groups catalogue."))
         }.Select(check =>
         {
             var findings = issues.Where(x => x.Violation == check.Violation).Select(x =>

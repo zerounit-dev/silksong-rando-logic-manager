@@ -219,7 +219,7 @@ public partial class RoomHistoryDialog
             GameId, GameCoordinates, Enabled, State, PointColumn],
         [EditorHistoryFamily.Connection] = [Alias, NameColumn, Text("Source", v => v.Source, 12), Text("Destination", v => v.Destination, 12),
             Requirements, Notes, Todo, Verify, Enabled, State, PointColumn],
-        [EditorHistoryFamily.Check] = [new("Type", v => v.Type, TypeName, 12), NameColumn, Text("Soul", v => v.Soul, 12), Text("Subroom", v => v.Source, 12), Requirements, Notes,
+        [EditorHistoryFamily.Check] = [new("Type", v => v.Type, TypeName, 12), NameColumn, Text("Soul", v => v.Soul, 12), Text("Fishing Group", v => v.FishingGroup, 12), Text("Subroom", v => v.Source, 12), Requirements, Notes,
             Todo, Verify, GameId, GameCoordinates, Enabled, State, PointColumn],
         [EditorHistoryFamily.Room] = [NameColumn, Text("Reference", v => v.Reference, 12), Text("Game ID", v => v.InGameId, 7),
             Text("Contributors", v => v.RoomDetails!.Contributors, 18), Text("Comments", v => v.RoomDetails!.Comments, 36, inlineDiff: true),

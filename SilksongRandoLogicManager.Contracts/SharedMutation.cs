@@ -35,4 +35,9 @@ public sealed record DefinitionFactChange(CatalogueDefinitionKind Kind, Vocabula
 public sealed record DefinitionKindOrder(CatalogueDefinitionKind Kind, IReadOnlyList<Guid> DefinitionIds);
 public sealed record VocabularyMutationPatch(ScopeTimestampBracket Timestamps, bool Complete,
     IReadOnlyList<DefinitionFactChange> Definitions, IReadOnlyList<DefinitionKindOrder> Orders,
-    CatalogueVocabulary? Replacement);
+    CatalogueVocabulary? Replacement)
+{
+    // Complete authoritative name list on a Fishing Groups command only.
+    // This is not requirement vocabulary or a standalone exchange payload.
+    public IReadOnlyList<FishingGroupName>? FishingGroups { get; init; }
+}

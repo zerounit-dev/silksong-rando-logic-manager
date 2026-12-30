@@ -17,15 +17,17 @@ public partial class Requirements
     [Inject] public SessionAccess Access { get; set; } = default!;
     [Inject] public LogicBrowserCache Browser { get; set; } = default!;
     [Inject] public ClientRuntime Runtime { get; set; } = default!;
-    private static readonly string[] Kinds = ["predicates", "crests", "methods", "items", "countables", "souls"];
-    private static readonly string[] Labels = ["Predicates", "Crests", "Methods", "Items", "Countables", "Souls"];
-    private static readonly string[] Singular = ["predicate", "crest", "method", "item", "countable", "soul"];
+    private const int FishingGroupsTab = 6;
+    private static readonly string[] Kinds = ["predicates", "crests", "methods", "items", "countables", "souls", "reelbug-groups"];
+    private static readonly string[] Labels = ["Predicates", "Crests", "Methods", "Items", "Countables", "Souls", "reelbug groups"];
+    private static readonly string[] Singular = ["predicate", "crest", "method", "item", "countable", "soul", "reelbug group"];
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { RespectRequiredConstructorParameters = true };
     private readonly CancellationTokenSource lifetime = new();
-    private readonly string[] searches = new string[6];
+    private readonly string[] searches = new string[Kinds.Length];
     private ImmutableList<ImmutableList<Row>>? lists;
     private List<Row>? provisional;
     private ConfirmedManager? displayed;
+    private ImmutableArray<FishingGroupName> displayedFishingGroups = [];
     private int active, routeKind, pickerGeneration;
     private long generation, mutationEpoch;
     private bool disposed, busy, readPending, freshQueued, forceQueued, loadFailed, showDialog, restoreFocus;
@@ -57,13 +59,29 @@ public partial class Requirements
     private bool ActionsBlocked => busy || modal is not null || dragged is not null || !Shell.CanUseRequirements(this);
     private bool AuthoringActionsBlocked => !Shell.CanAuthor || ActionsBlocked;
     private bool Filtered => !string.IsNullOrWhiteSpace(searches[active]);
+    private bool IsFishingGroups => active == FishingGroupsTab;
     private bool CanReorder => Shell.CanAuthor && !busy && modal is null && !Filtered && Shell.CanUseRequirements(this);
-    private IEnumerable<Row> VisibleRows => (provisional is { } movingRows ? movingRows : (IEnumerable<Row>)lists![active]).Where(row => !Filtered || new[] { row.Name, row.Category, row.Aliases }.Any(x => x?.Contains(searches[active], StringComparison.OrdinalIgnoreCase) == true));
+    private IEnumerable<Row> VisibleRows => (provisional is { } movingRows ? movingRows : (IEnumerable<Row>)lists![active]).Where(row =>
+        !Filtered || (IsFishingGroups ? new[] { row.Name, row.Output } : new[] { row.Name, row.Category, row.Aliases })
+            .Any(x => x?.Contains(searches[active], StringComparison.OrdinalIgnoreCase) == true));
     private IEnumerable<string> Categories => lists![active].Select(x => x.Category).Where(x => !string.IsNullOrEmpty(x)).Select(x => x!).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
-    private string DialogTitle => modal == "edit" ? $"{Singular[active]} definition" : modal == "delete" ? "delete definition?" : "replace catalogue?";
+    private string DialogTitle => modal == "edit" ? IsFishingGroups ? Singular[active] : $"{Singular[active]} definition" :
+        modal == "delete" ? IsFishingGroups ? $"delete {Singular[active]}?" : "delete definition?" : "replace catalogue?";
+    private string RowActionLabel(string verb, string name) => $"{(IsFishingGroups ? verb.ToLowerInvariant() : verb)} {name}";
     private ApplyRequirementPredicate PredicateDraft => new(draft!.Id, draft.Name, draft.Category, draft.Syntax, draft.Aliases, draft.Output, draft.Notes);
     private ApplyRequirementItem LiteralDraft => new(draft!.Id, draft.Name, draft.Category, draft.Aliases, draft.Output, draft.Notes);
-    private IReadOnlyList<RequirementCatalogueValidationIssue> DraftIssues => draft is null ? [] : active == 0 ? RequirementCatalogueValidator.ValidateDraft(PredicateDraft).Issues : RequirementCatalogueValidator.ValidateDraft(LiteralDraft).Issues;
+    private IReadOnlyList<RequirementCatalogueValidationIssue> DraftIssues => draft is null ? [] :
+        IsFishingGroups ? FishingGroupDraftIssues(draft) :
+        active == 0 ? RequirementCatalogueValidator.ValidateDraft(PredicateDraft).Issues : RequirementCatalogueValidator.ValidateDraft(LiteralDraft).Issues;
+    private static IReadOnlyList<RequirementCatalogueValidationIssue> FishingGroupDraftIssues(Draft value)
+    {
+        List<RequirementCatalogueValidationIssue> issues = [];
+        if (string.IsNullOrWhiteSpace(value.Name))
+            issues.Add(new("Name", value.Id ?? Guid.Empty, null, null, null, "Enter a reelbug group name."));
+        if (string.IsNullOrWhiteSpace(value.Output))
+            issues.Add(new("OutputValue", value.Id ?? Guid.Empty, null, null, null, "Enter a reelbug group Output Value."));
+        return issues;
+    }
     private bool DraftValid => draft is not null && DraftIssues.Count == 0;
     private RenderFragment Icon(bool spin, string icon) => builder =>
     {
@@ -112,7 +130,7 @@ public partial class Requirements
 
     private void CatalogueChanged()
     {
-        if (disposed || ReferenceEquals(displayed?.Common, Catalogue.Vocabulary)) return;
+        if (disposed || ReferenceEquals(displayed?.Common, Catalogue.Vocabulary) && displayedFishingGroups == Catalogue.FishingGroups) return;
         confirmedPending = true;
         if (!BlockedRead && !readPending && Catalogue.Manager is { } current && ReferenceEquals(current.Common, Catalogue.Vocabulary)) Install(current);
         _ = InvokeAsync(StateHasChanged);
@@ -230,6 +248,9 @@ public partial class Requirements
             var x = definition.Value; var detail = value.Details[index][x.Id];
             return new Row(x.Id, x.Name, x.Category, x.InputSyntax, detail.Output, x.Aliases, detail.Notes, definition.ParsedAliases, x.IntendedDifficulty);
         }).ToImmutableList()).ToImmutableList();
+        displayedFishingGroups = Catalogue.FishingGroups;
+        lists = lists.Add(displayedFishingGroups.Select(group => new Row(group.Id, group.Name,
+            null, null, group.OutputValue ?? "", "", group.Comment ?? "", [], null)).ToImmutableList());
         // Local adoption does not consume an explicit Refresh queued while pinned.
         // ReadLoopAsync owns consumption of that obligation when a read starts.
         displayed = value; provisional = null; loadFailed = false; confirmedPending = false;
@@ -264,7 +285,7 @@ public partial class Requirements
 
     private void SearchChanged(ChangeEventArgs args) { if (!Shell.CanInteract) return; searches[active] = args.Value?.ToString() ?? ""; ClearDrag(); }
     private void NameChanged(ChangeEventArgs args)
-    { if (!Shell.CanAuthor || draft is null) return; draft.Name = args.Value?.ToString() ?? ""; if (draft.Id is null && !draft.AliasesTouched) draft.Aliases = RequirementCatalogueLanguage.NormalizeIdentification(draft.Name); }
+    { if (!Shell.CanAuthor || draft is null) return; draft.Name = args.Value?.ToString() ?? ""; if (!IsFishingGroups && draft.Id is null && !draft.AliasesTouched) draft.Aliases = RequirementCatalogueLanguage.NormalizeIdentification(draft.Name); }
     private void ChangeDraft(Action<Draft> change) { if (Shell.CanAuthor && draft is not null) change(draft); }
     private void AliasesChanged(ChangeEventArgs args) { if (!Shell.CanAuthor || draft is null) return; draft.AliasesTouched = true; draft.Aliases = args.Value?.ToString() ?? ""; }
     private async Task OpenGuideAsync()
@@ -358,6 +379,7 @@ public partial class Requirements
                 2 => new ApplyRequirementMethod(draft!.Id, draft.Name, draft.Category, draft.Aliases, draft.Output, draft.Notes),
                 3 => LiteralDraft,
                 4 => new ApplyRequirementCountable(draft!.Id, draft.Name, draft.Category, draft.Aliases, draft.Output, draft.Notes),
+                FishingGroupsTab => new ApplyFishingGroup(draft!.Id, draft.Name, draft.Output, draft.Notes),
                 _ => new ApplyRequirementSoul(draft!.Id, draft.Name, draft.Category, draft.Aliases, draft.Output, draft.Notes, draft.IntendedDifficulty)
             };
             return CommandAsync("apply", Kinds[active] + "/apply", input);
@@ -401,7 +423,9 @@ public partial class Requirements
             {
                 // Install carried commit facts through the sole confirmed owner.
                 // A mismatched global token never turns this into a follow-up GET.
-                if (result.Shared is null) throw new JsonException("The committed catalogue patch is unavailable.");
+                if (result.Shared is null || path.StartsWith("reelbug-groups/", StringComparison.Ordinal) &&
+                    result.Shared.Requirements?.FishingGroups is null)
+                    throw new JsonException("The committed catalogue patch is unavailable.");
                 admission.Publish(result.Shared, source);
                 if (!disposed && Catalogue.Manager is { } fresh) Install(fresh);
             }

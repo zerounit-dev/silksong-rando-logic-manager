@@ -3,7 +3,7 @@
 const quote = name => `"${name.replaceAll('"', '""')}"`;
 const vocabulary = ['Predicates', 'Crests', 'Methods', 'Items', 'Countables', 'Souls'];
 const children = ['Subrooms', 'RoomTransitions', 'SubroomConnections', 'CheckLocations', 'RequirementExplanations'];
-const orderedChildren = new Set([...children, ...vocabulary.map(x => `Requirement${x}`)]);
+const orderedChildren = new Set([...children, ...vocabulary.map(x => `Requirement${x}`), 'ReelbugGroups']);
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 const utf8 = new TextEncoder();
 
@@ -183,6 +183,9 @@ export function extractNamedQuery(db, sqlite, request, observation = null, clock
             inventory(true, known, changed);
             groups();
             definitions();
+            list('ReelbugGroups', ['Id','Name','SortOrder','OutputValue','Comment'], r => {
+                r.s('Id'); r.s('Name'); r.i('SortOrder'); r.n('OutputValue'); r.n('Comment');
+            });
             function selected(table, names, emit) {
                 w.list(() => {
                     const key = table === 'Rooms' ? 'Id' : 'RoomId';
@@ -286,9 +289,9 @@ export function extractNamedQuery(db, sqlite, request, observation = null, clock
                 r.b('EnableAnnotation'); r.b('RequirementsParseSucceeded', true); r.n('ResolvedSourceSubroomId'); r.n('ResolvedDestinationSubroomId');
             });
             child('CheckLocations', ['FriendlyName','SubroomReferenceText','Requirements','Notes','LocationType','IsTodo','IsVerified',...metadataNames,
-                'EnableAnnotation','RequirementsParseSucceeded','ResolvedSubroomId','Soul'], r => {
+                'EnableAnnotation','RequirementsParseSucceeded','ResolvedSubroomId','Soul','ReelbugGroup'], r => {
                 r.s('FriendlyName'); r.n('SubroomReferenceText'); r.s('Requirements'); r.s('Notes'); r.n('LocationType');
-                r.b('IsTodo'); r.b('IsVerified', true); metadata(r); r.b('EnableAnnotation'); r.b('RequirementsParseSucceeded', true); r.n('ResolvedSubroomId'); r.n('Soul');
+                r.b('IsTodo'); r.b('IsVerified', true); metadata(r); r.b('EnableAnnotation'); r.b('RequirementsParseSucceeded', true); r.n('ResolvedSubroomId'); r.n('Soul'); r.n('ReelbugGroup');
             });
             groups('WHERE Id IN (SELECT RoomGroupId FROM Rooms WHERE Id=? COLLATE NOCASE)', bind);
             list('Rooms', ['Id'], r => r.s('Id'));

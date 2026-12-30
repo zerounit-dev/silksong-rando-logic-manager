@@ -21,7 +21,7 @@ public sealed record SceneImportPreview(IReadOnlyList<SceneImportRoom> MatchingR
 }
 public sealed record SceneFishingSubroom(Guid Id, Guid RoomId, string FriendlyName, string ReferenceId);
 public sealed record SceneFishingCheck(Guid Id, Guid RoomId, string FriendlyName, string? SourceKey,
-    string Requirements, string? SubroomReferenceText, Guid? ResolvedSubroomId);
+    string Requirements, string? SubroomReferenceText, Guid? ResolvedSubroomId, string? FishingGroup);
 public sealed record SceneFishingObservation(IReadOnlyList<SceneFishingSubroom> Subrooms,
     IReadOnlyList<SceneFishingCheck> Checks, string Fingerprint);
 public sealed record SceneImportEnemyName(Guid Id, string OutputValue, string Name);
@@ -53,7 +53,10 @@ public enum SceneFishingDisposition { Unresolved, Existing, New }
 public sealed record SceneFishingChoice((Guid ObjectId, SceneFishingSourceKind Kind) PoolId, Guid? RoomId,
     SceneFishingObservation Observation, SceneFishingDecision Decision, SceneFishingFrame? Frame);
 public sealed record SceneFishingDecision(SceneFishingDisposition Subroom, Guid? SubroomId, string SubroomName, string Reference,
-    SceneFishingDisposition Group, Guid? CheckId, string Name, string Requirements, bool Apply = false);
+    SceneFishingDisposition Group, Guid? CheckId, string Name, string Requirements, bool Apply = false)
+{
+    public string? FishingGroup { get; init; }
+}
 public sealed record SceneWorkbenchCommand(Guid? TargetRoomId, IReadOnlyList<SceneWorkbenchRow> Rows,
     IReadOnlyList<SceneWorkbenchArchive> Archives, bool ApplyBounds, SceneUnitSize? ReplacementDimensions)
 {

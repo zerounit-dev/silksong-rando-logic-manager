@@ -1,3 +1,5 @@
+using SilksongRandoLogicManager.Contracts;
+
 namespace Silksong_Rando_Logic_Manager.Services;
 
 public sealed record SceneFishingDraft(SceneFishingPool Pool, string? SourceKey, SceneFishingFrame? Frame,
@@ -19,7 +21,9 @@ public sealed record SceneFishingDraft(SceneFishingPool Pool, string? SourceKey,
                 s.Id == Decision.SubroomId && SceneFishingReview.IsUniqueReference(s, Subrooms))) &&
         (Decision.Group == SceneFishingDisposition.New ||
             Decision.Group == SceneFishingDisposition.Existing && Target is { } target && Compatible(target));
-    public bool HasMutation => Resolved && (Decision.Group == SceneFishingDisposition.New || Target?.SourceKey != SourceKey);
+    public string? SavedFishingGroup => FishingGroupText.Normalize(Target?.FishingGroup);
+    public bool FishingGroupChanged => Target is not null && SavedFishingGroup != FishingGroupText.Normalize(Decision.FishingGroup);
+    public bool HasMutation => Resolved && (Decision.Group == SceneFishingDisposition.New || Target?.SourceKey != SourceKey || FishingGroupChanged);
     public string Disposition => !Eligible ? "Source needs review" :
         Resolved ? (Target is null ? "Create check" : Target.SourceKey == SourceKey ? "Already present" : "Match existing") :
         Target is not null && !Compatible(Target) ? "Select the check’s current resolved subroom" :
@@ -91,11 +95,15 @@ public static class SceneFishingReview
                 if (target is not null) checkName = SuggestName(target.FriendlyName, pool.Group!, checkNames);
             }
             result.Add(new(pool, source, frame, new(subroomMode, target?.Id, friendly, reference,
-                groupMode, exact?.Id, checkName, source is null ? "" : SceneFishingSource.RequirementsFor(pool.Kind)),
+                groupMode, exact?.Id, checkName, source is null ? "" : SceneFishingSource.RequirementsFor(pool.Kind))
+                { FishingGroup = groupMode == SceneFishingDisposition.Unresolved ? null : InitialFishingGroup(pool, exact) },
                 subrooms, checks, claimIssue, implicated));
         }
         return result;
     }
+
+    public static string? InitialFishingGroup(SceneFishingPool pool, SceneFishingCheck? target) =>
+        FishingGroupText.Normalize(target?.FishingGroup) ?? pool.Group;
 
     public static string SuggestName(string spot, string group, HashSet<string> reserved)
     {

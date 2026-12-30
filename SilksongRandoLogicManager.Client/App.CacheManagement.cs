@@ -216,6 +216,7 @@ public partial class App
         "Maps" => "Maps", "MapZones" => "Map zones", "MapPieces" => "Map pieces", "MapArtwork" => "Map artwork identity",
         "RequirementPredicates" => "Requirement predicates", "RequirementItems" => "Requirement items", "RequirementCrests" => "Requirement crests",
         "RequirementMethods" => "Requirement methods", "RequirementCountables" => "Requirement countables", "RequirementSouls" => "Requirement souls",
+        "ReelbugGroups" => "Reelbug groups",
         "RequirementExplanations" => "Requirement explanations",
         _ => "Unknown table"
     };

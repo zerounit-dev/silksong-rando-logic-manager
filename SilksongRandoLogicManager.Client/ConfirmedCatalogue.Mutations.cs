@@ -94,6 +94,7 @@ public sealed partial class ConfirmedCatalogue
         if (!prior.Initialized) throw new JsonException("The shared store is not initialized.");
         var rooms = prior.Rooms; var groups = prior.Groups; var order = prior.Order;
         var vocabulary = prior.Vocabulary;
+        var fishingGroups = prior.FishingGroups;
         var ownsDefinitionSource = source is not null && ReferenceEquals(applicationBase.Vocabulary, source.Vocabulary);
         // Earlier scoped reads in this same response protect against subsequent
         // original results. Separately later read segments share request admission,
@@ -253,7 +254,17 @@ public sealed partial class ConfirmedCatalogue
         {
             ValidateBracket(definitions.Timestamps);
             if (definitions.Definitions is null || definitions.Orders is null) throw new JsonException("Incomplete definition patch.");
-            if (definitions.Replacement is { } whole)
+            if (definitions.FishingGroups is { } names)
+            {
+                if (!definitions.Complete || definitions.Replacement is not null || definitions.Definitions.Count != 0 ||
+                    definitions.Orders.Count != 0 || names.Any(x => x is null || x.Name is null))
+                    throw new JsonException("Unusable Fishing Groups result.");
+                Unique(names, x => x.Id);
+                if (applyFacts && source is not null && applicationBase.FishingGroups == source.FishingGroups &&
+                    !fishingGroups.SequenceEqual(names))
+                    fishingGroups = names.ToImmutableArray();
+            }
+            else if (definitions.Replacement is { } whole)
             {
                 if (definitions.Definitions.Count != 0 || definitions.Orders.Count != 0 || whole.Token != definitions.Timestamps.AfterUtc)
                     throw new JsonException("Mixed whole/targeted vocabulary patch.");
@@ -317,7 +328,7 @@ public sealed partial class ConfirmedCatalogue
         }
         if (groups.SequenceEqual(prior.Groups)) groups = prior.Groups;
         if (order != prior.Order && order.SequenceEqual(prior.Order)) order = prior.Order;
-        var candidate = PrepareCandidate(prior, rooms, groups, order, vocabulary, changedRooms);
+        var candidate = PrepareCandidate(prior, rooms, groups, order, vocabulary, changedRooms) with { FishingGroups = fishingGroups };
         return source?.IsProjectionRead == true && applyFacts ? candidate with
         {
             Reads = prior.Reads.Observed(observedRooms, observedGroups, observedRoomOrder, observedGroupOrder, observedMemberships)

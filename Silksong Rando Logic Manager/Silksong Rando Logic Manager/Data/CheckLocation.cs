@@ -35,6 +35,7 @@ public sealed class CheckLocation : ArchivableEntity
     public string? LocationType { get; set; }
 
     public string? Soul { get; set; }
+    public string? FishingGroup { get; set; }
 
     public bool EnableAnnotation { get; set; } = true;
 

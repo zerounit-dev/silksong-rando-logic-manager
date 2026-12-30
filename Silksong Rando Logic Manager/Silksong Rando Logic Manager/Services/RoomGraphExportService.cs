@@ -108,7 +108,8 @@ public sealed class RoomGraphExportService(IDbContextFactory<LogicDbContext> con
                 var requirement = Rule(x.Row.Requirements, "location", x.Row.Name, x.Row.Id);
                 var reasons = WithRequirementReason(x.Reasons, requirement);
                 return new RoomGraphLocation(x.Id, x.Row.Name, x.Row.InGameId, x.Type,
-                    SilksongRandoLogicManager.Contracts.CheckSoulText.Normalize(x.Row.Soul), x.HasPersistedState, x.NodeId, requirement,
+                    SilksongRandoLogicManager.Contracts.CheckSoulText.Normalize(x.Row.Soul),
+                    SilksongRandoLogicManager.Contracts.FishingGroupText.Normalize(x.Row.FishingGroup), x.HasPersistedState, x.NodeId, requirement,
                     x.Row.Notes, x.Row.IsTodo, x.Row.IsVerified, reasons.Count == 0 ? "active" : "unresolved", reasons);
             }).ToArray();
             var group = room.Row.GroupId is { } groupId ? groupsById.GetValueOrDefault(groupId) : null;

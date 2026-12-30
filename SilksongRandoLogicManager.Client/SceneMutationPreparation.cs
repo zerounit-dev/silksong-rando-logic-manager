@@ -179,8 +179,9 @@ internal static class SceneMutationPreparation
                     draft.NewSubroom is { } child && (string.IsNullOrWhiteSpace(child.FriendlyName) || string.IsNullOrWhiteSpace(child.ReferenceId)))
                     throw Invalid("Enter the new Fishing name and, for a new subroom, its name and reference.");
                 fishing.Add(new(decision.SubroomId, draft.NewSubroom,
-                    create ? [new(draft.SourceKey!, decision.Name, decision.Requirements)] : [],
-                    create ? [] : [new(decision.CheckId!.Value, draft.SourceKey!)])
+                    create ? [new(draft.SourceKey!, decision.Name, decision.Requirements, FishingGroupText.Normalize(decision.FishingGroup))] : [],
+                    create ? [] : [new(decision.CheckId!.Value, draft.SourceKey!, draft.FishingGroupChanged
+                        ? new(draft.SavedFishingGroup, FishingGroupText.Normalize(decision.FishingGroup)) : null)])
                 {
                     ExistingAttachmentPoolFrame = create && decision.Subroom == SceneFishingDisposition.Existing ? choice.Frame : null
                 });

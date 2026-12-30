@@ -24,6 +24,7 @@ public sealed class LogicDbContext(DbContextOptions<LogicDbContext> options) : D
     public DbSet<RequirementMethod> RequirementMethods => Set<RequirementMethod>();
     public DbSet<RequirementCountable> RequirementCountables => Set<RequirementCountable>();
     public DbSet<RequirementSoul> RequirementSouls => Set<RequirementSoul>();
+    public DbSet<FishingGroup> FishingGroups => Set<FishingGroup>();
 
 #if DEBUG
     public override void Dispose()
@@ -74,6 +75,9 @@ public sealed class LogicDbContext(DbContextOptions<LogicDbContext> options) : D
         ConfigureRequirementMethod(modelBuilder.Entity<RequirementMethod>());
         ConfigureRequirementCountable(modelBuilder.Entity<RequirementCountable>());
         ConfigureRequirementSoul(modelBuilder.Entity<RequirementSoul>());
+        var fishingGroups = modelBuilder.Entity<FishingGroup>();
+        fishingGroups.ToTable("ReelbugGroups");
+        fishingGroups.HasKey(x => x.Id).HasName("PK_FishingGroups");
     }
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
@@ -187,6 +191,7 @@ public sealed class LogicDbContext(DbContextOptions<LogicDbContext> options) : D
         entity.Property(x => x.RequirementsParseSucceeded).HasDefaultValue(null);
         entity.Property(x => x.Notes).IsRequired();
         entity.Property(x => x.LocationType);
+        entity.Property(x => x.FishingGroup).HasColumnName("ReelbugGroup");
         entity.Property(x => x.IsVerified).HasDefaultValue(null);
         entity.Property(x => x.EnableAnnotation).HasDefaultValue(true);
         entity.HasOne(x => x.ResolvedSubroom).WithMany().HasForeignKey(x => x.ResolvedSubroomId).OnDelete(DeleteBehavior.Restrict);

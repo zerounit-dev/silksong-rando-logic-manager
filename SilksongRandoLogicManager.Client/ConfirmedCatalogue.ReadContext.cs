@@ -44,11 +44,13 @@ public sealed partial class ConfirmedCatalogue
         internal ImmutableArray<SilksongRandoLogicManager.Contracts.CatalogueGroup> Groups { get; }
         internal ImmutableArray<Guid> Order { get; }
         internal ConfirmedVocabulary? Vocabulary { get; }
+        internal ImmutableArray<SilksongRandoLogicManager.Contracts.FishingGroupName> FishingGroups { get; }
         internal bool IsProjectionRead { get; }
         internal MutationReadContext(ConfirmedCatalogue owner, bool projectionRead = false)
         {
             Owner = owner; Reads = owner.readObservations; Rooms = owner.Rooms;
             Groups = owner.Groups; Order = owner.PresentationRoomIds; Vocabulary = owner.Vocabulary;
+            FishingGroups = owner.FishingGroups;
             IsProjectionRead = projectionRead;
         }
     }

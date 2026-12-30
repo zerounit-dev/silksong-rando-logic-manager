@@ -348,7 +348,9 @@ public sealed partial class ConfirmedCatalogue
             work.Report(managerWork, ReferenceEquals(manager, before.Manager)); managerWork.End();
             var candidate = new Candidate(facts.Rooms, facts.Groups, facts.Order, facts.Statuses, images, vocabulary,
                 manager,
-                 sidebar, presentation, search, true) { Reads = ReadObservations.Complete(), Identities = identities, Diagnostics = diagnostics, ChangedRooms = facts.ChangedRooms };
+                 sidebar, presentation, search, true) { Reads = ReadObservations.Complete(), Identities = identities, Diagnostics = diagnostics,
+                    ChangedRooms = facts.ChangedRooms,
+                    FishingGroups = before.FishingGroups.SequenceEqual(read.FishingGroups) ? before.FishingGroups : read.FishingGroups };
             // Local DB coverage, not either retired global timestamp scope. No
             // generated freshness marker certifies an independently retained result.
             return await FinishAsync(candidate, read.State!.StateId, evidence, definitions);

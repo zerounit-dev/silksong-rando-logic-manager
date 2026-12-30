@@ -26,4 +26,4 @@ public sealed record EditorHistoryValues(string? Name, string? Notes, bool Annot
     bool Todo = false, bool? Verify = null, string? InGameId = null, EditorHistoryPoint? InGamePosition = null,
     EditorHistoryPoint? LocalPosition = null, EditorHistoryPoint? AnnotationPoint = null,
     EditorHistoryRectangle? AnnotationRectangle = null, EditorHistoryRoomDetails? RoomDetails = null, string? Link = null,
-    string? Soul = null);
+    string? Soul = null, string? FishingGroup = null);

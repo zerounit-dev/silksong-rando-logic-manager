@@ -532,7 +532,14 @@ html:has(#app .v3-shell), body:has(#app .v3-shell) { min-width: 0; height: auto;
     grid-column: 1 / -1;
     grid-row: 1;
 }
-.v2-page-modal .v2-metadata-coordinate-grid > label.check-soul-field { grid-column: 1 / -1; }
+.v2-page-modal .v2-metadata-coordinate-grid > .check-authored-labels {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: inherit;
+}
+.v2-page-modal .check-authored-labels > label,
+.v2-page-modal .check-authored-labels input { min-width: 0; }
 .actions-heading, .row-actions { width: 4.5rem; min-width: 4.5rem; text-align: right !important; }
 .row-actions { vertical-align: top !important; white-space: nowrap; font-size: 0; line-height: 1.2; }
 .row-actions .action-slot { display: inline-flex; width: 1.35rem; min-width: 1.35rem; justify-content: center; }
@@ -705,6 +712,7 @@ html:has(#app .v3-shell), body:has(#app .v3-shell) { min-width: 0; height: auto;
 .scene-apply-cell input { accent-color: #198754; }
 .scene-fishing-review .scene-preview { margin: 0 0 .4rem; }
 .scene-fishing-review .scene-reconcile-table .scene-fishing-group { padding-inline-start: 1.1rem; }
+.scene-fishing-review .scene-saved-fishing-group-text { white-space: break-spaces; }
 .scene-fishing-review .scene-reconcile-table th:nth-child(3):last-child { width: auto; }
 .scene-fishing-target-choice { flex-wrap: wrap; }
 .scene-fishing-target-choice > select { flex: 1 1 0; min-width: 0; }

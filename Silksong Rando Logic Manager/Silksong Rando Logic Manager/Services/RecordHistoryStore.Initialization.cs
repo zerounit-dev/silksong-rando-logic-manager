@@ -14,10 +14,17 @@ internal sealed partial class RecordHistoryStore
     private const string SoulDifficultyDdl = "\"" + SoulDifficultyColumn + "\" INTEGER";
     private const string CheckTable = nameof(LogicCacheTable.CheckLocations);
     private const string CheckSoulDdl = "\"Soul\" TEXT";
+    private const string CheckReelbugGroupDdl = "\"ReelbugGroup\" TEXT";
+    private const string ReelbugGroupsTable = nameof(LogicCacheTable.ReelbugGroups);
+    private const string PriorFishingGroupsTable = "FishingGroups";
+    private const string FishingOutputDdl = "\"OutputValue\" TEXT";
+    private const string FishingCommentDdl = "\"Comment\" TEXT";
     private bool preservePriorMapMirrors;
 
+    private enum PriorFishing { None, Name, Output, Comment }
     private sealed record MirrorUpgrade(IReadOnlyDictionary<string, string> Predecessor,
-        bool AllColumn = false, bool AddPieces = false, bool AddExplanations = false, bool AddSoulDifficulty = true);
+        bool AllColumn = false, bool AddPieces = false, bool AddExplanations = false, bool AddSoulDifficulty = true,
+        bool AddCheckSoul = true, PriorFishing Fishing = PriorFishing.None);
     // Exact predecessor mirror columns, in their original SQLite order. In
     // particular ScaleXPercent followed ScaleYPercent in the live table ALTER
     // history and is LAST in the projection. Retired mirrors are never appended.
@@ -116,11 +123,11 @@ internal sealed partial class RecordHistoryStore
             .Where(t => t.Name is not (ExplanationTable or PieceTable)).Select(t => projections![t.Name].Source)
             .Concat(PriorMapMirrors.Select(x => x.Name != "MapScenes" ? x :
                 x with { Columns = x.Columns.Append(new(x.Columns.Count, "ResolvedRoomId", "TEXT", false, null, 0)).ToArray() })),
-        includeSoulDifficulty: false, includeCheckSoul: false);
+        includeSoulDifficulty: false, includeCheckSoul: false, fishing: PriorFishing.None);
 
     private Dictionary<string, string> PriorRefinedDdl(bool withExplanations = false) => MirrorDdl(
         schema!.Where(t => t.Name != PieceTable && (withExplanations || t.Name != ExplanationTable)).Concat(PriorMapMirrors),
-        includeSoulDifficulty: false, includeCheckSoul: false);
+        includeSoulDifficulty: false, includeCheckSoul: false, fishing: PriorFishing.None);
 
     private MirrorUpgrade? RecognizeMirrorUpgrade(IReadOnlyDictionary<string, string> objects)
     {
@@ -128,10 +135,12 @@ internal sealed partial class RecordHistoryStore
         var refined = PriorRefinedDdl();
         var refinedWithExplanations = PriorRefinedDdl(withExplanations: true);
         var withPriorMaps = schema!.Concat(PriorMapMirrors);
-        var predecessorWithMaps = MirrorDdl(withPriorMaps, includeSoulDifficulty: false, includeCheckSoul: false);
-        var predecessor = MirrorDdl(schema!, includeSoulDifficulty: false, includeCheckSoul: false);
-        var immediateWithMaps = MirrorDdl(withPriorMaps, includeCheckSoul: false);
-        var immediate = MirrorDdl(schema!, includeCheckSoul: false);
+        var predecessorWithMaps = MirrorDdl(withPriorMaps, includeSoulDifficulty: false, includeCheckSoul: false, fishing: PriorFishing.None);
+        var predecessor = MirrorDdl(schema!, includeSoulDifficulty: false, includeCheckSoul: false, fishing: PriorFishing.None);
+        var beforeSoulWithMaps = MirrorDdl(withPriorMaps, includeCheckSoul: false, fishing: PriorFishing.None);
+        var beforeSoul = MirrorDdl(schema!, includeCheckSoul: false, fishing: PriorFishing.None);
+        var immediateWithMaps = MirrorDdl(withPriorMaps, fishing: PriorFishing.None);
+        var immediate = MirrorDdl(schema!, fishing: PriorFishing.None);
 
         MirrorUpgrade? upgrade = null;
         preservePriorMapMirrors = true;
@@ -143,30 +152,58 @@ internal sealed partial class RecordHistoryStore
             upgrade = new(refinedWithExplanations, AddPieces: true);
         else if (SameMirrorDdl(objects, predecessorWithMaps))
             upgrade = new(predecessorWithMaps);
+        else if (SameMirrorDdl(objects, beforeSoulWithMaps))
+            upgrade = new(beforeSoulWithMaps, AddSoulDifficulty: false);
         else if (SameMirrorDdl(objects, immediateWithMaps))
-            upgrade = new(immediateWithMaps, AddSoulDifficulty: false);
+            upgrade = new(immediateWithMaps, AddSoulDifficulty: false, AddCheckSoul: false);
         else
         {
+            // The deployed source-checkout lineage used these original names.
+            // Match the whole mirror (including previous map mirrors and index names),
+            // not just the presence of a table or a column.
+            foreach (var fishing in new[] { PriorFishing.Comment, PriorFishing.Output, PriorFishing.Name })
+            {
+                var old = MirrorDdl(withPriorMaps, fishing: fishing);
+                if (SameMirrorDdl(objects, old))
+                    return new(old, AddSoulDifficulty: false, AddCheckSoul: false, Fishing: fishing);
+                old = MirrorDdl(schema!, fishing: fishing);
+                if (SameMirrorDdl(objects, old))
+                {
+                    preservePriorMapMirrors = false;
+                    return new(old, AddSoulDifficulty: false, AddCheckSoul: false, Fishing: fishing);
+                }
+            }
             preservePriorMapMirrors = SameMirrorDdl(objects, MirrorDdl(withPriorMaps));
             if (SameMirrorDdl(objects, predecessor)) upgrade = new(predecessor);
-            else if (SameMirrorDdl(objects, immediate)) upgrade = new(immediate, AddSoulDifficulty: false);
+            else if (SameMirrorDdl(objects, beforeSoul)) upgrade = new(beforeSoul, AddSoulDifficulty: false);
+            else if (SameMirrorDdl(objects, immediate)) upgrade = new(immediate, AddSoulDifficulty: false, AddCheckSoul: false);
         }
         return upgrade;
     }
 
-    private static Dictionary<string, string> MirrorDdl(IEnumerable<LogicCacheSql.TableSchema> tables, bool includeSoulDifficulty = true, bool includeCheckSoul = true)
+    private static Dictionary<string, string> MirrorDdl(IEnumerable<LogicCacheSql.TableSchema> tables,
+        bool includeSoulDifficulty = true, bool includeCheckSoul = true, PriorFishing? fishing = null)
     {
         var ddl = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var table in tables)
         {
-            var name = Mirror(table.Name);
+            if (fishing == PriorFishing.None && table.Name == ReelbugGroupsTable) continue;
+            var name = Mirror(table.Name == ReelbugGroupsTable && fishing.HasValue ? PriorFishingGroupsTable : table.Name);
             var columns = table.Columns.Where(c => (table.Name != SoulTable || c.Name != SoulDifficultyColumn)
-                    && (table.Name != CheckTable || c.Name != "Soul"))
+                    && (table.Name != CheckTable || c.Name is not ("Soul" or "ReelbugGroup"))
+                    && (table.Name != ReelbugGroupsTable || c.Name is not ("OutputValue" or "Comment")))
                 .Select(c => Quote(c.Name) + " " + c.DeclaredType);
             // ALTER appends after the existing metadata. Fresh stores use the
             // same order; reads and inserts explicitly name the retained cells.
             var appended = table.Name == SoulTable && includeSoulDifficulty ? "," + SoulDifficultyDdl : "";
             if (table.Name == CheckTable && includeCheckSoul) appended = "," + CheckSoulDdl;
+            if (table.Name == CheckTable && fishing != PriorFishing.None)
+                appended += "," + (fishing.HasValue ? "\"FishingGroup\" TEXT" : CheckReelbugGroupDdl);
+            if (table.Name == ReelbugGroupsTable)
+            {
+                if (fishing != PriorFishing.Name) appended = "," + FishingOutputDdl;
+                if (fishing is null or PriorFishing.Comment) appended += "," + FishingCommentDdl;
+            }
             ddl.Add(name, $"CREATE TABLE {Quote(name)} ({string.Join(",", columns)},\"ChangeUtc\" TEXT NOT NULL,\"UserId\" TEXT NOT NULL,\"IsDeleted\" INTEGER NOT NULL{appended})");
             ddl.Add(name + "RecordLookup", $"CREATE INDEX {Quote(name + "RecordLookup")} ON {Quote(name)} (\"Id\",\"ChangeUtc\")");
             ddl.Add(name + "TimeLookup", $"CREATE INDEX {Quote(name + "TimeLookup")} ON {Quote(name)} (\"ChangeUtc\")");
@@ -198,12 +235,34 @@ internal sealed partial class RecordHistoryStore
                 await ExecuteAsync(connection, transaction, $"ALTER TABLE {Quote(Mirror(table.Name))} DROP COLUMN {Quote(column)}");
             await ExecuteAsync(connection, transaction, "ALTER TABLE \"MapScenesHistory\" DROP COLUMN \"ResolvedRoomId\"");
         }
-        foreach (var sql in MirrorDdl(schema!.Where(t => (upgrade.AddPieces && t.Name == PieceTable)
+        foreach (var sql in MirrorDdl(schema!.Where(t => (upgrade.Fishing == PriorFishing.None && t.Name == ReelbugGroupsTable) || (upgrade.AddPieces && t.Name == PieceTable)
             || (upgrade.AddExplanations && t.Name == ExplanationTable))).Values)
             await ExecuteAsync(connection, transaction, sql);
         if (upgrade.AddSoulDifficulty)
             await ExecuteAsync(connection, transaction, $"ALTER TABLE {Quote(Mirror(SoulTable))} ADD COLUMN {SoulDifficultyDdl}");
-        await ExecuteAsync(connection, transaction, $"ALTER TABLE {Quote(Mirror(CheckTable))} ADD COLUMN {CheckSoulDdl}");
+        if (upgrade.AddCheckSoul)
+            await ExecuteAsync(connection, transaction, $"ALTER TABLE {Quote(Mirror(CheckTable))} ADD COLUMN {CheckSoulDdl}");
+        if (upgrade.Fishing == PriorFishing.None)
+            await ExecuteAsync(connection, transaction, $"ALTER TABLE {Quote(Mirror(CheckTable))} ADD COLUMN {CheckReelbugGroupDdl}");
+        else
+        {
+            var oldName = Mirror(PriorFishingGroupsTable);
+            var name = Mirror(ReelbugGroupsTable);
+            await ExecuteAsync(connection, transaction, $"""
+                ALTER TABLE {Quote(Mirror(CheckTable))} RENAME COLUMN "FishingGroup" TO "ReelbugGroup";
+                ALTER TABLE {Quote(oldName)} RENAME TO {Quote(name)};
+                """);
+            if (upgrade.Fishing == PriorFishing.Name)
+                await ExecuteAsync(connection, transaction, $"ALTER TABLE {Quote(name)} ADD COLUMN {FishingOutputDdl}");
+            if (upgrade.Fishing != PriorFishing.Comment)
+                await ExecuteAsync(connection, transaction, $"ALTER TABLE {Quote(name)} ADD COLUMN {FishingCommentDdl}");
+            var finalDdl = MirrorDdl([schema!.Single(t => t.Name == ReelbugGroupsTable)]);
+            foreach (var suffix in new[] { "RecordLookup", "TimeLookup" })
+            {
+                await ExecuteAsync(connection, transaction, $"DROP INDEX {Quote(oldName + suffix)};");
+                await ExecuteAsync(connection, transaction, finalDdl[name + suffix]);
+            }
+        }
         await CheckMirrorsAsync(connection, transaction);
         await transaction.CommitAsync(CancellationToken.None);
     }

@@ -18,6 +18,7 @@ public partial class RoomWorkspaceEditor
     private string? localReturnFocus;
     private string? localFeedback;
     private bool checkSoulEdited;
+    private bool checkFishingGroupEdited;
     private readonly Dictionary<string, string> coordinateDraft = [];
     private readonly Dictionary<string, string> coordinateInitial = [];
     private static readonly string[] GeometryFields = ["X", "Y", "width", "height"];
@@ -60,7 +61,7 @@ public partial class RoomWorkspaceEditor
         }
         if (action == RoomRowAction.Annotation) return RequestRowAnnotationAsync(row);
         if (action is not (RoomRowAction.Geometry or RoomRowAction.Metadata or RoomRowAction.Delete)) throw new InvalidOperationException("Unrecognized room action.");
-        coordinateDraft.Clear(); localFeedback = null; checkSoulEdited = false;
+        coordinateDraft.Clear(); localFeedback = null; checkSoulEdited = checkFishingGroupEdited = false;
         if (action == RoomRowAction.Geometry && row is RoomSubroomRow subroom)
         {
             var values = new[] { subroom.Geometry.X, subroom.Geometry.Y, subroom.Geometry.Width, subroom.Geometry.Height };
@@ -165,8 +166,9 @@ public partial class RoomWorkspaceEditor
                 operation = row switch
                 {
                     RoomTransitionRow r => new SaveRoomTransitionMetadata(r.EntityId!.Value, RowOrigin(r, r.Metadata), submitted),
-                    RoomCheckRow r => new SaveRoomCheckMetadata(r.EntityId!.Value, RowOrigin(r, new RoomCheckMetadata(r.Metadata, r.Soul)),
-                        new(submitted, checkSoulEdited ? CheckSoulText.Normalize(coordinateDraft["Soul"]) : r.Soul)),
+                    RoomCheckRow r => new SaveRoomCheckMetadata(r.EntityId!.Value, RowOrigin(r, new RoomCheckMetadata(r.Metadata, r.Soul, r.FishingGroup)),
+                        new(submitted, checkSoulEdited ? CheckSoulText.Normalize(coordinateDraft["Soul"]) : r.Soul,
+                            checkFishingGroupEdited ? FishingGroupText.Normalize(coordinateDraft["Fishing Group"]) : r.FishingGroup)),
                     _ => throw new InvalidOperationException()
                 };
             }

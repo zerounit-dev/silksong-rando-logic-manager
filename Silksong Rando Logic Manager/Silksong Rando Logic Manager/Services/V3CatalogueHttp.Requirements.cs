@@ -37,6 +37,9 @@ public static partial class V3CatalogueHttp
         MapRequirementKind<ApplyRequirementSoul>(api, "souls", (s, c) => s.ApplyAsync(c, CancellationToken.None),
             (s, id) => s.DeleteAsync(new DeleteRequirementSoul(id), CancellationToken.None),
             (s, c) => s.ReorderAsync(new ReorderRequirementSoul(c.Id, c.TargetIndex), CancellationToken.None));
+        MapRequirementKind<Wire.ApplyFishingGroup>(api, "reelbug-groups", (s, c) => s.ApplyAsync(c, CancellationToken.None),
+            (s, id) => s.DeleteFishingGroupAsync(id, CancellationToken.None),
+            (s, c) => s.ReorderFishingGroupAsync(c.Id, c.TargetIndex, CancellationToken.None));
     }
 
     private static async Task RequirementImportAsync(HttpContext context, bool replace)

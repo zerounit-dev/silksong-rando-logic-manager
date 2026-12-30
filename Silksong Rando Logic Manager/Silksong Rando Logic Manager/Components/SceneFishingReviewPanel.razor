@@ -1,5 +1,6 @@
 @using System.Globalization
 @using Silksong_Rando_Logic_Manager.Services
+@using SilksongRandoLogicManager.Contracts
 
 <section class="scene-reconcile-section scene-fishing-review" aria-label="Fishing pools">
     <h3>Fishing</h3>
@@ -218,6 +219,27 @@
                                         <input aria-label="Check name" disabled="@blocked" value="@draft.Decision.Name" @oninput="e => Send(draft, Field.CheckName, e)" />
                                     }
                                     else { @match?.FriendlyName }
+                                    @if (draft.Resolved)
+                                    {
+                                        <div @key="(draft.Decision.Subroom, draft.Decision.SubroomId, draft.Decision.Group, draft.Decision.CheckId)">
+                                            <label>fishing group<input list="scene-fishing-group-names" value="@draft.Decision.FishingGroup"
+                                                disabled="@blocked" aria-label="fishing group for @group at @draft.Title"
+                                                @oninput="e => Send(draft, Field.FishingGroup, e)" /></label>
+                                            @if (draft.FishingGroupChanged)
+                                            {
+                                                <span>Saved:
+                                                    @if (draft.SavedFishingGroup is { } saved)
+                                                    {
+                                                        <span class="scene-current-change scene-current-value scene-saved-fishing-group-text">@saved</span>
+                                                    }
+                                                    else
+                                                    {
+                                                        <em class="scene-current-change scene-current-value">no value</em>
+                                                    }
+                                                </span>
+                                            }
+                                        </div>
+                                    }
                                 </td>
                                 <td>
                                     @if (match?.SourceKey is { Length: > 0 } currentId)
@@ -318,6 +340,15 @@
     }
     @if (Editing)
     {
+        <datalist id="scene-fishing-group-names">
+            @foreach (var group in FishingGroups)
+            {
+                @if (!string.IsNullOrWhiteSpace(group.OutputValue))
+                {
+                    <option value="@group.OutputValue" label="@group.Name"></option>
+                }
+            }
+        </datalist>
         <h4>Existing active items</h4>
         <table class="scene-reconcile-table scene-existing-table">
             <thead><tr><th>Friendly name</th><th>Game ID</th><th>Subroom / Requirements</th><th>Archive</th></tr></thead>
@@ -349,6 +380,7 @@
     [Parameter] public string? ImageUrl { get; set; }
     [Parameter] public bool ShowImageWithoutOverlay { get; set; }
     [Parameter] public IReadOnlyList<SceneFishingCheck> Existing { get; set; } = [];
+    [Parameter] public IReadOnlyList<FishingGroupName> FishingGroups { get; set; } = [];
     [Parameter] public IReadOnlySet<Guid> Archives { get; set; } = new HashSet<Guid>();
     [Parameter] public IReadOnlyList<SceneFishingChoice> Conflicts { get; set; } = [];
     [Parameter] public bool DraftBlocked { get; set; }
@@ -357,7 +389,7 @@
     [Parameter] public EventCallback<Edit> Edited { get; set; }
     [Parameter] public EventCallback<(SceneFishingCheck Check, bool Archive)> ArchiveChanged { get; set; }
 
-    public enum Field { Subroom, SubroomName, Reference, Check, CheckName, Requirements, Apply }
+    public enum Field { Subroom, SubroomName, Reference, Check, CheckName, Requirements, Apply, FishingGroup }
     public sealed record Edit(SceneFishingDraft Draft, Field Field, string? Text, bool Checked);
     private bool Editing => Edited.HasDelegate;
     private IReadOnlyList<SceneFishingDraft> Incoming => Editing

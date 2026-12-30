@@ -78,12 +78,13 @@ public sealed partial class RequirementCatalogueService(IDbContextFactory<LogicD
         }
         return values.Values.ToArray();
     }
-    private async Task<RequirementCatalogueCommandOutcome> ExecuteAsync(Func<LogicDbContext, CancellationToken, Task<RequirementCatalogueCommandOutcome>> command, CancellationToken ct)
+    private async Task<RequirementCatalogueCommandOutcome> ExecuteAsync(Func<LogicDbContext, CancellationToken, Task<RequirementCatalogueCommandOutcome>> command,
+        CancellationToken ct, bool fishingGroups = false)
     {
         try
         {
             return await writes.ExecuteAsync(access, command, (result, patch) => result with { Shared = patch },
-                (result, warning) => result with { HistoryWarning = warning }, false, ct);
+                (result, warning) => result with { HistoryWarning = warning }, false, ct, fishingGroups);
         }
         catch (Exception exception) when (TryClassifyStorageFailure(exception, out var message))
         {

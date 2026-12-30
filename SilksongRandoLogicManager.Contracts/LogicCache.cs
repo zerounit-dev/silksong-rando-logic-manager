@@ -10,7 +10,7 @@ public enum LogicCacheTable
     RoomGroups, Rooms, Subrooms, RoomTransitions, SubroomConnections, CheckLocations,
     Maps, MapZones, MapPieces, MapArtwork,
     RequirementPredicates, RequirementItems, RequirementCrests, RequirementMethods,
-    RequirementCountables, RequirementSouls, RequirementExplanations
+    RequirementCountables, RequirementSouls, RequirementExplanations, ReelbugGroups
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<LogicCacheCellType>))]
