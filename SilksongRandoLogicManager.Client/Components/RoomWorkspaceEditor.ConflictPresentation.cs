@@ -103,7 +103,7 @@ public partial class RoomWorkspaceEditor
 
     private static IReadOnlyList<ConflictField> Review(RoomCheckMetadata s, RoomCheckMetadata u, ImmutableArray<RoomMetadataField> d) =>
         [.. Review(s.Coordinates, u.Coordinates, d), Field("Soul", s.Soul, u.Soul, d, RoomMetadataField.Soul),
-            Field("Fishing Group", s.FishingGroup, u.FishingGroup, d, RoomMetadataField.FishingGroup)];
+            Field("Reelbug Group", s.FishingGroup, u.FishingGroup, d, RoomMetadataField.FishingGroup)];
 
     private static IReadOnlyList<ConflictField> Review(RoomSubroomGeometry s, RoomSubroomRectangle u, ImmutableArray<RoomGeometryField> d) =>
     [

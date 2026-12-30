@@ -21,7 +21,7 @@ internal sealed class PublishingDocuments
     internal Dictionary<Guid, string> Paths = [];
     internal Dictionary<Guid, string> GroupPaths = [];
     private Dictionary<Guid, RequirementSoul> souls = [];
-    private HashSet<string> fishingGroupOutputs = new(FishingGroupText.NameComparer);
+    private ILookup<string, string> fishingGroupNamesByOutput = null!;
     private ILookup<Guid?, Room> roomsByGroup = null!;
     private ILookup<Guid, Room> roomsById = null!;
     private ILookup<Guid, Subroom> subroomsById = null!;
@@ -41,7 +41,8 @@ internal sealed class PublishingDocuments
             Connections = await db.SubroomConnections.Where(x => !x.IsArchived).OrderBy(x => x.SortOrder).ThenBy(x => x.FriendlyName).ThenBy(x => x.Id).ToListAsync(),
             Checks = await db.CheckLocations.Where(x => !x.IsArchived).OrderBy(x => x.SortOrder).ThenBy(x => x.FriendlyName).ThenBy(x => x.Id).ToListAsync(),
             souls = await db.RequirementSouls.AsNoTracking().ToDictionaryAsync(x => x.Id),
-            fishingGroupOutputs = MembershipOutputs(await db.FishingGroups.AsNoTracking().Select(x => x.OutputValue).ToListAsync())
+            fishingGroupNamesByOutput = NamesByOutput((await db.FishingGroups.AsNoTracking()
+                .Select(x => new { x.Name, x.OutputValue }).ToListAsync()).Select(x => (x.Name, x.OutputValue)))
         };
         // Lookup buckets retain the already ordered frozen lists, including first ID matches.
         d.roomsByGroup = d.Rooms.ToLookup(x => x.RoomGroupId);
@@ -71,7 +72,11 @@ internal sealed class PublishingDocuments
         return result;
     }
     internal static string Title(Room r) => Regex.Replace(r.FriendlyName + (string.IsNullOrEmpty(r.InGameId) ? "" : $" ({r.InGameId})"), @"\s+", " ").Trim();
-    internal enum RuleViolation { Combat, SoulDifficulty, MissingSoul, SoulNotInCatalogue, MissingFishingGroup, FishingGroupNotInCatalogue }
+    internal enum RuleViolation
+    {
+        Combat, SoulDifficulty, MissingSoul, SoulNotInCatalogue, SoulNameMismatch,
+        MissingFishingGroup, FishingGroupNotInCatalogue, FishingGroupNameMismatch
+    }
     internal sealed record RuleIssue(RuleViolation Violation, Guid RoomId, string Kind, Guid RecordId, string Reason);
     internal List<RuleIssue> Validate(PreparedGraphEvidence graph)
     {
@@ -100,26 +105,50 @@ internal sealed class PublishingDocuments
                     issues.Add(new(RuleViolation.SoulDifficulty, rule.RoomRecordId, rule.Kind, rule.RecordId, reason));
             }
         }
-        var soulOutputs = MembershipOutputs(souls.Values.Select(x => x.OutputValue));
+        var soulNamesByOutput = NamesByOutput(souls.Values.Select(x => (x.Name, (string?)x.OutputValue)));
         foreach (var room in Rooms)
-        foreach (var check in ChecksByRoom[room.Id].Where(x => CheckSoulText.WarnWhenUnset(x.LocationType)))
+        foreach (var check in ChecksByRoom[room.Id].Where(x =>
+            x.LocationType is "enemy" or CheckLocationTypeCatalogue.Spawner or "miniboss"))
         {
             if (CheckSoulText.Normalize(check.Soul) is not { } soul)
+            {
                 issues.Add(new(RuleViolation.MissingSoul, room.Id, "location", check.Id,
                     $"No Soul is set for ‘{check.FriendlyName}’. Set it in the check’s Edit dialog."));
-            else if (!soulOutputs.Contains(soul.Trim()))
+                continue;
+            }
+
+            var names = soulNamesByOutput[soul.Trim()];
+            if (!names.Any())
                 issues.Add(new(RuleViolation.SoulNotInCatalogue, room.Id, "location", check.Id,
                     $"The Soul ‘{soul}’ set for ‘{check.FriendlyName}’ doesn’t match an entry in the Souls catalogue. Check the spelling or add the missing catalogue entry."));
+            else if (!names.Any(name => ContainsCompleteName(check.FriendlyName, name)))
+            {
+                var distinctNames = names.Order(StringComparer.OrdinalIgnoreCase).ThenBy(name => name, StringComparer.Ordinal)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                var detail = distinctNames.Length == 1
+                    ? $"Friendly Name doesn’t include the enemy name ‘{distinctNames[0]}’."
+                    : $"Friendly Name doesn’t include any matching enemy name: {string.Join(", ", distinctNames.Select(name => $"‘{name}’"))}.";
+                issues.Add(new(RuleViolation.SoulNameMismatch, room.Id, "location", check.Id, $"Soul is set to ‘{soul}’, but {detail}"));
+            }
         }
         foreach (var room in Rooms)
         foreach (var check in ChecksByRoom[room.Id].Where(x => FishingGroupText.WarnWhenUnset(x.LocationType)))
         {
             if (FishingGroupText.Normalize(check.FishingGroup) is not { } group)
+            {
                 issues.Add(new(RuleViolation.MissingFishingGroup, room.Id, "location", check.Id,
-                    $"No Fishing Group is set for ‘{check.FriendlyName}’. Set it in the check’s Edit dialog."));
-            else if (!fishingGroupOutputs.Contains(group.Trim()))
+                    $"No Reelbug Group is set for ‘{check.FriendlyName}’. Set it in the check’s Edit dialog."));
+                continue;
+            }
+
+            // Reelbug Group Output Values are unique.
+            var name = fishingGroupNamesByOutput[group.Trim()].FirstOrDefault();
+            if (name is null)
                 issues.Add(new(RuleViolation.FishingGroupNotInCatalogue, room.Id, "location", check.Id,
-                    $"The Fishing Group ‘{group}’ set for ‘{check.FriendlyName}’ doesn’t match an entry in the Fishing Groups catalogue. Check the spelling or add the missing catalogue entry."));
+                    $"The Reelbug Group ‘{group}’ set for ‘{check.FriendlyName}’ doesn’t match an entry in the Reelbug Groups catalogue. Check the spelling or add the missing catalogue entry."));
+            else if (!ContainsCompleteName(check.FriendlyName, name))
+                issues.Add(new(RuleViolation.FishingGroupNameMismatch, room.Id, "location", check.Id,
+                    $"Reelbug Group is set to ‘{group}’, but Friendly Name doesn’t include the group name ‘{name}’."));
         }
         return issues;
 
@@ -139,9 +168,26 @@ internal sealed class PublishingDocuments
         }
     }
 
-    private static HashSet<string> MembershipOutputs(IEnumerable<string?> values) =>
-        values.Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => value!.Trim())
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    private static ILookup<string, string> NamesByOutput(IEnumerable<(string Name, string? OutputValue)> entries) =>
+        entries.Where(entry => !string.IsNullOrWhiteSpace(entry.OutputValue))
+            .ToLookup(entry => entry.OutputValue!.Trim(), entry => entry.Name, StringComparer.OrdinalIgnoreCase);
+
+    private static bool ContainsCompleteName(string friendlyName, string name)
+    {
+        if (name.Length == 0) return false;
+        var start = 0;
+        while ((start = friendlyName.IndexOf(name, start, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            var end = start + name.Length;
+            var before = start >= 2 && char.IsSurrogatePair(friendlyName, start - 2) ? start - 2 : start - 1;
+            if ((before < 0 || !char.IsLetterOrDigit(friendlyName, before)) &&
+                (end == friendlyName.Length || !char.IsLetterOrDigit(friendlyName, end)))
+                return true;
+            // A partial occurrence, even an overlapping one, does not rule out a later complete name.
+            start++;
+        }
+        return false;
+    }
 
     internal void Write(PublishingStorage storage, string directory, string captures, string font, PreparedGraphEvidence graph,
         Action<string?, int, int> progress, PublishingTimings timings)

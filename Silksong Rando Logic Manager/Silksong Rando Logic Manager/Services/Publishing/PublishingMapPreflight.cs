@@ -68,10 +68,12 @@ internal sealed class PublishingMapPreflight(PreparedGraphEvidence evidence)
         {
             (PublishingDocuments.RuleViolation.Combat, new("Rule violations", "Missing Combat Requirements", "A boss or gauntlet check doesn’t include Combat Requirements.")),
             (PublishingDocuments.RuleViolation.SoulDifficulty, new("Rule violations", "Incorrect Soul Difficulty", "A Soul requirement specifies a difficulty that does not match the Soul’s catalogue setting.")),
-            (PublishingDocuments.RuleViolation.MissingSoul, new("Rule violations", "Missing Soul", "An Enemy or Miniboss check has no Soul set.")),
-            (PublishingDocuments.RuleViolation.SoulNotInCatalogue, new("Rule violations", "Soul not in catalogue", "An Enemy or Miniboss check names a Soul that is not in the Souls catalogue.")),
-            (PublishingDocuments.RuleViolation.MissingFishingGroup, new("Rule violations", "Missing Fishing Group", "A Reelbugs check has no Fishing Group set.")),
-            (PublishingDocuments.RuleViolation.FishingGroupNotInCatalogue, new("Rule violations", "Fishing Group not in catalogue", "A Reelbugs check names a Fishing Group that is not in the Fishing Groups catalogue."))
+            (PublishingDocuments.RuleViolation.MissingSoul, new("Rule violations", "Missing Soul", "An Enemy, Spawner, or Miniboss check has no Soul set.")),
+            (PublishingDocuments.RuleViolation.SoulNotInCatalogue, new("Rule violations", "Soul not in catalogue", "An Enemy, Spawner, or Miniboss check names a Soul that is not in the Souls catalogue.")),
+            (PublishingDocuments.RuleViolation.SoulNameMismatch, new("Rule violations", "Soul name mismatch", "Friendly Name doesn’t include a name for the Soul set on the check.")),
+            (PublishingDocuments.RuleViolation.MissingFishingGroup, new("Rule violations", "Missing Reelbug Group", "A Reelbugs check has no Reelbug Group set.")),
+            (PublishingDocuments.RuleViolation.FishingGroupNotInCatalogue, new("Rule violations", "Reelbug Group not in catalogue", "A Reelbugs check names a Reelbug Group that is not in the Reelbug Groups catalogue.")),
+            (PublishingDocuments.RuleViolation.FishingGroupNameMismatch, new("Rule violations", "Reelbug Group name mismatch", "Friendly Name doesn’t include the name of the Reelbug Group set on the check."))
         }.Select(check =>
         {
             var findings = issues.Where(x => x.Violation == check.Violation).Select(x =>

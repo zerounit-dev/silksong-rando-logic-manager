@@ -222,8 +222,8 @@
                                     @if (draft.Resolved)
                                     {
                                         <div @key="(draft.Decision.Subroom, draft.Decision.SubroomId, draft.Decision.Group, draft.Decision.CheckId)">
-                                            <label>fishing group<input list="scene-fishing-group-names" value="@draft.Decision.FishingGroup"
-                                                disabled="@blocked" aria-label="fishing group for @group at @draft.Title"
+                                            <label>reelbug group<input list="scene-fishing-group-names" value="@draft.Decision.FishingGroup"
+                                                disabled="@blocked" aria-label="reelbug group for @group at @draft.Title"
                                                 @oninput="e => Send(draft, Field.FishingGroup, e)" /></label>
                                             @if (draft.FishingGroupChanged)
                                             {
