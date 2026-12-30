@@ -94,9 +94,15 @@ internal sealed class LocalNamedReadReader(byte[] bytes)
     private RoomRowObservation Row() => new(G(), U(), B());
     private LocalCatalogueGroup Group() => new(G(), S(), I(), N(), NG(), B(), U());
     private RoomInGameMetadata Metadata() => new(N(), ND(), ND(), ND(), ND(), ND(), ND(), ND(), ND());
-    private LocalCatalogueDefinition Definition(bool predicate) => new(G(), S(), N(), I(), S(), predicate ? S() : null, S(), S());
-    private LocalVocabularySource<T> Definitions<T>(Func<bool, int, IReadOnlyList<T>> read) =>
-        new(read(true, 32), read(false, 28), read(false, 28), read(false, 28), read(false, 28), read(false, 28));
+    private SoulIntendedDifficulty IntendedDifficulty()
+    {
+        var value = (SoulIntendedDifficulty)I();
+        return Enum.IsDefined(value) ? value : throw Invalid();
+    }
+    private LocalCatalogueDefinition Definition(bool predicate, bool soul) =>
+        new(G(), S(), N(), I(), S(), predicate ? S() : null, S(), S(), soul ? IntendedDifficulty() : null);
+    private LocalVocabularySource<T> Definitions<T>(Func<bool, bool, int, IReadOnlyList<T>> read) =>
+        new(read(true, false, 32), read(false, false, 28), read(false, false, 28), read(false, false, 28), read(false, false, 28), read(false, true, 32));
 
     internal LocalCatalogueReply Catalogue(LocalCacheState state)
     {
@@ -109,7 +115,7 @@ internal sealed class LocalNamedReadReader(byte[] bytes)
             return new LocalCatalogueInventory(id, ticks, I());
         });
         var groups = Array(25, Group);
-        var definitions = Definitions<LocalCatalogueDefinition>((predicate, minimum) => Array(minimum, () => Definition(predicate)));
+        var definitions = Definitions<LocalCatalogueDefinition>((predicate, soul, minimum) => Array(minimum, () => Definition(predicate, soul)));
         var rooms = Array(42, () =>
         {
             var id = G();
@@ -140,7 +146,7 @@ internal sealed class LocalNamedReadReader(byte[] bytes)
         Complete(List(16, () => new LocalRoomInventory(OrderedId(), L(), I())));
 
     internal LocalVocabularySource<VocabularyDefinition> Vocabulary() =>
-        Complete(Definitions<VocabularyDefinition>((predicate, minimum) => List(minimum, () => Definition(predicate).Freeze(), row => row.Id)));
+        Complete(Definitions<VocabularyDefinition>((predicate, soul, minimum) => List(minimum, () => Definition(predicate, soul).Freeze(), row => row.Id)));
 
     internal LocalMapsSource Maps() => Complete(new LocalMapsSource(
         List(31, () => new MapDataMap(G(), D(), D(), D(), null), row => row.Id),
@@ -193,7 +199,7 @@ internal sealed class LocalNamedReadReader(byte[] bytes)
             new(S(), S(), S(), S(), S(), S(), B(), NB()), ND(), ND(), B(), NB(), NG(), NG())),
             item => item.Snapshot.Observation.EntityId);
         var checks = List(57, () => new LocalCheckSource(Owner(), new(Row(), I(),
-            new(S(), N(), S(), S(), N(), B(), NB()), Metadata(), B(), NB(), NG())),
+            new(S(), N(), S(), S(), N(), B(), NB()), Metadata(), B(), NB(), NG(), N())),
             item => item.Snapshot.Observation.EntityId);
         var groups = List(25, () => Group().Freeze(), item => item.Id);
         if (groups.Length != (groupId is null ? 0 : 1) || groups.SingleOrDefault()?.Id != groupId) throw Invalid();

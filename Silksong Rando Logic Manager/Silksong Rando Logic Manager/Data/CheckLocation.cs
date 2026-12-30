@@ -34,6 +34,8 @@ public sealed class CheckLocation : ArchivableEntity
 
     public string? LocationType { get; set; }
 
+    public string? Soul { get; set; }
+
     public bool EnableAnnotation { get; set; } = true;
 
     public Guid? ResolvedSubroomId { get; set; }

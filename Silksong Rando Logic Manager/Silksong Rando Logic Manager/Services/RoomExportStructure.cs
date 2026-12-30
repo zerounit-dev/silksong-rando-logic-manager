@@ -31,7 +31,7 @@ internal static class RoomExportStructure
                 x.ResolvedDestinationSubroomId, x.SortOrder, graphPayload && x.IsTodo, graphPayload ? x.IsVerified : null, x.SceneUnitX, x.SceneUnitY, x.EnableAnnotation)).ToListAsync(token);
         var checks = await db.CheckLocations.AsNoTracking().Where(x => !x.IsArchived && roomIds.Contains(x.RoomId))
             .Select(x => new CheckRow(x.Id, x.RoomId, x.FriendlyName, x.InGameId, x.SubroomReferenceText, graphPayload ? x.Requirements : "", graphPayload ? x.Notes : "",
-                x.LocationType, x.ResolvedSubroomId, x.SortOrder, graphPayload && x.IsTodo, graphPayload ? x.IsVerified : null,
+                x.LocationType, graphPayload ? x.Soul : null, x.ResolvedSubroomId, x.SortOrder, graphPayload && x.IsTodo, graphPayload ? x.IsVerified : null,
                 x.AnnotationSceneUnitX, x.AnnotationSceneUnitY, x.EnableAnnotation, x.InGamePositionX, x.InGamePositionY, x.InGamePositionZ)).ToListAsync(token);
         return new(groups, rooms, subrooms, transitions, connections, checks);
     }
@@ -562,7 +562,7 @@ internal static class RoomExportStructure
     internal sealed record SubroomRow(Guid Id, Guid RoomId, string ReferenceId, string Name, string? Notes, int SortOrder, double? X, double? Y, double? Width, double? Height, bool Enabled);
     internal sealed record TransitionRow(Guid Id, Guid RoomId, string Alias, string Name, string? InGameId, string? SourceText, string? DestinationRoomText, string? DestinationAliasText, string Requirements, string Notes, Guid? ResolvedSourceId, Guid? ResolvedDestinationRoomId, Guid? ResolvedDestinationTransitionId, int SortOrder, bool IsTodo, bool? IsVerified, bool IsUnsafeArrival, double? X, double? Y, bool Enabled, double? GameX, double? GameY, double? GameZ);
     internal sealed record ConnectionRow(Guid Id, Guid RoomId, string Alias, string Name, string SourceText, string DestinationText, string Requirements, string Notes, Guid? ResolvedSourceId, Guid? ResolvedDestinationId, int SortOrder, bool IsTodo, bool? IsVerified, double? X, double? Y, bool Enabled);
-    internal sealed record CheckRow(Guid Id, Guid RoomId, string Name, string? InGameId, string? SubroomText, string Requirements, string Notes, string? LocationType, Guid? ResolvedSubroomId, int SortOrder, bool IsTodo, bool? IsVerified, double? X, double? Y, bool Enabled, double? GameX, double? GameY, double? GameZ);
+    internal sealed record CheckRow(Guid Id, Guid RoomId, string Name, string? InGameId, string? SubroomText, string Requirements, string Notes, string? LocationType, string? Soul, Guid? ResolvedSubroomId, int SortOrder, bool IsTodo, bool? IsVerified, double? X, double? Y, bool Enabled, double? GameX, double? GameY, double? GameZ);
     internal sealed record GroupState(GroupRow Row, string? Id);
     internal sealed record Projection(IReadOnlyList<GroupState> Groups, IReadOnlyList<ProjectedRoom> Rooms, IReadOnlyList<RoomGraphExportFailure> Failures, IReadOnlyList<RoomGraphExportWarning> Warnings);
     internal sealed record ProjectedRoom(string Id, RoomRow Row, bool IsMetadataOnly, IReadOnlyList<ProjectedNode> Nodes, IReadOnlyList<ProjectedTransition> Transitions, IReadOnlyList<ProjectedConnection> Connections, IReadOnlyList<ProjectedLocation> Locations);

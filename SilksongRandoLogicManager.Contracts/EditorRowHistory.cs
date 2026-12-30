@@ -25,4 +25,5 @@ public sealed record EditorHistoryValues(string? Name, string? Notes, bool Annot
     string? DestinationAlias = null, string? Type = null, bool UnsafeArrival = false, string? Requirements = null,
     bool Todo = false, bool? Verify = null, string? InGameId = null, EditorHistoryPoint? InGamePosition = null,
     EditorHistoryPoint? LocalPosition = null, EditorHistoryPoint? AnnotationPoint = null,
-    EditorHistoryRectangle? AnnotationRectangle = null, EditorHistoryRoomDetails? RoomDetails = null, string? Link = null);
+    EditorHistoryRectangle? AnnotationRectangle = null, EditorHistoryRoomDetails? RoomDetails = null, string? Link = null,
+    string? Soul = null);

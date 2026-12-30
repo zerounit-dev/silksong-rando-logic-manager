@@ -86,7 +86,7 @@ internal sealed class RoomEditingDocumentLoader(IDbContextFactory<LogicDbContext
                 new(x.FriendlyName, x.SubroomReferenceText, x.Requirements, x.Notes, x.LocationType, x.IsTodo, x.IsVerified),
                 new(x.InGameId, x.InGamePositionX, x.InGamePositionY, x.InGamePositionZ,
                     x.LocalPositionX, x.LocalPositionY, x.LocalPositionZ, x.AnnotationSceneUnitX, x.AnnotationSceneUnitY),
-                x.EnableAnnotation, x.RequirementsParseSucceeded, x.ResolvedSubroomId) }).ToListAsync(token);
+                x.EnableAnnotation, x.RequirementsParseSucceeded, x.ResolvedSubroomId, x.Soul) }).ToListAsync(token);
         var subroomsByRoom = subrooms.ToLookup(x => x.RoomId, x => x.Value);
         var explanationsByRoom = (await ReadExplanationsAsync(db, ids, token)).ToLookup(x => x.RoomId, x => x.Row);
         var transitionsByRoom = transitions.ToLookup(x => x.RoomId, x => x.Value);

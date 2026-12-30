@@ -78,7 +78,7 @@ public static class RoomEditingIdentity
                 ? Point(x.Position) : x.Position is null),
         CreateRoomCheck x => Id(x.EntityId) && Check(x.Submitted),
         SaveRoomCheck x => Id(x.EntityId) && Origin(x.Origin, x.EntityId, Check) && Check(x.Submitted),
-        SaveRoomCheckMetadata x => Id(x.EntityId) && Origin(x.Origin, x.EntityId, Metadata) && Metadata(x.Submitted),
+        SaveRoomCheckMetadata x => Id(x.EntityId) && Origin(x.Origin, x.EntityId, CheckMetadata) && CheckMetadata(x.Submitted),
         ReorderRoomCheck x => Id(x.EntityId) && x.Original is not null
             && (Placement(x.Original, RoomOrderSection.Checks) || Placement(x.Original, RoomOrderSection.Enemies)),
         SetRoomCheckArchive x => Id(x.EntityId),
@@ -121,6 +121,7 @@ public static class RoomEditingIdentity
         && x.DestinationSubroomReferenceText is not null && x.Requirements is not null && x.Notes is not null;
     private static bool Check(RoomCheckValues? x) => x is not null && x.FriendlyName is not null && x.Requirements is not null && x.Notes is not null;
     private static bool Geometry(RoomSubroomGeometry? x) => x is not null && Finite(x.X, x.Y, x.Width, x.Height);
+    private static bool CheckMetadata(RoomCheckMetadata? x) => x is not null && Metadata(x.Coordinates);
     private static bool Metadata(RoomInGameMetadata? x) => x is not null && Finite(x.InGamePositionX, x.InGamePositionY,
         x.InGamePositionZ, x.LocalPositionX, x.LocalPositionY, x.LocalPositionZ, x.AnnotationSceneUnitX, x.AnnotationSceneUnitY);
     private static bool Annotation(RoomDirectAnnotation? x) => x is not null && Finite(x.X, x.Y, x.InGamePositionX, x.InGamePositionY);

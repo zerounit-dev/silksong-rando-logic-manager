@@ -14,12 +14,14 @@ internal enum PreparedDependencyProblem { MissingOperand, InvalidScope, MissingR
 internal sealed record PreparedDependencyFailure(PreparedDependencyProblem Problem, string Operand, string Cause, Guid? RelatedRoom = null);
 internal sealed record PreparedUnreadableReason(string Cause, string? CheckOperand = null, Guid? RelatedRoom = null);
 internal sealed record PreparedExplanationSuffix(Range MaskSpan, Range DisplaySpan, string Reference);
+internal readonly record struct PreparedSoulUse(Guid SoulId, string Difficulty);
 internal sealed class PreparedRuleEvidence
 {
     internal List<PreparedDependencyFailure> MissingChecks { get; } = [];
     internal List<PreparedUnreadableReason> UnreadableReasons { get; } = [];
     internal HashSet<string> ResolvedIds { get; } = new(StringComparer.Ordinal);
     internal List<PreparedExplanationSuffix> RecognizedExplanationSuffixes { get; } = [];
+    internal List<PreparedSoulUse> SoulUses { get; } = [];
     internal string? UninspectedSyntax { get; set; }
 }
 internal sealed record PreparedGraphRule(string Room, string Kind, string Record, Guid RecordId, PreparedRuleEvidence Evidence, Guid RoomRecordId);

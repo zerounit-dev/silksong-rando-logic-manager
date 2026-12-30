@@ -37,7 +37,7 @@ public sealed class RequirementCatalogueExportService(IDbContextFactory<LogicDbC
             .Select(x => new RequirementCatalogueExchangeItem(x.Id, x.Name, x.Category, x.OutputValue, x.Notes, x.SortOrder, x.Aliases))
             .ToListAsync(cancellationToken);
         var souls = await db.RequirementSouls.AsNoTracking().OrderBy(x => x.SortOrder).ThenBy(x => x.Id)
-            .Select(x => new RequirementCatalogueExchangeItem(x.Id, x.Name, x.Category, x.OutputValue, x.Notes, x.SortOrder, x.Aliases))
+            .Select(x => new RequirementCatalogueExchangeSoul(x.Id, x.Name, x.Category, x.OutputValue, x.Notes, x.SortOrder, x.Aliases, x.IntendedDifficulty))
             .ToListAsync(cancellationToken);
 
         var crests = await db.RequirementCrests.AsNoTracking().OrderBy(x => x.SortOrder).ThenBy(x => x.Id)
@@ -52,7 +52,7 @@ public sealed class RequirementCatalogueExportService(IDbContextFactory<LogicDbC
         // before releasing admission and serializing; no database reads follow.
         await transaction.DisposeAsync();
         publication?.Dispose();
-        var document = new RequirementCatalogueExchangeDocument(5, predicates, crests, methods, items, countables, souls);
+        var document = new RequirementCatalogueExchangeDocument(RequirementCatalogueExchangeDocument.Version, predicates, crests, methods, items, countables, souls);
         var timestamp = timeProvider.GetUtcNow().ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture);
         return new($"silksong-requirement-catalogue-{timestamp}.json", JsonSerializer.SerializeToUtf8Bytes(document, jsonOptions));
     }

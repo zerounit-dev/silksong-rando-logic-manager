@@ -60,7 +60,7 @@ public sealed class RequirementCatalogueImportService(RequirementCatalogueWriteC
                 db.RequirementSouls.AddRange(snapshot.Souls.Select(x => new RequirementSoul
                 {
                     Id = x.Id, Name = x.Name, Category = x.Category, OutputValue = x.OutputValue,
-                    Notes = x.Notes, SortOrder = x.SortOrder, Aliases = x.Aliases
+                    Notes = x.Notes, SortOrder = x.SortOrder, Aliases = x.Aliases, IntendedDifficulty = x.IntendedDifficulty
                 }));
                 await db.SaveChangesAsync(ct);
                 return RequirementCatalogueImportOutcome.Committed();
@@ -96,6 +96,8 @@ public sealed class RequirementCatalogueImportService(RequirementCatalogueWriteC
             new RequirementCatalogueItemValidation(x.Id, x.Name, x.Category, x.OutputValue, x.Notes, x.Aliases))))
         .Concat(RequirementCatalogueValidator.ValidateReferenceValues(snapshot.Souls.Select(x =>
             new RequirementCatalogueItemValidation(x.Id, x.Name, x.Category, x.OutputValue, x.Notes, x.Aliases))))
+        .Concat(snapshot.Souls.Where(x => !Enum.IsDefined(x.IntendedDifficulty)).Select(x =>
+            new RequirementCatalogueValidationIssue("IntendedDifficulty", x.Id, x.Name, null, null, "Choose Not Allowed, Optional, or Required.")))
         .ToArray();
 
     private static bool HasValidStructure(RequirementCatalogueSnapshot snapshot)

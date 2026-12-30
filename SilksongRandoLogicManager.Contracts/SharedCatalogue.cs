@@ -11,7 +11,11 @@ public sealed record SharedMutationTimestamps(ScopeTimestampBracket Rooms, Scope
 public sealed record CatalogueGroup(Guid Id, string FriendlyName, int SortOrder, string? ZoneReferenceText,
     Guid? ResolvedMapZoneId, bool IsVirtual, DateTime UpdatedUtc);
 public sealed record VocabularyDefinition(Guid Id, string Name, string? Category, int SortOrder, string Aliases,
-    string? InputSyntax, string Output, string Notes);
+    string? InputSyntax, string Output, string Notes)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public SoulIntendedDifficulty? IntendedDifficulty { get; init; }
+}
 public sealed record CatalogueVocabulary(DateTime Token,
     IReadOnlyList<VocabularyDefinition> Predicates, IReadOnlyList<VocabularyDefinition> Crests,
     IReadOnlyList<VocabularyDefinition> Methods, IReadOnlyList<VocabularyDefinition> Items,

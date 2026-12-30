@@ -245,7 +245,8 @@ internal static class RoomGraphRequirementTranslator
             var raw = source[start..position].Trim();
             atomStart = start;
             atomLength = raw.Length;
-            var atom = TranslateAtom(raw);
+            var boundAtom = TranslateAtom(raw);
+            var atom = boundAtom;
             if (atom is null)
             {
                 // Keep the canonical first failure. For prepared evidence only,
@@ -271,7 +272,12 @@ internal static class RoomGraphRequirementTranslator
                 }
                 else if (atom is not InvalidAtom) atom = new NotedNode(atom, note!);
             }
-            return ParseExplanation(atom, atom is not InvalidAtom, grouped);
+            var operand = ParseExplanation(atom, atom is not InvalidAtom, grouped);
+            // Only a uniquely bound application with a safe local endpoint
+            // supplies Soul evidence. A later rejected sibling cannot undo it.
+            if (evidence is not null && boundAtom is not null && operand is not (null or InvalidAtom) && HasOperandEndpoint(grouped))
+                ObserveSoulUses(boundAtom, evidence.SoulUses);
+            return operand;
         }
 
         private Node? ParseExplanation(Node operand, bool completeOperand, bool grouped)
@@ -336,6 +342,24 @@ internal static class RoomGraphRequirementTranslator
                 case OrNode alternative:
                     ObserveDependencies(alternative.Left, evidence);
                     ObserveDependencies(alternative.Right, evidence);
+                    break;
+            }
+        }
+
+        private static void ObserveSoulUses(Node atom, List<PreparedSoulUse> uses)
+        {
+            switch (atom)
+            {
+                case AtomNode { Evidence: { } binding }:
+                    var difficulty = binding.Operands.FirstOrDefault(x => x.Role == "difficulty")?.Value;
+                    if (difficulty is null) break; // Valid difficulty-free applications are exempt.
+                    foreach (var operand in binding.Operands)
+                        if (operand.Role == "soul" && operand.Id is { } id)
+                            uses.Add(new(id, difficulty));
+                    break;
+                case OrNode alternative:
+                    ObserveSoulUses(alternative.Left, uses);
+                    ObserveSoulUses(alternative.Right, uses);
                     break;
             }
         }

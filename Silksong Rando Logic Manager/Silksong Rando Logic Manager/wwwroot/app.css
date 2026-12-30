@@ -532,6 +532,7 @@ html:has(#app .v3-shell), body:has(#app .v3-shell) { min-width: 0; height: auto;
     grid-column: 1 / -1;
     grid-row: 1;
 }
+.v2-page-modal .v2-metadata-coordinate-grid > label.check-soul-field { grid-column: 1 / -1; }
 .actions-heading, .row-actions { width: 4.5rem; min-width: 4.5rem; text-align: right !important; }
 .row-actions { vertical-align: top !important; white-space: nowrap; font-size: 0; line-height: 1.2; }
 .row-actions .action-slot { display: inline-flex; width: 1.35rem; min-width: 1.35rem; justify-content: center; }
@@ -685,6 +686,7 @@ html:has(#app .v3-shell), body:has(#app .v3-shell) { min-width: 0; height: auto;
 .scene-target-choice > i { flex: 0 0 auto; color: var(--appearance-muted,#6c757d); }
 .scene-reconcile-table .scene-current-change { color: var(--appearance-danger,#842029); }
 .scene-reconcile-table .scene-current-value { text-decoration: line-through; }
+.scene-enemy-reconcile .scene-saved-soul-text { white-space: break-spaces; }
 .scene-reconcile-table .scene-incoming-change { color: var(--appearance-success,#146c43); }
 .scene-incoming-table { border-collapse: separate; border-spacing: 0; }
 .scene-incoming-table td, .scene-incoming-table th { border-right: 0; border-bottom: 0; }

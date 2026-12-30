@@ -144,7 +144,7 @@ internal sealed partial class RecordHistoryStore
 
         values = values with { InGameId = Text("InGameId"), InGamePosition = Point("InGamePosition"), LocalPosition = Point("LocalPosition") };
         return family == EditorHistoryFamily.Check
-            ? values with { Type = Text("LocationType"), Source = Text("SubroomReferenceText") }
+            ? values with { Type = Text("LocationType"), Source = Text("SubroomReferenceText"), Soul = Text("Soul") }
             : values with { Alias = Text("Alias"), Source = Text("SourceSubroomReferenceText"), Destination = Text("DestinationRoomReferenceText"),
                 DestinationAlias = Text("DestinationTransitionAliasText"), UnsafeArrival = Flag("IsUnsafeArrival")!.Value };
     }

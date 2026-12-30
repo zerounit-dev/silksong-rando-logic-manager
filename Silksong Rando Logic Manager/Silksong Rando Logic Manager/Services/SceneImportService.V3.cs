@@ -38,7 +38,8 @@ public sealed partial class SceneImportService
                 t.SortOrder, t.CreatedUtc, t.UpdatedUtc
             }).ToListAsync(token);
         // Keep all records for identity evidence, name reservations and freshness.
-        // Only existing Enemy workbench targets need authored Requirements/Notes.
+        // Only existing Enemy workbench targets need authored Requirements/Notes/Soul.
+        // Soul distinguishes numbered pairing targets even where import cannot edit it.
         var enemyTypes = CheckLocationTypeCatalogue.Definitions.Where(t => SceneImportMatching.IsWorkbenchCheckTarget(t.OutputValue, enemy: true))
             .Select(t => t.OutputValue).ToArray();
         var checks = await db.CheckLocations.AsNoTracking().Where(t => !t.IsArchived && ids.Contains(t.RoomId))
@@ -49,6 +50,7 @@ public sealed partial class SceneImportService
                     X = t.InGamePositionX, Y = t.InGamePositionY, Z = t.InGamePositionZ, LocationType = t.LocationType,
                     Requirements = enemyTypes.Contains(t.LocationType!) ? t.Requirements : string.Empty,
                     Notes = enemyTypes.Contains(t.LocationType!) ? t.Notes : string.Empty,
+                    Soul = enemyTypes.Contains(t.LocationType!) ? t.Soul : null,
                     EnemyEquivalence = new(t.RequirementsParseSucceeded, t.IsTodo, t.IsVerified, t.EnableAnnotation,
                         t.AnnotationSceneUnitX, t.AnnotationSceneUnitY, t.SubroomReferenceText, t.ResolvedSubroomId,
                         t.LocalPositionX, t.LocalPositionY, t.LocalPositionZ)

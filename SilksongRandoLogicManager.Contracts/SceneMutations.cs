@@ -9,9 +9,16 @@ public sealed record SceneTransitionCreate(string FriendlyName, SceneMetadata Me
     SceneInitialAnnotation Annotation, string Requirements, SceneDestinationText Destination);
 public sealed record SceneTransitionUpdate(Guid Id, SceneMetadata Metadata);
 public sealed record SceneCheckCreate(string FriendlyName, SceneMetadata Metadata,
-    SceneInitialAnnotation Annotation, string Requirements, string Notes, string? LocationType);
+    SceneInitialAnnotation Annotation, string Requirements, string Notes, string? LocationType)
+{
+    public string? Soul { get; init; }
+}
 public sealed record SceneCheckUpdate(Guid Id, SceneMetadata Metadata);
-public sealed record SceneEnemyUpdate(Guid Id, SceneMetadata Metadata, string Requirements, string Notes);
+public sealed record SceneEnemySoulChange(string? Original, string? Submitted);
+public sealed record SceneEnemyUpdate(Guid Id, SceneMetadata Metadata, string Requirements, string Notes)
+{
+    public SceneEnemySoulChange? SoulChange { get; init; }
+}
 public enum SceneMutationFamily { Transition, Check, Enemy, Fishing }
 public sealed record SceneArchiveMutation(Guid Id, SceneMutationFamily Family);
 public enum SceneBoundsMutationKind { Initialize, Replace }

@@ -9,7 +9,15 @@ internal sealed partial class RecordHistoryStore
 {
     private const string ExplanationTable = nameof(LogicCacheTable.RequirementExplanations);
     private const string PieceTable = nameof(LogicCacheTable.MapPieces);
+    private const string SoulTable = nameof(LogicCacheTable.RequirementSouls);
+    private const string SoulDifficultyColumn = "IntendedDifficulty";
+    private const string SoulDifficultyDdl = "\"" + SoulDifficultyColumn + "\" INTEGER";
+    private const string CheckTable = nameof(LogicCacheTable.CheckLocations);
+    private const string CheckSoulDdl = "\"Soul\" TEXT";
     private bool preservePriorMapMirrors;
+
+    private sealed record MirrorUpgrade(IReadOnlyDictionary<string, string> Predecessor,
+        bool AllColumn = false, bool AddPieces = false, bool AddExplanations = false, bool AddSoulDifficulty = true);
     // Exact predecessor mirror columns, in their original SQLite order. In
     // particular ScaleXPercent followed ScaleYPercent in the live table ALTER
     // history and is LAST in the projection. Retired mirrors are never appended.
@@ -48,9 +56,7 @@ internal sealed partial class RecordHistoryStore
             // Metadata only: no domain-row read, baseline, seed, or live-file copy.
             InitializeProjection(manifest);
             var legacy = false;
-            var allColumn = false;
-            var priorRefined = false;
-            var priorWithExplanations = false;
+            MirrorUpgrade? upgrade = null;
             if (File.Exists(path))
             {
                 // Probe read-only and dispose ALL SQLite handles before filesystem cutover.
@@ -77,16 +83,11 @@ internal sealed partial class RecordHistoryStore
                 }
                 else
                 {
-                    allColumn = SameDdl(objects, AllColumnDdl());
-                    priorRefined = SameMirrorDdl(objects, PriorRefinedDdl());
-                    priorWithExplanations = SameMirrorDdl(objects, PriorRefinedDdl(withExplanations: true));
-                    preservePriorMapMirrors = allColumn || priorRefined || priorWithExplanations ||
-                        SameMirrorDdl(objects, MirrorDdl(schema!.Concat(PriorMapMirrors)));
-                    if (!allColumn && !priorRefined && !priorWithExplanations) await CheckMirrorsAsync(probe, snapshot);
+                    upgrade = RecognizeMirrorUpgrade(objects);
+                    if (upgrade is null) await CheckMirrorsAsync(probe, snapshot);
                 }
             }
-            if (allColumn || priorRefined || priorWithExplanations)
-                await ExtendMirrorsAsync(allColumn, priorWithExplanations);
+            if (upgrade is not null) await ExtendMirrorsAsync(upgrade);
             if (legacy) PreserveLegacyGroup();
             if (!File.Exists(path))
             {
@@ -114,18 +115,59 @@ internal sealed partial class RecordHistoryStore
         (schema ?? throw new InvalidOperationException("Missing retained schema."))
             .Where(t => t.Name is not (ExplanationTable or PieceTable)).Select(t => projections![t.Name].Source)
             .Concat(PriorMapMirrors.Select(x => x.Name != "MapScenes" ? x :
-                x with { Columns = x.Columns.Append(new(x.Columns.Count, "ResolvedRoomId", "TEXT", false, null, 0)).ToArray() })));
+                x with { Columns = x.Columns.Append(new(x.Columns.Count, "ResolvedRoomId", "TEXT", false, null, 0)).ToArray() })),
+        includeSoulDifficulty: false, includeCheckSoul: false);
 
     private Dictionary<string, string> PriorRefinedDdl(bool withExplanations = false) => MirrorDdl(
-        schema!.Where(t => t.Name != PieceTable && (withExplanations || t.Name != ExplanationTable)).Concat(PriorMapMirrors));
+        schema!.Where(t => t.Name != PieceTable && (withExplanations || t.Name != ExplanationTable)).Concat(PriorMapMirrors),
+        includeSoulDifficulty: false, includeCheckSoul: false);
 
-    private static Dictionary<string, string> MirrorDdl(IEnumerable<LogicCacheSql.TableSchema> tables)
+    private MirrorUpgrade? RecognizeMirrorUpgrade(IReadOnlyDictionary<string, string> objects)
+    {
+        var allColumn = AllColumnDdl();
+        var refined = PriorRefinedDdl();
+        var refinedWithExplanations = PriorRefinedDdl(withExplanations: true);
+        var withPriorMaps = schema!.Concat(PriorMapMirrors);
+        var predecessorWithMaps = MirrorDdl(withPriorMaps, includeSoulDifficulty: false, includeCheckSoul: false);
+        var predecessor = MirrorDdl(schema!, includeSoulDifficulty: false, includeCheckSoul: false);
+        var immediateWithMaps = MirrorDdl(withPriorMaps, includeCheckSoul: false);
+        var immediate = MirrorDdl(schema!, includeCheckSoul: false);
+
+        MirrorUpgrade? upgrade = null;
+        preservePriorMapMirrors = true;
+        if (SameDdl(objects, allColumn))
+            upgrade = new(allColumn, AllColumn: true, AddPieces: true, AddExplanations: true);
+        else if (SameMirrorDdl(objects, refined))
+            upgrade = new(refined, AddPieces: true, AddExplanations: true);
+        else if (SameMirrorDdl(objects, refinedWithExplanations))
+            upgrade = new(refinedWithExplanations, AddPieces: true);
+        else if (SameMirrorDdl(objects, predecessorWithMaps))
+            upgrade = new(predecessorWithMaps);
+        else if (SameMirrorDdl(objects, immediateWithMaps))
+            upgrade = new(immediateWithMaps, AddSoulDifficulty: false);
+        else
+        {
+            preservePriorMapMirrors = SameMirrorDdl(objects, MirrorDdl(withPriorMaps));
+            if (SameMirrorDdl(objects, predecessor)) upgrade = new(predecessor);
+            else if (SameMirrorDdl(objects, immediate)) upgrade = new(immediate, AddSoulDifficulty: false);
+        }
+        return upgrade;
+    }
+
+    private static Dictionary<string, string> MirrorDdl(IEnumerable<LogicCacheSql.TableSchema> tables, bool includeSoulDifficulty = true, bool includeCheckSoul = true)
     {
         var ddl = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var table in tables)
         {
             var name = Mirror(table.Name);
-            ddl.Add(name, $"CREATE TABLE {Quote(name)} ({string.Join(",", table.Columns.Select(c => Quote(c.Name) + " " + c.DeclaredType))},\"ChangeUtc\" TEXT NOT NULL,\"UserId\" TEXT NOT NULL,\"IsDeleted\" INTEGER NOT NULL)");
+            var columns = table.Columns.Where(c => (table.Name != SoulTable || c.Name != SoulDifficultyColumn)
+                    && (table.Name != CheckTable || c.Name != "Soul"))
+                .Select(c => Quote(c.Name) + " " + c.DeclaredType);
+            // ALTER appends after the existing metadata. Fresh stores use the
+            // same order; reads and inserts explicitly name the retained cells.
+            var appended = table.Name == SoulTable && includeSoulDifficulty ? "," + SoulDifficultyDdl : "";
+            if (table.Name == CheckTable && includeCheckSoul) appended = "," + CheckSoulDdl;
+            ddl.Add(name, $"CREATE TABLE {Quote(name)} ({string.Join(",", columns)},\"ChangeUtc\" TEXT NOT NULL,\"UserId\" TEXT NOT NULL,\"IsDeleted\" INTEGER NOT NULL{appended})");
             ddl.Add(name + "RecordLookup", $"CREATE INDEX {Quote(name + "RecordLookup")} ON {Quote(name)} (\"Id\",\"ChangeUtc\")");
             ddl.Add(name + "TimeLookup", $"CREATE INDEX {Quote(name + "TimeLookup")} ON {Quote(name)} (\"ChangeUtc\")");
         }
@@ -138,26 +180,30 @@ internal sealed partial class RecordHistoryStore
             throw new InvalidDataException("Unsupported history schema; no automatic repair or replacement is allowed.");
     }
 
-    private async Task ExtendMirrorsAsync(bool allColumn, bool withExplanations)
+    private async Task ExtendMirrorsAsync(MirrorUpgrade upgrade)
     {
         await using var connection = Connection(false);
         await connection.OpenAsync(CancellationToken.None);
         // One immediate write transaction: recheck the entire recognized old store
-        // under the write lock. DROP preserves rows, rowids, retained cells and indexes;
-        // do not rebuild/reinsert, requalify, deduplicate or prune existing versions.
+        // under the write lock. Named DROP/ADD preserve retained rows, rowids,
+        // metadata and indexes; do not rebuild, backfill or requalify versions.
         await using var transaction = connection.BeginTransaction();
         var objects = await ObjectsAsync(connection, transaction);
-        if (allColumn ? !SameDdl(objects, AllColumnDdl()) : !SameMirrorDdl(objects, PriorRefinedDdl(withExplanations)))
+        if (upgrade.AllColumn ? !SameDdl(objects, upgrade.Predecessor) : !SameMirrorDdl(objects, upgrade.Predecessor))
             throw new InvalidDataException("Prior history schema changed before extension.");
-        if (allColumn)
+        if (upgrade.AllColumn)
         {
             foreach (var table in schema!.Where(t => t.Name is not (ExplanationTable or PieceTable)))
             foreach (var column in RetentionByTable[table.Name].Excluded.Split(' ', StringSplitOptions.RemoveEmptyEntries))
                 await ExecuteAsync(connection, transaction, $"ALTER TABLE {Quote(Mirror(table.Name))} DROP COLUMN {Quote(column)}");
             await ExecuteAsync(connection, transaction, "ALTER TABLE \"MapScenesHistory\" DROP COLUMN \"ResolvedRoomId\"");
         }
-        foreach (var sql in MirrorDdl(schema!.Where(t => t.Name == PieceTable || !withExplanations && t.Name == ExplanationTable)).Values)
+        foreach (var sql in MirrorDdl(schema!.Where(t => (upgrade.AddPieces && t.Name == PieceTable)
+            || (upgrade.AddExplanations && t.Name == ExplanationTable))).Values)
             await ExecuteAsync(connection, transaction, sql);
+        if (upgrade.AddSoulDifficulty)
+            await ExecuteAsync(connection, transaction, $"ALTER TABLE {Quote(Mirror(SoulTable))} ADD COLUMN {SoulDifficultyDdl}");
+        await ExecuteAsync(connection, transaction, $"ALTER TABLE {Quote(Mirror(CheckTable))} ADD COLUMN {CheckSoulDdl}");
         await CheckMirrorsAsync(connection, transaction);
         await transaction.CommitAsync(CancellationToken.None);
     }

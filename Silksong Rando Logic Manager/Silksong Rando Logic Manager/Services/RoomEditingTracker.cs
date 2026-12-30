@@ -204,6 +204,7 @@ internal sealed class RoomEditingTracker(TimeProvider clock, SceneImageFileServi
         public Wire.RoomMergeReview<Wire.RoomConnectionValues>? ConnectionReview { get; set; }
         public Wire.RoomMergeReview<Wire.RoomCheckValues>? CheckReview { get; set; }
         public Wire.RoomMergeReview<Wire.RoomInGameMetadata>? MetadataReview { get; set; }
+        public Wire.RoomMergeReview<Wire.RoomCheckMetadata>? CheckMetadataReview { get; set; }
         public Wire.RoomMergeReview<Wire.RoomSubroomGeometry>? GeometryReview { get; set; }
         public Wire.RoomMergeReview<Wire.RoomDirectAnnotation>? DirectAnnotationReview { get; set; }
         public Wire.RoomMergeReview<Wire.RoomConnectionAnnotationOrigin>? ConnectionAnnotationReview { get; set; }
@@ -338,6 +339,7 @@ internal sealed class RoomEditingTracker(TimeProvider clock, SceneImageFileServi
             ConnectionReview = null;
             CheckReview = null;
             MetadataReview = null;
+            CheckMetadataReview = null;
             GeometryReview = null;
             DirectAnnotationReview = null;
             ConnectionAnnotationReview = null;
@@ -469,7 +471,7 @@ internal sealed class RoomEditingTracker(TimeProvider clock, SceneImageFileServi
             Wire.ChooseRoomConflictValues => blocked.Disposition == Wire.RoomBlockedDisposition.ConflictAwaitingChoice
                 && blocked.Evidence is Wire.RoomHeaderConflictEvidence or Wire.RoomSubroomConflictEvidence or Wire.RoomExplanationConflictEvidence
                     or Wire.RoomTransitionConflictEvidence or Wire.RoomConnectionConflictEvidence or Wire.RoomCheckConflictEvidence
-                    or Wire.RoomMetadataConflictEvidence or Wire.RoomGeometryConflictEvidence
+                    or Wire.RoomMetadataConflictEvidence or Wire.RoomCheckMetadataConflictEvidence or Wire.RoomGeometryConflictEvidence
                     or Wire.RoomDirectAnnotationConflictEvidence or Wire.RoomConnectionAnnotationConflictEvidence,
             Wire.ChooseRoomProposal => blocked.Disposition == Wire.RoomBlockedDisposition.ProposalAwaitingChoice
                 && blocked.Evidence is Wire.RoomReferenceProposalEvidence or Wire.RoomInverseProposalEvidence,

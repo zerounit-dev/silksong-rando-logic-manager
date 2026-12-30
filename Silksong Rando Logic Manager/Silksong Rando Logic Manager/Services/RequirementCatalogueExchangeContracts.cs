@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using SilksongRandoLogicManager.Contracts;
 
 namespace Silksong_Rando_Logic_Manager.Services;
 
@@ -19,7 +20,7 @@ public sealed record RequirementCatalogueSnapshot(
     IReadOnlyList<RequirementCatalogueExchangeItem> Methods,
     IReadOnlyList<RequirementCatalogueExchangeItem> Items,
     IReadOnlyList<RequirementCatalogueExchangeItem> Countables,
-    IReadOnlyList<RequirementCatalogueExchangeItem> Souls);
+    IReadOnlyList<RequirementCatalogueExchangeSoul> Souls);
 
 public sealed record RequirementCatalogueExchangeDocument(
     [property: JsonPropertyName("requirementCatalogueVersion")] int RequirementCatalogueVersion,
@@ -28,7 +29,10 @@ public sealed record RequirementCatalogueExchangeDocument(
     [property: JsonPropertyName("methods")] IReadOnlyList<RequirementCatalogueExchangeItem> Methods,
     [property: JsonPropertyName("items")] IReadOnlyList<RequirementCatalogueExchangeItem> Items,
     [property: JsonPropertyName("countables")] IReadOnlyList<RequirementCatalogueExchangeItem> Countables,
-    [property: JsonPropertyName("souls")] IReadOnlyList<RequirementCatalogueExchangeItem> Souls);
+    [property: JsonPropertyName("souls")] IReadOnlyList<RequirementCatalogueExchangeSoul> Souls)
+{
+    public const int Version = 6;
+}
 
 public sealed record RequirementCatalogueExchangePredicate(
     [property: JsonPropertyName("id")] Guid Id,
@@ -40,7 +44,7 @@ public sealed record RequirementCatalogueExchangePredicate(
     [property: JsonPropertyName("sortOrder")] int SortOrder,
     [property: JsonPropertyName("aliases")] string Aliases);
 
-public sealed record RequirementCatalogueExchangeItem(
+public record RequirementCatalogueExchangeItem(
     [property: JsonPropertyName("id")] Guid Id,
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("category")] string? Category,
@@ -48,6 +52,21 @@ public sealed record RequirementCatalogueExchangeItem(
     [property: JsonPropertyName("notes")] string Notes,
     [property: JsonPropertyName("sortOrder")] int SortOrder,
     [property: JsonPropertyName("aliases")] string Aliases);
+
+public sealed record RequirementCatalogueExchangeSoul(
+    Guid Id, string Name, string? Category, string OutputValue, string Notes, int SortOrder, string Aliases,
+    [property: JsonIgnore] SoulIntendedDifficulty IntendedDifficulty)
+    : RequirementCatalogueExchangeItem(Id, Name, Category, OutputValue, Notes, SortOrder, Aliases)
+{
+    [JsonPropertyName("intendedDifficulty"), JsonPropertyOrder(1)]
+    public string IntendedDifficultyValue => IntendedDifficulty switch
+    {
+        SoulIntendedDifficulty.NotAllowed => "notAllowed",
+        SoulIntendedDifficulty.Optional => "optional",
+        SoulIntendedDifficulty.Required => "required",
+        _ => throw new InvalidOperationException("A saved Soul has an unsupported intended difficulty.")
+    };
+}
 
 public enum RequirementCatalogueImportStatus
 {

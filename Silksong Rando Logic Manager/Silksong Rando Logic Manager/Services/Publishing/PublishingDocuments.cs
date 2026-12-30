@@ -3,6 +3,8 @@ using Silksong_Rando_Logic_Manager.Data;
 using System.Text;
 using System.Text.RegularExpressions;
 using ExplanationRules = SilksongRandoLogicManager.Contracts.ExplanationRules;
+using CheckSoulText = SilksongRandoLogicManager.Contracts.CheckSoulText;
+using SoulIntendedDifficulty = SilksongRandoLogicManager.Contracts.SoulIntendedDifficulty;
 using V2Severity = Silksong_Rando_Logic_Manager.Components.RoomEditorV2.Contracts.V2Severity;
 
 namespace Silksong_Rando_Logic_Manager.Services.Publishing;
@@ -17,7 +19,7 @@ internal sealed class PublishingDocuments
     internal List<CheckLocation> Checks = [];
     internal Dictionary<Guid, string> Paths = [];
     internal Dictionary<Guid, string> GroupPaths = [];
-    private List<RequirementSoul> souls = [];
+    private Dictionary<Guid, RequirementSoul> souls = [];
     private ILookup<Guid?, Room> roomsByGroup = null!;
     private ILookup<Guid, Room> roomsById = null!;
     private ILookup<Guid, Subroom> subroomsById = null!;
@@ -36,7 +38,7 @@ internal sealed class PublishingDocuments
             Transitions = await db.RoomTransitions.Where(x => !x.IsArchived).OrderBy(x => x.SortOrder).ThenBy(x => x.FriendlyName).ThenBy(x => x.Id).ToListAsync(),
             Connections = await db.SubroomConnections.Where(x => !x.IsArchived).OrderBy(x => x.SortOrder).ThenBy(x => x.FriendlyName).ThenBy(x => x.Id).ToListAsync(),
             Checks = await db.CheckLocations.Where(x => !x.IsArchived).OrderBy(x => x.SortOrder).ThenBy(x => x.FriendlyName).ThenBy(x => x.Id).ToListAsync(),
-            souls = await db.RequirementSouls.ToListAsync()
+            souls = await db.RequirementSouls.AsNoTracking().ToDictionaryAsync(x => x.Id)
         };
         // Lookup buckets retain the already ordered frozen lists, including first ID matches.
         d.roomsByGroup = d.Rooms.ToLookup(x => x.RoomGroupId);
@@ -66,32 +68,45 @@ internal sealed class PublishingDocuments
         return result;
     }
     internal static string Title(Room r) => Regex.Replace(r.FriendlyName + (string.IsNullOrEmpty(r.InGameId) ? "" : $" ({r.InGameId})"), @"\s+", " ").Trim();
-    internal enum RuleViolation { Combat, Pogo }
+    internal enum RuleViolation { Combat, SoulDifficulty, MissingSoul, SoulNotInCatalogue }
     internal sealed record RuleIssue(RuleViolation Violation, Guid RoomId, string Kind, Guid RecordId, string Reason);
     internal List<RuleIssue> Validate(PreparedGraphEvidence graph)
     {
         var issues = new List<RuleIssue>();
-        var protectedNames = new HashSet<string>(["driftlin", "mnemonid", "mnemonord", "skullwing", "wingmould", "barnak"]);
-        static string Normalize(string value) => Regex.Replace(value.Trim().ToLowerInvariant(), @"\s+", " ");
-        var aliases = protectedNames.ToDictionary(x => x, x => x);
-        foreach (var soul in souls.Where(x => protectedNames.Contains(Normalize(x.Name))))
-            foreach (var alias in soul.Aliases.Split(',').Where(x => !string.IsNullOrWhiteSpace(x))) aliases[Normalize(alias)] = Normalize(soul.Name);
-        var pogo = new Regex(@"\b(?:(?<difficulty>(?!enemy\b)[a-z]+)\s+)?(?:enemy\s+)?pogo\s+off\s+(?<enemies>\[[^\]]+\]|(?:(?!\s+\b(?:AND|OR)\b)[^()\r\n])+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         foreach (var room in Rooms)
         {
             foreach (var check in ChecksByRoom[room.Id].Where(x => new[] { "boss", "gauntlet" }.Contains(x.LocationType?.Trim().ToLowerInvariant())))
                 if (!Regex.IsMatch(RuleText("location", check.Id, check.Requirements), @"(?<!\w)Combat\s+Requirements(?!\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
                     issues.Add(new(RuleViolation.Combat, room.Id, "location", check.Id, $"{check.FriendlyName} [{check.LocationType}] must include Combat Requirements."));
-            var rows = TransitionsByRoom[room.Id].Select(x => (x.FriendlyName, x.Requirements, Kind: "transition", x.Id))
-                .Concat(ConnectionsByRoom[room.Id].Select(x => (x.FriendlyName, x.Requirements, Kind: "connection", x.Id)))
-                .Concat(ChecksByRoom[room.Id].Select(x => (x.FriendlyName, x.Requirements, Kind: "location", x.Id)));
-            foreach (var row in rows)
-                foreach (Match match in pogo.Matches(RuleText(row.Kind, row.Id, row.Requirements)))
+        }
+        foreach (var rule in graph.Rules.Where(x => x.Evidence.SoulUses.Count != 0))
+        {
+            var reported = new HashSet<Guid>();
+            foreach (var use in rule.Evidence.SoulUses)
+            {
+                var soul = souls[use.SoulId]; // Identity was bound against this same frozen database.
+                var reason = soul.IntendedDifficulty switch
                 {
-                    var names = match.Groups["enemies"].Value.Trim('[', ']').Split(',').Select(Normalize).Where(aliases.ContainsKey).Select(x => aliases[x]).Distinct().Order(StringComparer.Ordinal).ToArray();
-                    if (names.Length > 0 && !match.Groups["difficulty"].Value.Equals("intended", StringComparison.OrdinalIgnoreCase))
-                        issues.Add(new(RuleViolation.Pogo, room.Id, row.Kind, row.Id, $"{string.Join(", ", names)} pogo-off must use Intended."));
-                }
+                    SoulIntendedDifficulty.NotAllowed when use.Difficulty == "intended" =>
+                        $"Enemy Soul “{soul.Name}” is not allowed to use `intended` for the difficulty.",
+                    SoulIntendedDifficulty.Required when use.Difficulty != "intended" =>
+                        $"Enemy Soul “{soul.Name}” must use `intended` for the difficulty.",
+                    _ => null
+                };
+                if (reason is not null && reported.Add(use.SoulId))
+                    issues.Add(new(RuleViolation.SoulDifficulty, rule.RoomRecordId, rule.Kind, rule.RecordId, reason));
+            }
+        }
+        var soulNames = souls.Values.Select(x => x.Name.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var room in Rooms)
+        foreach (var check in ChecksByRoom[room.Id].Where(x => CheckSoulText.WarnWhenUnset(x.LocationType)))
+        {
+            if (CheckSoulText.Normalize(check.Soul) is not { } soul)
+                issues.Add(new(RuleViolation.MissingSoul, room.Id, "location", check.Id,
+                    $"No Soul is set for ‘{check.FriendlyName}’. Set it in the check’s Edit dialog."));
+            else if (!soulNames.Contains(soul.Trim()))
+                issues.Add(new(RuleViolation.SoulNotInCatalogue, room.Id, "location", check.Id,
+                    $"The Soul ‘{soul}’ set for ‘{check.FriendlyName}’ doesn’t match an entry in the Souls catalogue. Check the spelling or add the missing catalogue entry."));
         }
         return issues;
 

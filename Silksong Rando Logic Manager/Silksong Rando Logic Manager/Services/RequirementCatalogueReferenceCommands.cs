@@ -36,6 +36,8 @@ public sealed partial class RequirementCatalogueService
 
     private static async Task<RequirementCatalogueCommandOutcome> ApplySoulAsync(LogicDbContext db, ApplyRequirementSoul command, CancellationToken ct)
     {
+        if (!Enum.IsDefined(command.IntendedDifficulty))
+            return Invalid("IntendedDifficulty", command.Id ?? Guid.Empty, command.Name, "Choose Not Allowed, Optional, or Required.");
         if (!RequirementCatalogueLanguage.TryCanonicalizeAliases(command.AliasDraft, out var aliases, out _, out var error))
             return Invalid("Aliases", command.Id ?? Guid.Empty, command.Name, error!);
         var row = command.Id is { } id ? await db.RequirementSouls.SingleOrDefaultAsync(x => x.Id == id, ct) : null;
@@ -49,6 +51,7 @@ public sealed partial class RequirementCatalogueService
         }
         row.Name = command.Name ?? ""; row.Category = command.Category; row.OutputValue = command.OutputValue ?? "";
         row.Aliases = aliases; row.Notes = command.Notes ?? "";
+        row.IntendedDifficulty = command.IntendedDifficulty;
         var issues = RequirementCatalogueValidator.ValidateReferenceValues(rows.Select(x =>
             new RequirementCatalogueItemValidation(x.Id, x.Name, x.Category, x.OutputValue, x.Notes, x.Aliases)));
         if (issues.Count != 0) return RequirementCatalogueCommandOutcome.ValidationRejected(issues);

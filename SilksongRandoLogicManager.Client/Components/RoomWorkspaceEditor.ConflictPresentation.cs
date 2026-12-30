@@ -101,6 +101,9 @@ public partial class RoomWorkspaceEditor
         Field("Annotation Y", s.AnnotationSceneUnitY, u.AnnotationSceneUnitY, d, RoomMetadataField.AnnotationSceneUnitY)
     ];
 
+    private static IReadOnlyList<ConflictField> Review(RoomCheckMetadata s, RoomCheckMetadata u, ImmutableArray<RoomMetadataField> d) =>
+        [.. Review(s.Coordinates, u.Coordinates, d), Field("Soul", s.Soul, u.Soul, d, RoomMetadataField.Soul)];
+
     private static IReadOnlyList<ConflictField> Review(RoomSubroomGeometry s, RoomSubroomRectangle u, ImmutableArray<RoomGeometryField> d) =>
     [
         Field("X", s.X, u.X, d, RoomGeometryField.X),

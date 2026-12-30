@@ -80,6 +80,7 @@ internal sealed class RoomEditingWorkflow(LogicCatalogService catalogue, RoomEdi
             case Wire.RoomConnectionConflictEvidence x: entry.ConnectionReview = new(x.Reviewed, choice.Choice); break;
             case Wire.RoomCheckConflictEvidence x: entry.CheckReview = new(x.Reviewed, choice.Choice); break;
             case Wire.RoomMetadataConflictEvidence x: entry.MetadataReview = new(x.Reviewed, choice.Choice); break;
+            case Wire.RoomCheckMetadataConflictEvidence x: entry.CheckMetadataReview = new(x.Reviewed, choice.Choice); break;
             case Wire.RoomGeometryConflictEvidence x: entry.GeometryReview = new(x.Reviewed, choice.Choice); break;
             case Wire.RoomDirectAnnotationConflictEvidence x: entry.DirectAnnotationReview = new(x.Reviewed, choice.Choice); break;
             case Wire.RoomConnectionAnnotationConflictEvidence x: entry.ConnectionAnnotationReview = new(x.Reviewed, choice.Choice); break;

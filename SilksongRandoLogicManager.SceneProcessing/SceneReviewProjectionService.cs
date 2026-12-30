@@ -1,4 +1,5 @@
 using System.Globalization;
+using CheckSoulText = SilksongRandoLogicManager.Contracts.CheckSoulText;
 
 namespace Silksong_Rando_Logic_Manager.Services;
 
@@ -161,6 +162,7 @@ public sealed class SceneReviewProjectionService
 
     private static bool UniformEnemyTargets(SceneImportSelectableRecord a, SceneImportSelectableRecord b) =>
         a.Requirements == b.Requirements && a.Notes == b.Notes && a.LocationType == b.LocationType &&
+        string.Equals(CheckSoulText.Normalize(a.Soul), CheckSoulText.Normalize(b.Soul), StringComparison.Ordinal) &&
         a.X == b.X && a.Y == b.Y && a.Z == b.Z && a.EnemyEquivalence is not null && a.EnemyEquivalence == b.EnemyEquivalence;
 
     private static (string Base, int Number)? EnemyFriendlyNumber(string name)
@@ -222,16 +224,23 @@ public sealed class SceneReviewProjectionService
         return new(shownPoints, null, Bounds(extent));
     }
 
-    public void AllocateNames(IEnumerable<SceneDumpObject> sourceOrder, SceneImportPreview preview, Guid? targetRoomId,
-        IDictionary<Guid, SceneReviewImportDraft> drafts, IDictionary<Guid, SceneReviewSpawnerDraft>? spawners = null)
-    {
-        var nodes = sourceOrder.ToArray();
-        var canonicalNames = preview.EnemyNames
+    public static IReadOnlyDictionary<string, string> CanonicalJournalNames(SceneImportPreview preview) =>
+        preview.EnemyNames
             .GroupBy(mapping => RequirementCatalogueLanguage.NormalizeIdentification(mapping.OutputValue), StringComparer.Ordinal)
             .Where(group => group.Key.Length != 0 && group.Select(mapping => mapping.Id).Distinct().Count() == 1)
             .Select(group => (group.Key, Name: group.First().Name))
             .Where(mapping => !string.IsNullOrWhiteSpace(mapping.Name))
             .ToDictionary(mapping => mapping.Key, mapping => mapping.Name, StringComparer.Ordinal);
+
+    public static string? ProposedSoul(SceneDumpObject node, IReadOnlyDictionary<string, string> canonicalNames) =>
+        node.JournalName is { } journal
+            ? canonicalNames.GetValueOrDefault(RequirementCatalogueLanguage.NormalizeIdentification(journal)) : null;
+
+    public void AllocateNames(IEnumerable<SceneDumpObject> sourceOrder, SceneImportPreview preview, Guid? targetRoomId,
+        IDictionary<Guid, SceneReviewImportDraft> drafts, IDictionary<Guid, SceneReviewSpawnerDraft>? spawners = null)
+    {
+        var nodes = sourceOrder.ToArray();
+        var canonicalNames = CanonicalJournalNames(preview);
         var createIds = nodes.Where(node => drafts.TryGetValue(node.Id, out var draft) && draft.Mode == SceneImportMode.Create).Select(node => node.Id).ToHashSet();
         var reserved = new HashSet<string>(preview.Transitions.Concat(preview.Checks)
             .Where(record => record.RoomId == targetRoomId).Select(record => record.FriendlyName.Trim()), StringComparer.OrdinalIgnoreCase);
@@ -321,4 +330,5 @@ public sealed record SceneReviewImportDraft(Guid ObjectId, SceneImportMode Mode,
     public string MatchReason { get; init; } = string.Empty;
     public string Requirements { get; init; } = string.Empty;
     public string Notes { get; init; } = string.Empty;
+    public string? Soul { get; init; }
 }

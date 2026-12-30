@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Silksong_Rando_Logic_Manager.Data;
+using CheckSoulText = SilksongRandoLogicManager.Contracts.CheckSoulText;
 
 namespace Silksong_Rando_Logic_Manager.Services;
 
@@ -48,7 +49,14 @@ public sealed partial class SceneImportService
         // Validate all current ownership/category constraints before mutation.
         foreach (var u in request.TransitionUpdates) _ = Transition(u.Id);
         foreach (var u in request.CheckUpdates) _ = Check(u.Id, false);
-        foreach (var u in request.EnemyUpdates) _ = Check(u.Id, true);
+        foreach (var u in request.EnemyUpdates)
+        {
+            var target = Check(u.Id, true);
+            if (u.SoulChange is not { } soul) continue;
+            if (!CheckSoulText.IsSceneEnemyTarget(target.LocationType))
+                throw Ineligible("This check type cannot receive Soul edits from the Enemy review.");
+            if (target.Soul != soul.Original) throw new SceneEvidenceStaleException();
+        }
         foreach (var a in request.Archives)
             if (a.Family == SceneMutationFamily.Transition) _ = Transition(a.Id); else _ = ArchivedCheck(a);
         var existingSpawners = checks.Values.Where(c => c.LocationType == CheckLocationTypeCatalogue.Spawner)
@@ -84,6 +92,7 @@ public sealed partial class SceneImportService
             var c = Check(u.Id, true); SetMetadata(c, u.Metadata);
             if (c.Requirements != u.Requirements) validateChecks.Add(c);
             c.Requirements = u.Requirements; c.Notes = u.Notes;
+            if (u.SoulChange is { } soul) c.Soul = CheckSoulText.Normalize(soul.Submitted);
         }
         var createdTransitions = new List<RoomTransition>(); var createdChecks = new List<CheckLocation>();
         var transitionOrder = await NextSortOrderAsync(db.RoomTransitions.Where(t => !t.IsArchived && t.RoomId == room.Id), CancellationToken.None);
@@ -99,7 +108,8 @@ public sealed partial class SceneImportService
         foreach (var c in request.CheckCreates)
         {
             var t = new CheckLocation { RoomId = room.Id, FriendlyName = c.FriendlyName, Requirements = c.Requirements, Notes = c.Notes,
-                LocationType = c.LocationType, AnnotationSceneUnitX = c.Annotation.X, AnnotationSceneUnitY = c.Annotation.Y,
+                LocationType = c.LocationType, Soul = CheckSoulText.Normalize(c.Soul),
+                AnnotationSceneUnitX = c.Annotation.X, AnnotationSceneUnitY = c.Annotation.Y,
                 EnableAnnotation = true, SortOrder = checkOrder++ };
             SetMetadata(t, c.Metadata); createdChecks.Add(t);
         }
@@ -178,6 +188,7 @@ public sealed partial class SceneImportService
         {
             if (c is null || c.FriendlyName is null || c.Requirements is null || c.Notes is null ||
                 c.LocationType is not (null or "enemy" or CheckLocationTypeCatalogue.Spawner) ||
+                c.LocationType != "enemy" && c.Soul is not null ||
                 c.LocationType is null && (c.Notes != "" || c.Requirements is not ("" or "Act 3"))) throw new SceneTransportException();
             Metadata(c.Metadata); Annotation(c.Annotation, c.Metadata);
             GenericCheckSource(c.Metadata);

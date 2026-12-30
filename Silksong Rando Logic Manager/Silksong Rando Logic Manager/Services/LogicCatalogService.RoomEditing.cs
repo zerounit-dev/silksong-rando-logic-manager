@@ -112,10 +112,11 @@ public sealed partial class LogicCatalogService
     {
         var (publication, historyActor) = await AcquireAuthorPublicationAsync(CancellationToken.None);
         using var publicationLease = publication;
-        var (id, origin, submitted, transition) = tracker.CurrentHead?.Operation switch
+        var operation = tracker.CurrentHead?.Operation;
+        var (id, transition) = operation switch
         {
-            Wire.SaveRoomTransitionMetadata x => (x.EntityId, x.Origin, x.Submitted, true),
-            Wire.SaveRoomCheckMetadata x => (x.EntityId, x.Origin, x.Submitted, false),
+            Wire.SaveRoomTransitionMetadata x => (x.EntityId, true),
+            Wire.SaveRoomCheckMetadata x => (x.EntityId, false),
             _ => throw new RoomTrackingProtocolException("The head is not an in-game metadata save.")
         };
         await using var db = await dbContextFactory.CreateDbContextAsync(CancellationToken.None);
@@ -124,16 +125,36 @@ public sealed partial class LogicCatalogService
         CheckLocation? check = !transition ? await db.CheckLocations.SingleOrDefaultAsync(x => x.Id == id && x.RoomId == tracker.Identity.RoomId && !x.IsArchived) : null;
         if (exit is null && check is null) { RoomEditingMutationScope.Missing(tracker, id); return null; }
         var current = exit is not null ? Metadata(exit) : Metadata(check!);
-        var merge = Wire.RoomEditingMerge.Metadata(origin.Original, submitted, current, tracker.MetadataReview);
-        if (!merge.CanApply)
+        Wire.RoomInGameMetadata value;
+        string? soul = null;
+        if (operation is Wire.SaveRoomCheckMetadata checkSave)
         {
-            tracker.MetadataReview = null;
-            RoomEditingMutationScope.Block(tracker, Wire.RoomBlockedDisposition.ConflictAwaitingChoice,
-                merge.ReviewSuperseded ? "The reviewed metadata changed again. Review the current values." : "This metadata changed elsewhere.",
-                new Wire.RoomMetadataConflictEvidence(current, submitted, Wire.RoomEditingMerge.Metadata(origin.Original, submitted, current).DivergentFields));
-            return null;
+            var stored = new Wire.RoomCheckMetadata(current, check!.Soul);
+            var submitted = checkSave.Submitted with { Soul = Wire.CheckSoulText.Normalize(checkSave.Submitted.Soul) };
+            var merge = Wire.RoomEditingMerge.CheckMetadata(checkSave.Origin.Original, submitted, stored, tracker.CheckMetadataReview);
+            if (!merge.CanApply)
+            {
+                tracker.CheckMetadataReview = null;
+                Block(merge.ReviewSuperseded, new Wire.RoomCheckMetadataConflictEvidence(stored, submitted,
+                    Wire.RoomEditingMerge.CheckMetadata(checkSave.Origin.Original, submitted, stored).DivergentFields));
+                return null;
+            }
+            value = merge.Values.Coordinates;
+            soul = merge.Values.Soul;
         }
-        var value = merge.Values;
+        else
+        {
+            var save = (Wire.SaveRoomTransitionMetadata)operation!;
+            var merge = Wire.RoomEditingMerge.Metadata(save.Origin.Original, save.Submitted, current, tracker.MetadataReview);
+            if (!merge.CanApply)
+            {
+                tracker.MetadataReview = null;
+                Block(merge.ReviewSuperseded, new Wire.RoomMetadataConflictEvidence(current, save.Submitted,
+                    Wire.RoomEditingMerge.Metadata(save.Origin.Original, save.Submitted, current).DivergentFields));
+                return null;
+            }
+            value = merge.Values;
+        }
         if (new[] { value.InGamePositionX, value.InGamePositionY, value.InGamePositionZ, value.LocalPositionX, value.LocalPositionY,
             value.LocalPositionZ, value.AnnotationSceneUnitX, value.AnnotationSceneUnitY }.Any(x => x.HasValue && !double.IsFinite(x.Value)))
         {
@@ -141,11 +162,20 @@ public sealed partial class LogicCatalogService
             return null;
         }
         var scope = await RoomEditingMutationScope.CaptureAsync(db, tracker, publication);
-        if (exit is not null) ApplyMetadata(exit, value); else ApplyMetadata(check!, value);
+        if (exit is not null) ApplyMetadata(exit, value);
+        else
+        {
+            ApplyMetadata(check!, value);
+            check!.Soul = soul;
+        }
         await db.SaveChangesAsync(CancellationToken.None);
         var scene = value.AnnotationSceneUnitX != current.AnnotationSceneUnitX || value.AnnotationSceneUnitY != current.AnnotationSceneUnitY
             ? Wire.RoomSceneConcerns.Canvas | Wire.RoomSceneConcerns.Viewport : Wire.RoomSceneConcerns.None;
         return await scope.CompleteAsync(db, tx, transition ? RoomProjectionFamilies.Transitions : RoomProjectionFamilies.Checks, scene);
+
+        void Block(bool superseded, Wire.RoomHeadEvidence evidence) =>
+            RoomEditingMutationScope.Block(tracker, Wire.RoomBlockedDisposition.ConflictAwaitingChoice,
+                superseded ? "The reviewed metadata changed again. Review the current values." : "This metadata changed elsewhere.", evidence);
     }
 
     internal async Task<RoomMutationEffect?> SaveTrackedSubroomGeometryAsync(RoomEditingTracker.Entry tracker)

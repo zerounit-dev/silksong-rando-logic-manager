@@ -85,7 +85,7 @@ public sealed class RoomGraphExportService(IDbContextFactory<LogicDbContext> con
                     foreach (var suffix in rule.RecognizedExplanationSuffixes)
                         evidence.UsedExplanationRecordIds.Add(preparedExplanations![(room.Row.Id, suffix.Reference)].Single().RecordId);
                 }
-                if (rule.MissingChecks.Count != 0 || rule.ResolvedIds.Count != 0 || rule.UnreadableReasons.Count != 0)
+                if (rule.MissingChecks.Count != 0 || rule.ResolvedIds.Count != 0 || rule.UnreadableReasons.Count != 0 || rule.SoulUses.Count != 0)
                     evidence.Rules.Add(new(room.Row.Name, kind, name, id, rule, room.Row.Id));
                 return result;
             }
@@ -107,7 +107,8 @@ public sealed class RoomGraphExportService(IDbContextFactory<LogicDbContext> con
             {
                 var requirement = Rule(x.Row.Requirements, "location", x.Row.Name, x.Row.Id);
                 var reasons = WithRequirementReason(x.Reasons, requirement);
-                return new RoomGraphLocation(x.Id, x.Row.Name, x.Row.InGameId, x.Type, x.HasPersistedState, x.NodeId, requirement,
+                return new RoomGraphLocation(x.Id, x.Row.Name, x.Row.InGameId, x.Type,
+                    SilksongRandoLogicManager.Contracts.CheckSoulText.Normalize(x.Row.Soul), x.HasPersistedState, x.NodeId, requirement,
                     x.Row.Notes, x.Row.IsTodo, x.Row.IsVerified, reasons.Count == 0 ? "active" : "unresolved", reasons);
             }).ToArray();
             var group = room.Row.GroupId is { } groupId ? groupsById.GetValueOrDefault(groupId) : null;

@@ -270,7 +270,8 @@ public sealed partial class ConfirmedCatalogue
                 foreach (var change in definitions.Definitions)
                 {
                     if (change is null || !Enum.IsDefined(change.Kind) || change.Before is null && change.After is null
-                        || change.Before is { } b && change.After is { } a && b.Id != a.Id) throw new JsonException("Unusable definition change.");
+                        || change.Before is { } b && (!ValidIntendedDifficulty(b, change.Kind) || change.After is { } a && b.Id != a.Id))
+                        throw new JsonException("Unusable definition change.");
                     var value = change.After ?? change.Before!;
                     if (value.Id == Guid.Empty || !changed.Add((change.Kind, value.Id))) throw new JsonException("Duplicate definition mutation identity.");
                     var index = (int)change.Kind;
@@ -280,7 +281,8 @@ public sealed partial class ConfirmedCatalogue
                     if (change.After is { } after)
                     {
                         if (after.Name is null || after.Aliases is null || after.Output is null || after.Notes is null
-                            || change.Kind == CatalogueDefinitionKind.Predicate && after.InputSyntax is null) throw new JsonException("Unusable definition.");
+                            || change.Kind == CatalogueDefinitionKind.Predicate && after.InputSyntax is null
+                            || !ValidIntendedDifficulty(after, change.Kind)) throw new JsonException("Unusable definition.");
                         if (old == after) continue;
                         if (applyFacts && ownsDefinitionSource)
                         {

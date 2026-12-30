@@ -59,7 +59,7 @@ internal sealed class RoomEditingMutationProjection(IDbContextFactory<LogicDbCon
                     new(x.FriendlyName, x.SubroomReferenceText, x.Requirements, x.Notes, x.LocationType, x.IsTodo, x.IsVerified),
                     new(x.InGameId, x.InGamePositionX, x.InGamePositionY, x.InGamePositionZ,
                         x.LocalPositionX, x.LocalPositionY, x.LocalPositionZ, x.AnnotationSceneUnitX, x.AnnotationSceneUnitY),
-                    x.EnableAnnotation, x.RequirementsParseSucceeded, x.ResolvedSubroomId) }).ToListAsync() : null;
+                    x.EnableAnnotation, x.RequirementsParseSucceeded, x.ResolvedSubroomId, x.Soul) }).ToListAsync() : null;
         var explanations = effect.Families.HasFlag(RoomProjectionFamilies.Explanations)
             ? await RoomEditingDocumentLoader.ReadExplanationsAsync(db, ids, CancellationToken.None) : null;
         var result = ImmutableArray.CreateBuilder<Wire.RoomDocumentDelta>();

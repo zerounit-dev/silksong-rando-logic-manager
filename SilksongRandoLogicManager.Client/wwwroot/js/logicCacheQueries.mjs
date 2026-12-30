@@ -144,11 +144,12 @@ export function extractNamedQuery(db, sqlite, request, observation = null, clock
     }
     function definitions() {
         for (const kind of vocabulary) {
-            const predicate = kind === 'Predicates', output = predicate ? 'OutputSyntax' : 'OutputValue';
-            list(`Requirement${kind}`, ['Id','Name','Category','SortOrder','Aliases', ...(predicate ? ['InputSyntax'] : []), output,'Notes'], r => {
+            const predicate = kind === 'Predicates', soul = kind === 'Souls', output = predicate ? 'OutputSyntax' : 'OutputValue';
+            list(`Requirement${kind}`, ['Id','Name','Category','SortOrder','Aliases', ...(predicate ? ['InputSyntax'] : []), output,'Notes', ...(soul ? ['IntendedDifficulty'] : [])], r => {
                 r.s('Id'); r.s('Name'); r.n('Category'); r.i('SortOrder'); r.s('Aliases');
                 if (predicate) r.s('InputSyntax');
                 r.s(output); r.s('Notes');
+                if (soul) r.i('IntendedDifficulty');
             });
         }
     }
@@ -285,9 +286,9 @@ export function extractNamedQuery(db, sqlite, request, observation = null, clock
                 r.b('EnableAnnotation'); r.b('RequirementsParseSucceeded', true); r.n('ResolvedSourceSubroomId'); r.n('ResolvedDestinationSubroomId');
             });
             child('CheckLocations', ['FriendlyName','SubroomReferenceText','Requirements','Notes','LocationType','IsTodo','IsVerified',...metadataNames,
-                'EnableAnnotation','RequirementsParseSucceeded','ResolvedSubroomId'], r => {
+                'EnableAnnotation','RequirementsParseSucceeded','ResolvedSubroomId','Soul'], r => {
                 r.s('FriendlyName'); r.n('SubroomReferenceText'); r.s('Requirements'); r.s('Notes'); r.n('LocationType');
-                r.b('IsTodo'); r.b('IsVerified', true); metadata(r); r.b('EnableAnnotation'); r.b('RequirementsParseSucceeded', true); r.n('ResolvedSubroomId');
+                r.b('IsTodo'); r.b('IsVerified', true); metadata(r); r.b('EnableAnnotation'); r.b('RequirementsParseSucceeded', true); r.n('ResolvedSubroomId'); r.n('Soul');
             });
             groups('WHERE Id IN (SELECT RoomGroupId FROM Rooms WHERE Id=? COLLATE NOCASE)', bind);
             list('Rooms', ['Id'], r => r.s('Id'));

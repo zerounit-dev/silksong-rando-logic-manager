@@ -159,6 +159,20 @@ else
                 {
                     <label class="@(name == "game ID" ? MetadataGameClass : null)">@CoordinateLabel(local, name)<input data-room-coordinate="@name" aria-label="@CoordinateLabel(local, name)" autocomplete="off" type="@(name == "game ID" ? "text" : "number")" step="any" value="@coordinateInitial[name]" @oninput='args => { if (Shell.CanInteract) coordinateDraft[name] = args.Value?.ToString() ?? ""; }' /></label>
                 }
+                @if (local is { Action: RoomRowAction.Metadata, Row: RoomCheckRow check })
+                {
+                    <label class="check-soul-field">Soul<input type="text" data-room-coordinate="Soul" list="room-check-soul-names" value="@check.Soul"
+                        @oninput="() => { if (Shell.CanInteract) checkSoulEdited = true; }" /></label>
+                    <datalist id="room-check-soul-names">
+                        @if (Catalogue.Vocabulary is { } vocabulary)
+                        {
+                            @foreach (var soul in vocabulary.Kinds[5])
+                            {
+                                <option value="@soul.Value.Name"></option>
+                            }
+                        }
+                    </datalist>
+                }
             </div>
         }
         @if (localFeedback is not null) { <p class="danger" role="alert">@localFeedback</p> }

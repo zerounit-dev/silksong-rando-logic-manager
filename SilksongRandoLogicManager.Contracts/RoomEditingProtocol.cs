@@ -88,6 +88,7 @@ public sealed record RoomResolutionAttemptSummary(Guid AttemptId, long Sequence,
 [JsonDerivedType(typeof(RoomConnectionConflictEvidence), "connection-conflict")]
 [JsonDerivedType(typeof(RoomCheckConflictEvidence), "check-conflict")]
 [JsonDerivedType(typeof(RoomMetadataConflictEvidence), "metadata-conflict")]
+[JsonDerivedType(typeof(RoomCheckMetadataConflictEvidence), "check-metadata-conflict")]
 [JsonDerivedType(typeof(RoomGeometryConflictEvidence), "geometry-conflict")]
 [JsonDerivedType(typeof(RoomDirectAnnotationConflictEvidence), "direct-annotation-conflict")]
 [JsonDerivedType(typeof(RoomConnectionAnnotationConflictEvidence), "connection-annotation-conflict")]
@@ -109,6 +110,8 @@ public sealed record RoomConnectionConflictEvidence(RoomConnectionValues Reviewe
 public sealed record RoomCheckConflictEvidence(RoomCheckValues Reviewed, RoomCheckValues Submitted,
     ImmutableArray<RoomCheckField> DivergentFields) : RoomHeadEvidence;
 public sealed record RoomMetadataConflictEvidence(RoomInGameMetadata Reviewed, RoomInGameMetadata Submitted,
+    ImmutableArray<RoomMetadataField> DivergentFields) : RoomHeadEvidence;
+public sealed record RoomCheckMetadataConflictEvidence(RoomCheckMetadata Reviewed, RoomCheckMetadata Submitted,
     ImmutableArray<RoomMetadataField> DivergentFields) : RoomHeadEvidence;
 public sealed record RoomGeometryConflictEvidence(RoomSubroomGeometry Reviewed, RoomSubroomRectangle Submitted,
     ImmutableArray<RoomGeometryField> DivergentFields) : RoomHeadEvidence;

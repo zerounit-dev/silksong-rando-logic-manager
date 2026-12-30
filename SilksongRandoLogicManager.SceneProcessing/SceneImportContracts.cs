@@ -35,13 +35,17 @@ public sealed record SceneImportSelectableRecord(Guid Id, Guid RoomId, SceneDump
     public string? LocationType { get; init; }
     public string Requirements { get; init; } = string.Empty;
     public string Notes { get; init; } = string.Empty;
+    public string? Soul { get; init; }
     public SceneEnemyTargetEquivalence? EnemyEquivalence { get; init; }
 }
 // Modal matching facts only; never a persisted identity or bulk artifact contract.
 public sealed record SceneEnemyTargetEquivalence(bool? RequirementsParseSucceeded, bool IsTodo, bool? IsVerified,
     bool EnableAnnotation, double? AnnotationX, double? AnnotationY, string? SubroomReferenceText,
     Guid? ResolvedSubroomId, double? LocalX, double? LocalY, double? LocalZ);
-public sealed record SceneWorkbenchRow(SceneImportInstruction Instruction, bool Apply, bool Unresolved, string Requirements, string Notes);
+public sealed record SceneWorkbenchRow(SceneImportInstruction Instruction, bool Apply, bool Unresolved, string Requirements, string Notes)
+{
+    public string? Soul { get; init; }
+}
 public sealed record SceneWorkbenchArchive(Guid RecordId, SceneDumpClassification Classification);
 public sealed record SceneSpawnerCreateChoice(Guid CandidateId, string FriendlyName);
 // Browser-local review intents; never serialize these as the Apply request.

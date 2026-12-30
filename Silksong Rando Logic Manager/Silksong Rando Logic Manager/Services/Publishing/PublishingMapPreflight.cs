@@ -67,7 +67,9 @@ internal sealed class PublishingMapPreflight(PreparedGraphEvidence evidence)
         new (PublishingDocuments.RuleViolation Violation, MapCheck Row)[]
         {
             (PublishingDocuments.RuleViolation.Combat, new("Rule violations", "Missing Combat Requirements", "A boss or gauntlet check doesn’t include Combat Requirements.")),
-            (PublishingDocuments.RuleViolation.Pogo, new("Rule violations", "Incorrect Pogo Difficulty", "A pogo-off requirement doesn’t use Intended difficulty for an enemy designed for pogoing."))
+            (PublishingDocuments.RuleViolation.SoulDifficulty, new("Rule violations", "Incorrect Soul Difficulty", "A Soul requirement specifies a difficulty that does not match the Soul’s catalogue setting.")),
+            (PublishingDocuments.RuleViolation.MissingSoul, new("Rule violations", "Missing Soul", "An Enemy or Miniboss check has no Soul set.")),
+            (PublishingDocuments.RuleViolation.SoulNotInCatalogue, new("Rule violations", "Soul not in catalogue", "An Enemy or Miniboss check names a Soul that is not in the Souls catalogue."))
         }.Select(check =>
         {
             var findings = issues.Where(x => x.Violation == check.Violation).Select(x =>
@@ -164,15 +166,18 @@ internal sealed class PublishingMapPreflight(PreparedGraphEvidence evidence)
             var reason = start.Room.IsPlayable != true ? "Its room is not in an authoritative playable area."
                 : !start.Room.CoverageNodes.Contains(start.Row.NodeId) ? "Its assigned node is not a resolved playable node."
                 : start.Row.LogicStatus != "active" ? $"Its rule is unresolved: {string.Join("; ", start.Row.Requirement.UnresolvedReasons)}."
-                : !start.Row.Requirement.Dnf.Any(c => c.Count == 0) ? "Its rule has no unconditional alternative."
                 : null;
             if (reason is null && (start.Row.Id.Length == 0 || identities[start.Row.Id].Count() != 1))
             {
                 reason = "Its location identity is invalid or ambiguous.";
                 related = identities[start.Row.Id].Select(l => l.Room.RoomRecordId);
             }
-            if (reason is null) seeds.Add(start.Row.NodeId);
-            else Add(start.Title, $"Invalid Start. {reason}", start.Room.RoomRecordId, related);
+            if (reason is not null)
+                Add(start.Title, $"Invalid Start. {reason}", start.Room.RoomRecordId, related);
+            else if (!start.Row.Requirement.Dnf.Any(clause => clause.All(atom => string.Equals(atom, "none", StringComparison.Ordinal))))
+                Add(start.Title, "This starting point has requirements. Starting points shouldn’t have any.", start.Room.RoomRecordId);
+            else
+                seeds.Add(start.Row.NodeId);
         }
         var unavailable = evidence.Document is null ? Rejected : seeds.Count == 0 ? NoStarts : null;
         var graph = evidence.Document is null ? null : new GraphIndex(evidence, locations, identities, cancellationToken);

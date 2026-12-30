@@ -1,5 +1,6 @@
 @using Microsoft.AspNetCore.Components.Routing
 @using Silksong_Rando_Logic_Manager.Components
+@using CheckSoulText = SilksongRandoLogicManager.Contracts.CheckSoulText
 @using static Silksong_Rando_Logic_Manager.Services.SceneWorkbenchTargets
 @implements IAsyncDisposable
 @inject SceneReviewProjectionService ReviewProjection
@@ -8,6 +9,7 @@
 @if (review is not null && preview is not null)
 {
     var renderedModalReview = review;
+    var renderedTargetRoom = EffectiveTargetRoomId;
         <section @key="review" @ref="modalElement" class="scene-review-workbench" aria-labelledby="scene-review-title">
             <fieldset class="scene-workbench-controls" disabled="@isApplying">
             <header class="scene-review-header">
@@ -115,6 +117,15 @@
                     <section class="scene-reconcile-section">
                         <h3>@CategoryTitle(category)</h3>
                         <h4>Incoming</h4>
+                        @if (enemy)
+                        {
+                            <datalist id="scene-enemy-soul-names">
+                                @foreach (var soul in preview.EnemyNames)
+                                {
+                                    <option value="@soul.Name"></option>
+                                }
+                            </datalist>
+                        }
                         <table class="scene-reconcile-table scene-incoming-table @(enemy ? "scene-enemy-reconcile" : null)">
                             <thead><tr><th>Object</th><th>Target / disposition</th><th>Friendly name</th><th>Game ID</th><th>Position</th>@if (enemy) { <th>Requirements</th><th>Notes</th><th class="scene-evidence-status" aria-label="Evidence"></th> }<th>Apply</th></tr></thead>
                             <tbody>
@@ -125,12 +136,38 @@
                                 var duplicate = draft.ExistingRecordId is { } id && assignmentCounts.GetValueOrDefault(id) > 1;
                                 var idChanged = current is not null && current.InGameId != SceneDumpIdentity.GameId(node);
                                 var positionChanged = current is not null && PositionChanged(node, current);
+                                var editSoul = enemy && CanEditSoul(draft, current);
+                                var savedSoul = CheckSoulText.Normalize(current?.Soul);
+                                var soulChanged = editSoul && current is not null &&
+                                    savedSoul != CheckSoulText.Normalize(draft.Soul);
                                 var paired = idChanged || positionChanged || enemy;
                                 var evidence = enemy ? SceneWorkbenchReviewPolicy.CompareEnemyEvidence(node, draft.Requirements, draft.Notes) : null;
                                 <tr @key="node.Id" class="@(paired ? "scene-incoming-current" : null) @(duplicate ? "scene-duplicate-target" : null)">
                                     <td title="@node.HierarchyPath">@node.Name</td>
                                     <td><div class="scene-target-choice"><select class="@(draft.ExistingRecordId is null ? "scene-target-unmatched" : null)" value="@TargetValue(draft)" disabled="@DraftBlocked" @onchange="(args => SetExistingRecord(node, Guid.TryParse(args.Value?.ToString(), out var selected) ? selected : null))"><option value="unresolved" disabled>Unresolved</option><option value="">Create new</option>@foreach (var option in choices.Options) { <option value="@option.Value" title="@option.Record.InGameId">@option.Record.FriendlyName (@option.ShortId)</option> }</select><i class="fa-solid fa-circle-info" role="img" title="@MatchExplanation(draft)" aria-label="@MatchExplanation(draft)"></i></div>@if (duplicate) { <span class="scene-decision-error" role="alert">Choose a different target for each row</span> }</td>
-                                    <td>@if (draft.Unresolved) { <span>Choose a disposition</span> } else if (current is null) { <input value="@draft.FriendlyName" disabled="@DraftBlocked" @onchange="(args => { if (AcceptDraft(renderedModalReview)) SetFriendlyName(node, args.Value?.ToString()); })" aria-label="Friendly name for @node.Name" autocomplete="off" /> } else { @current.FriendlyName }</td>
+                                    <td>
+                                        @if (draft.Unresolved) { <span>Choose a disposition</span> } else if (current is null) { <input value="@draft.FriendlyName" disabled="@DraftBlocked" @onchange="(args => { if (AcceptDraft(renderedModalReview)) SetFriendlyName(node, args.Value?.ToString()); })" aria-label="Friendly name for @node.Name" autocomplete="off" /> } else { @current.FriendlyName }
+                                        @if (editSoul)
+                                        {
+                                            <div @key="(renderedTargetRoom, draft.Mode, draft.ExistingRecordId)">
+                                                <label>Soul<input list="scene-enemy-soul-names" value="@draft.Soul" aria-label="Soul for @node.Name" disabled="@DraftBlocked"
+                                                    @oninput="args => SetSoul(renderedModalReview, renderedTargetRoom, node, draft, args.Value?.ToString())" /></label>
+                                                @if (soulChanged)
+                                                {
+                                                    <span>Saved:
+                                                        @if (savedSoul is null)
+                                                        {
+                                                            <em class="scene-current-change scene-current-value">no value</em>
+                                                        }
+                                                        else
+                                                        {
+                                                            <span class="scene-current-change scene-current-value scene-saved-soul-text">@savedSoul</span>
+                                                        }
+                                                    </span>
+                                                }
+                                            </div>
+                                        }
+                                    </td>
                                      <td><span class="scene-game-id @(idChanged ? "scene-current-change scene-current-value" : current is null && !draft.Unresolved ? "scene-incoming-change" : null)" title="@(current is null ? SceneDumpIdentity.GameId(node) : current.InGameId)">@MiddleId(current is null ? SceneDumpIdentity.GameId(node) : current.InGameId, enemy)</span>@if (enemy && idChanged && current!.InGameId?.Length > 48 && SceneDumpIdentity.GameId(node)?.Length > 48 && MiddleId(current.InGameId, true) == MiddleId(SceneDumpIdentity.GameId(node), true)) { <strong class="scene-hidden-change" title="Raw game IDs differ"> changed</strong> }</td>
                                      <td><span class="@(positionChanged ? "scene-current-change scene-current-value" : current is null && !draft.Unresolved ? "scene-incoming-change" : null)">@(current is null ? Position(node.WorldPosition) : Position(current))</span></td>
                                     @if (enemy)
@@ -608,6 +645,7 @@
               retained.Mode == SceneImportMode.Update && Targets.For(node.Classification).Find(retained.ExistingRecordId) is not null))
              .ToDictionary(node => node.Id, node => drafts[node.Id]);
         var automatic = ReviewProjection.WorkbenchDrafts(importable, preview!, Targets, deliberate);
+        var journalNames = SceneReviewProjectionService.CanonicalJournalNames(preview!);
         foreach (var node in importable)
         {
             drafts.TryGetValue(node.Id, out var retained);
@@ -617,14 +655,19 @@
             if (deliberate.ContainsKey(node.Id)) continue;
             var next = automatic[node.Id] with { AuthoredName = retained?.AuthoredName, Apply = retained?.Apply ?? true };
             if (!roomChanged && compatible && retained is not null && next.Mode == retained.Mode && next.ExistingRecordId == retained.ExistingRecordId && next.Unresolved == retained.Unresolved)
-                next = next with { Requirements = retained.Requirements, Notes = retained.Notes };
+                next = next with { Requirements = retained.Requirements, Notes = retained.Notes, Soul = retained.Soul };
+            else if (node.Classification == SceneDumpClassification.Enemy)
+            {
+                var target = Targets.For(node.Classification).Find(next.ExistingRecordId);
+                if (CanEditSoul(next, target)) next = next with { Soul = InitialSoul(node, target, journalNames) };
+            }
             drafts[node.Id] = next;
             preparedClassifications[node.Id] = node.Classification;
         }
         if (roomChanged)
             foreach (var node in nodes.Where(node => node.Classification == SceneDumpClassification.Other))
                 if (drafts.TryGetValue(node.Id, out var retained)) drafts[node.Id] = retained with
-                { Mode = SceneImportMode.Create, ExistingRecordId = null, HasDeliberateRecordSelection = false, Requirements = string.Empty, Notes = string.Empty };
+                { Mode = SceneImportMode.Create, ExistingRecordId = null, HasDeliberateRecordSelection = false, Requirements = string.Empty, Notes = string.Empty, Soul = null };
 
         // Count only current ordinary rows, including unchecked Apply and deliberate choices.
         // Name/docs/Apply edits cannot change these claims.
@@ -672,11 +715,32 @@
         var selected = target is not null
             ? draft with { Mode = SceneImportMode.Update, ExistingRecordId = target.Id, FriendlyName = target.FriendlyName }
             : draft with { Mode = SceneImportMode.Create, ExistingRecordId = null };
-        drafts[node.Id] = selected with { HasDeliberateRecordSelection = true, Unresolved = false, MatchReason = "Deliberate choice",
+        selected = selected with { Unresolved = false };
+        var soul = node.Classification == SceneDumpClassification.Enemy && CanEditSoul(selected, target)
+            ? SameSoulBinding(draft, selected) ? draft.Soul : InitialSoul(node, target, SceneReviewProjectionService.CanonicalJournalNames(preview!))
+            : null;
+        drafts[node.Id] = selected with { HasDeliberateRecordSelection = true, MatchReason = "Deliberate choice", Soul = soul,
             Requirements = target?.Requirements ?? SceneEnemySpawnNotesResolver.EnemyRequirements(node),
             Notes = target?.Notes ?? SceneEnemySpawnNotesResolver.EnemyNotes(node) };
         ReconcileDrafts();
         AllocateNames();
+    }
+    private static bool CanEditSoul(SceneReviewImportDraft draft, SceneImportSelectableRecord? target) =>
+        !draft.Unresolved && (draft.Mode == SceneImportMode.Create || CheckSoulText.IsSceneEnemyTarget(target?.LocationType));
+
+    private static string? InitialSoul(SceneDumpObject node, SceneImportSelectableRecord? target, IReadOnlyDictionary<string, string> journalNames) =>
+        CheckSoulText.Normalize(target?.Soul) ?? SceneReviewProjectionService.ProposedSoul(node, journalNames);
+
+    private static bool SameSoulBinding(SceneReviewImportDraft left, SceneReviewImportDraft right) =>
+        left.Mode == right.Mode && left.ExistingRecordId == right.ExistingRecordId && left.Unresolved == right.Unresolved;
+
+    private void SetSoul(SceneDumpReview renderedReview, Guid? renderedRoom, SceneDumpObject node, SceneReviewImportDraft renderedDraft, string? value)
+    {
+        if (!AcceptDraft(renderedReview) || renderedRoom != EffectiveTargetRoomId || FindNode(node.Id) != node ||
+            node.Classification != SceneDumpClassification.Enemy) return;
+        var draft = Draft(node);
+        if (SameSoulBinding(draft, renderedDraft) && CanEditSoul(draft, Targets.For(node.Classification).Find(draft.ExistingRecordId)))
+            drafts[node.Id] = draft with { Soul = value };
     }
     private void SetExploreDisposition(SceneReviewDispositionChange change)
     {
@@ -812,7 +876,8 @@
         importError = null;
         try
         {
-            var rows = ActiveDrafts.Select(draft => new SceneWorkbenchRow(new(draft.ObjectId, draft.Mode, draft.ExistingRecordId, draft.FriendlyName), draft.Apply, draft.Unresolved, draft.Requirements, draft.Notes)).ToArray();
+            var rows = ActiveDrafts.Select(draft => new SceneWorkbenchRow(new(draft.ObjectId, draft.Mode, draft.ExistingRecordId, draft.FriendlyName), draft.Apply, draft.Unresolved, draft.Requirements, draft.Notes)
+            { Soul = draft.Soul }).ToArray();
             var archiveCommands = new[] { SceneDumpClassification.Exit, SceneDumpClassification.Check, SceneDumpClassification.Enemy }
                 .SelectMany(category => Targets.For(category).Records.Where(record => archives.Contains(record.Id)).Select(record => new SceneWorkbenchArchive(record.Id, category))).ToArray();
             var locations = spawnerDrafts.Values.Where(draft => draft.Apply && draft.Disposition == SceneSpawnerDisposition.Create)

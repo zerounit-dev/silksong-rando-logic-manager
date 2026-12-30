@@ -66,8 +66,9 @@ internal static class LocalLogicMaterializer
             x => new(x.Id, x.Name, x.Category, x.SortOrder, x.Aliases, null, x.OutputValue, x.Notes),
             (v, a) => new RequirementCountableView(v.Id, v.Name, v.Category, v.Output, v.Notes, v.SortOrder, v.Aliases, a), yield, token, observation);
         var souls = await ValuesAsync(read.Souls, freeze, LogicCacheTable.RequirementSouls, previous?.Souls,
-            x => new(x.Id, x.Name, x.Category, x.SortOrder, x.Aliases, null, x.OutputValue, x.Notes),
-            (v, a) => new RequirementSoulView(v.Id, v.Name, v.Category, v.Output, v.Notes, v.SortOrder, v.Aliases, a), yield, token, observation);
+            x => new(x.Id, x.Name, x.Category, x.SortOrder, x.Aliases, null, x.OutputValue, x.Notes) { IntendedDifficulty = x.IntendedDifficulty },
+            (v, a) => new RequirementSoulView(v.Id, v.Name, v.Category, v.Output, v.Notes, v.SortOrder, v.Aliases, a,
+                v.IntendedDifficulty ?? throw new System.Text.Json.JsonException("Missing Soul intended difficulty.")), yield, token, observation);
         var orderedPredicates = Reuse(predicates.OrderBy(x => x.SortOrder).ThenBy(x => x.Id).ToImmutableArray(), previous?.Predicates);
         if (previous is not null && previous.Predicates.SequenceEqual(orderedPredicates) && previous.Crests.SequenceEqual(crests) &&
             previous.Methods.SequenceEqual(methods) && previous.Items.SequenceEqual(items) && previous.Countables.SequenceEqual(countables) &&

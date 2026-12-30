@@ -1,6 +1,7 @@
 @page "/requirements"
 @page "/requirements/{Kind}"
 @using Silksong_Rando_Logic_Manager.Services
+@using SilksongRandoLogicManager.Contracts
 @using Microsoft.AspNetCore.Components.Forms
 @using SilksongRandoLogicManager.Client.Components.RequirementCatalogue
 @implements IAsyncDisposable
@@ -118,6 +119,16 @@ else
                     }
                     <div class="requirement-definition-field requirement-definition-field-full"><label>Aliases<input class="requirement-definition-alias-editor" value="@draft.Aliases" @oninput="AliasesChanged" autocomplete="off" /></label>@LocalIssues("Aliases")</div>
                     @if (active != 0) { <div class="requirement-definition-field requirement-definition-field-full"><label>Output Value<input @bind:get="draft.Output" @bind:set="value => ChangeDraft(d => d.Output = value ?? string.Empty)" @bind:event="oninput" autocomplete="off" /></label>@LocalIssues("OutputValue")</div> }
+                    @if (Kinds[active] == "souls")
+                    {
+                        <div class="requirement-definition-field requirement-definition-field-full"><label>Intended Difficulty
+                            <select @bind:get="draft.IntendedDifficulty" @bind:set="value => ChangeDraft(d => d.IntendedDifficulty = value)">
+                                <option value="@SoulIntendedDifficulty.NotAllowed">Not Allowed</option>
+                                <option value="@SoulIntendedDifficulty.Optional">Optional</option>
+                                <option value="@SoulIntendedDifficulty.Required">Required</option>
+                            </select>
+                        </label></div>
+                    }
                     <div class="requirement-definition-field requirement-definition-field-full"><label>Notes<textarea class="requirement-definition-notes" @bind:get="draft.Notes" @bind:set="value => ChangeDraft(d => d.Notes = value ?? string.Empty)" @bind:event="oninput"></textarea></label></div>
                 </div>
             }

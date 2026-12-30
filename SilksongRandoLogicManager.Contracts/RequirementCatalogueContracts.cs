@@ -1,3 +1,5 @@
+using SilksongRandoLogicManager.Contracts;
+
 namespace Silksong_Rando_Logic_Manager.Services;
 
 public enum RequirementInputSyntax
@@ -116,7 +118,7 @@ public sealed record RequirementCrestView(
 
 public sealed record RequirementSoulView(
     Guid Id, string Name, string? Category, string OutputValue, string Notes,
-    int SortOrder, string Aliases, IReadOnlyList<string> ParsedAliases);
+    int SortOrder, string Aliases, IReadOnlyList<string> ParsedAliases, SoulIntendedDifficulty IntendedDifficulty);
 
 public sealed record RequirementMethodView(
     Guid Id, string Name, string? Category, string OutputValue, string Notes,
@@ -160,7 +162,8 @@ public sealed record DeleteRequirementMethod(Guid Id);
 public sealed record ReorderRequirementMethod(Guid Id, int TargetIndex);
 
 public sealed record ApplyRequirementSoul(
-    Guid? Id, string? Name, string? Category, string? AliasDraft, string? OutputValue, string? Notes);
+    Guid? Id, string? Name, string? Category, string? AliasDraft, string? OutputValue, string? Notes,
+    SoulIntendedDifficulty IntendedDifficulty);
 
 public sealed record DeleteRequirementCountable(Guid Id);
 public sealed record DeleteRequirementCrest(Guid Id);

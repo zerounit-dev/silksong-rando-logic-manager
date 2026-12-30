@@ -24,14 +24,14 @@ export const fields = Object.freeze(Object.fromEntries(Object.entries({
     RequirementExplanations: `${archive} RoomId ReferenceId FriendlyName Link Notes SortOrder`,
     RoomTransitions: `${archive} RoomId Alias FriendlyName InGameId IsUnsafeArrival ${position} EnableAnnotation SourceSubroomReferenceText DestinationRoomReferenceText DestinationTransitionAliasText ResolvedSourceSubroomId ResolvedDestinationRoomId ResolvedDestinationTransitionId ${logic}`,
     SubroomConnections: `${archive} RoomId Alias FriendlyName SourceSubroomReferenceText DestinationSubroomReferenceText EnableAnnotation SceneUnitX SceneUnitY ResolvedSourceSubroomId ResolvedDestinationSubroomId ${logic}`,
-    CheckLocations: `${archive} RoomId FriendlyName InGameId ${position} SubroomReferenceText LocationType EnableAnnotation ResolvedSubroomId ${logic}`,
+    CheckLocations: `${archive} RoomId FriendlyName InGameId ${position} SubroomReferenceText LocationType EnableAnnotation ResolvedSubroomId ${logic} Soul`,
     Maps: 'Id MapWidth MapHeight PixelsPerUnit',
     MapArtwork: 'Id ImageSha256',
     MapZones: `Id MapId InGameId ${bounds}`,
     MapPieces: `Id MapZoneId InGameId PieceName ${bounds} DisplayOutline IsDisplayed DisplayZ RoomReferenceText ResolvedRoomId`,
     RequirementPredicates: 'Id Name Category InputSyntax OutputSyntax Aliases Notes SortOrder',
     RequirementItems: value, RequirementCrests: value, RequirementMethods: value,
-    RequirementCountables: value, RequirementSouls: value
+    RequirementCountables: value, RequirementSouls: `${value} IntendedDifficulty`
 }).map(([table, columns]) => [table, Object.freeze(columns.split(' '))])));
 
 export const uuid = value => typeof value === 'string' &&

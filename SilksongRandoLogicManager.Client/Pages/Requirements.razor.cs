@@ -46,11 +46,13 @@ public partial class Requirements
     private bool ClientUpdateWorkAtRisk() => busy || dragged is not null
         || provisional is not null || modal is "edit" or "delete" or "import";
 
-    private sealed record Row(Guid Id, string Name, string? Category, string? InputSyntax, string Output, string Aliases, string Notes, IReadOnlyList<string> ParsedAliases);
+    private sealed record Row(Guid Id, string Name, string? Category, string? InputSyntax, string Output, string Aliases, string Notes,
+        IReadOnlyList<string> ParsedAliases, SoulIntendedDifficulty? IntendedDifficulty);
     private sealed class Draft
     {
         public Guid? Id; public string Name = "", Aliases = "", Output = "", Notes = "", Syntax = "{predicate}";
         public string? Category; public bool AliasesTouched;
+        public SoulIntendedDifficulty IntendedDifficulty = SoulIntendedDifficulty.NotAllowed;
     }
     private bool ActionsBlocked => busy || modal is not null || dragged is not null || !Shell.CanUseRequirements(this);
     private bool AuthoringActionsBlocked => !Shell.CanAuthor || ActionsBlocked;
@@ -226,7 +228,7 @@ public partial class Requirements
         lists = value.Common.Kinds.Select((kind, index) => kind.Select(definition =>
         {
             var x = definition.Value; var detail = value.Details[index][x.Id];
-            return new Row(x.Id, x.Name, x.Category, x.InputSyntax, detail.Output, x.Aliases, detail.Notes, definition.ParsedAliases);
+            return new Row(x.Id, x.Name, x.Category, x.InputSyntax, detail.Output, x.Aliases, detail.Notes, definition.ParsedAliases, x.IntendedDifficulty);
         }).ToImmutableList()).ToImmutableList();
         // Local adoption does not consume an explicit Refresh queued while pinned.
         // ReadLoopAsync owns consumption of that obligation when a read starts.
@@ -247,6 +249,7 @@ public partial class Requirements
             .Concat(c.Countables.Select(x => (x.Id, x.Name, x.Notes, x.Aliases, x.ParsedAliases, Output: x.OutputValue, Syntax: "")))
             .Concat(c.Souls.Select(x => (x.Id, x.Name, x.Notes, x.Aliases, x.ParsedAliases, Output: x.OutputValue, Syntax: ""))).ToArray();
         if (rows.Any(x => x.Id == Guid.Empty || x.Name is null || x.Notes is null || x.Aliases is null || x.ParsedAliases is null || x.ParsedAliases.Any(y => y is null) || x.Output is null || x.Syntax is null)) throw new JsonException("Unusable catalogue snapshot.");
+        if (c.Souls.Any(x => !Enum.IsDefined(x.IntendedDifficulty))) throw new JsonException("Unusable Soul intended difficulty.");
         foreach (var ids in new[] { c.Predicates.Select(x => x.Id), c.Crests.Select(x => x.Id), c.Methods.Select(x => x.Id), c.Items.Select(x => x.Id), c.Countables.Select(x => x.Id), c.Souls.Select(x => x.Id) })
             if (ids.Distinct().Count() != ids.Count()) throw new JsonException("Duplicate catalogue row identity.");
     }
@@ -297,7 +300,9 @@ public partial class Requirements
     {
         if (AuthoringActionsBlocked || !Shell.LockRequirements(this)) return;
         generation++; ClearDrag(); modal = "edit"; remoteIssues = []; modalFeedback = null;
-        draft = row is null ? new() : new() { Id = row.Id, Name = row.Name, Category = row.Category, Syntax = row.InputSyntax ?? "{predicate}", Aliases = row.Aliases, Output = row.Output, Notes = row.Notes, AliasesTouched = true };
+        draft = row is null ? new() : new() { Id = row.Id, Name = row.Name, Category = row.Category, Syntax = row.InputSyntax ?? "{predicate}",
+            Aliases = row.Aliases, Output = row.Output, Notes = row.Notes, AliasesTouched = true,
+            IntendedDifficulty = row.IntendedDifficulty ?? SoulIntendedDifficulty.NotAllowed };
         await PrepareDialogAsync();
     }
     private async Task OpenDeleteAsync(Row row)
@@ -353,7 +358,7 @@ public partial class Requirements
                 2 => new ApplyRequirementMethod(draft!.Id, draft.Name, draft.Category, draft.Aliases, draft.Output, draft.Notes),
                 3 => LiteralDraft,
                 4 => new ApplyRequirementCountable(draft!.Id, draft.Name, draft.Category, draft.Aliases, draft.Output, draft.Notes),
-                _ => new ApplyRequirementSoul(draft!.Id, draft.Name, draft.Category, draft.Aliases, draft.Output, draft.Notes)
+                _ => new ApplyRequirementSoul(draft!.Id, draft.Name, draft.Category, draft.Aliases, draft.Output, draft.Notes, draft.IntendedDifficulty)
             };
             return CommandAsync("apply", Kinds[active] + "/apply", input);
         }

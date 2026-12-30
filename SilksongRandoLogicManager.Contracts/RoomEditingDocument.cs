@@ -26,7 +26,7 @@ public sealed record RoomConnectionSnapshot(RoomRowObservation Observation, int 
     bool? RequirementsParseSucceeded, Guid? ResolvedSourceSubroomId, Guid? ResolvedDestinationSubroomId);
 public sealed record RoomCheckSnapshot(RoomRowObservation Observation, int SortOrder,
     RoomCheckValues Values, RoomInGameMetadata Metadata, bool EnableAnnotation,
-    bool? RequirementsParseSucceeded, Guid? ResolvedSubroomId);
+    bool? RequirementsParseSucceeded, Guid? ResolvedSubroomId, string? Soul);
 
 /// <summary>Complete scalar room facts; scene preparation belongs to the feature read.</summary>
 public sealed record RoomScalarSnapshot(RoomDocumentObservation Observation, RoomHeaderSnapshot Header,

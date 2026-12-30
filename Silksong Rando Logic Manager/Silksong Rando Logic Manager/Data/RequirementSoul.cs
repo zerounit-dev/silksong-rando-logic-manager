@@ -1,3 +1,5 @@
+using SilksongRandoLogicManager.Contracts;
+
 namespace Silksong_Rando_Logic_Manager.Data;
 
 public sealed class RequirementSoul
@@ -9,4 +11,5 @@ public sealed class RequirementSoul
     public string Aliases { get; set; } = string.Empty;
     public string Notes { get; set; } = string.Empty;
     public int SortOrder { get; set; }
+    public SoulIntendedDifficulty IntendedDifficulty { get; set; } = SoulIntendedDifficulty.NotAllowed;
 }

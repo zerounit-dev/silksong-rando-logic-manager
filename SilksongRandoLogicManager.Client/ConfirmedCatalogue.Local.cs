@@ -456,7 +456,7 @@ public sealed partial class ConfirmedCatalogue
             source.Methods.Select(x => (new VocabularyDefinition(x.Id, x.Name, x.Category, x.SortOrder, x.Aliases, null, x.OutputValue, x.Notes), x.ParsedAliases)),
             source.Items.Select(x => (new VocabularyDefinition(x.Id, x.Name, x.Category, x.SortOrder, x.Aliases, null, x.OutputValue, x.Notes), x.ParsedAliases)),
             source.Countables.Select(x => (new VocabularyDefinition(x.Id, x.Name, x.Category, x.SortOrder, x.Aliases, null, x.OutputValue, x.Notes), x.ParsedAliases)),
-            source.Souls.Select(x => (new VocabularyDefinition(x.Id, x.Name, x.Category, x.SortOrder, x.Aliases, null, x.OutputValue, x.Notes), x.ParsedAliases))];
+            source.Souls.Select(x => (new VocabularyDefinition(x.Id, x.Name, x.Category, x.SortOrder, x.Aliases, null, x.OutputValue, x.Notes) { IntendedDifficulty = x.IntendedDifficulty }, x.ParsedAliases))];
         var prepared = ImmutableArray.CreateBuilder<ImmutableArray<ConfirmedDefinition>>(6);
         for (var index = 0; index < kinds.Length; index++)
         {

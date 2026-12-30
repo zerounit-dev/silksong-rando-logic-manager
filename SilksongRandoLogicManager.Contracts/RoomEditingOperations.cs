@@ -100,8 +100,8 @@ public sealed record ChangeRoomConnectionAnnotation(Guid EntityId, RoomConnectio
 public sealed record CreateRoomCheck(Guid EntityId, RoomCheckValues Submitted) : RoomEditOperation;
 public sealed record SaveRoomCheck(Guid EntityId, RoomRowOrigin<RoomCheckValues> Origin,
     RoomCheckValues Submitted) : RoomEditOperation;
-public sealed record SaveRoomCheckMetadata(Guid EntityId, RoomRowOrigin<RoomInGameMetadata> Origin,
-    RoomInGameMetadata Submitted) : RoomEditOperation;
+public sealed record SaveRoomCheckMetadata(Guid EntityId, RoomRowOrigin<RoomCheckMetadata> Origin,
+    RoomCheckMetadata Submitted) : RoomEditOperation;
 public sealed record ReorderRoomCheck(Guid EntityId, RoomOriginalPlacement Original, bool Enemies,
     int TargetIndex) : RoomEditOperation;
 public sealed record SetRoomCheckArchive(Guid EntityId, bool OriginalArchived, bool Archived) : RoomEditOperation;

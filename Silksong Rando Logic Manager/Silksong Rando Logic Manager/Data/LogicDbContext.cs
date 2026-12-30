@@ -263,6 +263,8 @@ public sealed class LogicDbContext(DbContextOptions<LogicDbContext> options) : D
     private static void ConfigureRequirementSoul(EntityTypeBuilder<RequirementSoul> entity)
     {
         entity.HasKey(x => x.Id);
+        entity.ToTable("RequirementSouls", table => table.HasCheckConstraint("CK_RequirementSouls_IntendedDifficulty", "\"IntendedDifficulty\" IN (0, 1, 2)"));
+        entity.Property(x => x.IntendedDifficulty).HasDefaultValue(SilksongRandoLogicManager.Contracts.SoulIntendedDifficulty.NotAllowed);
         entity.Property(x => x.Name).IsRequired();
         entity.Property(x => x.OutputValue).IsRequired();
         entity.Property(x => x.Aliases).IsRequired();

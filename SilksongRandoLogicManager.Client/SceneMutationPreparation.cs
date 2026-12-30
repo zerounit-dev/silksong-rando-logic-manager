@@ -1,4 +1,5 @@
 using Silksong_Rando_Logic_Manager.Services;
+using SilksongRandoLogicManager.Contracts;
 
 namespace SilksongRandoLogicManager.Client;
 
@@ -86,7 +87,22 @@ internal static class SceneMutationPreparation
                     var index = transitions.FindIndex(t => t.Id == target);
                     if (index >= 0) transitions[index] = transitions[index] with { InGameId = metadata.InGameId };
                 }
-                else if (node.Classification == SceneDumpClassification.Enemy) enemyUpdates.Add(new(target, metadata, row.Requirements, row.Notes));
+                else if (node.Classification == SceneDumpClassification.Enemy)
+                {
+                    var observed = evidence.Preview.Checks.Single(t => t.Id == target);
+                    var soul = CheckSoulText.Normalize(row.Soul);
+                    if (CheckSoulText.IsSceneEnemyTarget(observed.LocationType))
+                    {
+                        var change = soul == CheckSoulText.Normalize(observed.Soul) ? null : new SceneEnemySoulChange(observed.Soul, soul);
+                        var local = observed.EnemyEquivalence!;
+                        if (change is null && metadata == new SceneMetadata(observed.InGameId, observed.X, observed.Y, observed.Z,
+                                local.LocalX, local.LocalY, local.LocalZ) &&
+                            row.Requirements == observed.Requirements && row.Notes == observed.Notes)
+                            continue;
+                        enemyUpdates.Add(new(target, metadata, row.Requirements, row.Notes) { SoulChange = change });
+                    }
+                    else enemyUpdates.Add(new(target, metadata, row.Requirements, row.Notes));
+                }
                 else checkUpdates.Add(new(target, metadata));
                 continue;
             }
@@ -105,7 +121,8 @@ internal static class SceneMutationPreparation
             }
             else checks.Add(new(instruction.FriendlyName, metadata, annotation,
                 node.Classification == SceneDumpClassification.Enemy ? row.Requirements : node.IsAct3Only ? "Act 3" : "",
-                node.Classification == SceneDumpClassification.Enemy ? row.Notes : "", node.Classification == SceneDumpClassification.Enemy ? "enemy" : null));
+                node.Classification == SceneDumpClassification.Enemy ? row.Notes : "", node.Classification == SceneDumpClassification.Enemy ? "enemy" : null)
+            { Soul = node.Classification == SceneDumpClassification.Enemy ? CheckSoulText.Normalize(row.Soul) : null });
         }
         SceneBoundsMutation? bounds = null;
         if (command.ApplyBounds)

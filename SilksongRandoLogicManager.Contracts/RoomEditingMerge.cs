@@ -111,8 +111,23 @@ public static class RoomEditingMerge
         RoomMergeReview<RoomInGameMetadata>? review = null)
     {
         var merge = new Fields<RoomMetadataField>(review?.Choice);
-        var r = review?.Reviewed;
-        var values = new RoomInGameMetadata(
+        return merge.Result(MetadataValues(merge, original, submitted, current, review?.Reviewed));
+    }
+
+    public static RoomValueMerge<RoomCheckMetadata, RoomMetadataField> CheckMetadata(
+        RoomCheckMetadata original, RoomCheckMetadata submitted, RoomCheckMetadata current,
+        RoomMergeReview<RoomCheckMetadata>? review = null)
+    {
+        var merge = new Fields<RoomMetadataField>(review?.Choice);
+        var coordinates = MetadataValues(merge, original.Coordinates, submitted.Coordinates, current.Coordinates, review?.Reviewed.Coordinates);
+        var soul = merge.Value(RoomMetadataField.Soul, CheckSoulText.Normalize(original.Soul),
+            CheckSoulText.Normalize(submitted.Soul), current.Soul, review?.Reviewed.Soul);
+        return merge.Result(new RoomCheckMetadata(coordinates, soul));
+    }
+
+    private static RoomInGameMetadata MetadataValues(Fields<RoomMetadataField> merge,
+        RoomInGameMetadata original, RoomInGameMetadata submitted, RoomInGameMetadata current, RoomInGameMetadata? r) =>
+        new(
             merge.Value(RoomMetadataField.InGameId, original.InGameId, submitted.InGameId, current.InGameId, r?.InGameId),
             merge.Value(RoomMetadataField.InGamePositionX, original.InGamePositionX, submitted.InGamePositionX, current.InGamePositionX, r?.InGamePositionX),
             merge.Value(RoomMetadataField.InGamePositionY, original.InGamePositionY, submitted.InGamePositionY, current.InGamePositionY, r?.InGamePositionY),
@@ -122,8 +137,6 @@ public static class RoomEditingMerge
             merge.Value(RoomMetadataField.LocalPositionZ, original.LocalPositionZ, submitted.LocalPositionZ, current.LocalPositionZ, r?.LocalPositionZ),
             merge.Value(RoomMetadataField.AnnotationSceneUnitX, original.AnnotationSceneUnitX, submitted.AnnotationSceneUnitX, current.AnnotationSceneUnitX, r?.AnnotationSceneUnitX),
             merge.Value(RoomMetadataField.AnnotationSceneUnitY, original.AnnotationSceneUnitY, submitted.AnnotationSceneUnitY, current.AnnotationSceneUnitY, r?.AnnotationSceneUnitY));
-        return merge.Result(values);
-    }
 
     public static RoomValueMerge<RoomSubroomRectangle, RoomGeometryField> Geometry(
         RoomSubroomGeometry original, RoomSubroomRectangle submitted, RoomSubroomGeometry current,

@@ -552,6 +552,7 @@ public partial class RoomWorkspaceEditor
         RoomExplanationConflictEvidence x => Review(x.Reviewed, x.Submitted, x.DivergentFields),
         RoomTransitionConflictEvidence x => Review(x.Reviewed, x.Submitted, x.DivergentFields), RoomConnectionConflictEvidence x => Review(x.Reviewed, x.Submitted, x.DivergentFields),
         RoomCheckConflictEvidence x => Review(x.Reviewed, x.Submitted, x.DivergentFields), RoomMetadataConflictEvidence x => Review(x.Reviewed, x.Submitted, x.DivergentFields),
+        RoomCheckMetadataConflictEvidence x => Review(x.Reviewed, x.Submitted, x.DivergentFields),
         RoomGeometryConflictEvidence x => GeometryConflictRows(x),
         RoomDirectAnnotationConflictEvidence x => DirectAnnotationReview(x),
         RoomConnectionAnnotationConflictEvidence x => ConnectionAnnotationReview(x), _ => null

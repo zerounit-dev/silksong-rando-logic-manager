@@ -15,7 +15,7 @@ internal sealed partial class RecordHistoryStore
         ["RequirementExplanations"] = new("Id RoomId ReferenceId FriendlyName Link Notes SortOrder IsArchived", "CreatedUtc UpdatedUtc ArchivedUtc"),
         ["RoomTransitions"] = new("Id RoomId Alias FriendlyName InGameId IsUnsafeArrival InGamePositionX InGamePositionY InGamePositionZ AnnotationSceneUnitX AnnotationSceneUnitY EnableAnnotation LocalPositionX LocalPositionY LocalPositionZ SourceSubroomReferenceText DestinationRoomReferenceText DestinationTransitionAliasText Requirements Notes SortOrder IsTodo IsVerified IsArchived", "CreatedUtc UpdatedUtc ArchivedUtc RequirementsParseSucceeded ResolvedSourceSubroomId ResolvedDestinationRoomId ResolvedDestinationTransitionId"),
         ["SubroomConnections"] = new("Id RoomId Alias FriendlyName SourceSubroomReferenceText DestinationSubroomReferenceText Requirements Notes EnableAnnotation SceneUnitX SceneUnitY SortOrder IsTodo IsVerified IsArchived", "CreatedUtc UpdatedUtc ArchivedUtc RequirementsParseSucceeded ResolvedSourceSubroomId ResolvedDestinationSubroomId"),
-        ["CheckLocations"] = new("Id RoomId FriendlyName InGameId InGamePositionX InGamePositionY InGamePositionZ AnnotationSceneUnitX AnnotationSceneUnitY LocalPositionX LocalPositionY LocalPositionZ SubroomReferenceText Requirements Notes LocationType EnableAnnotation SortOrder IsTodo IsVerified IsArchived", "CreatedUtc UpdatedUtc ArchivedUtc RequirementsParseSucceeded ResolvedSubroomId"),
+        ["CheckLocations"] = new("Id RoomId FriendlyName InGameId InGamePositionX InGamePositionY InGamePositionZ AnnotationSceneUnitX AnnotationSceneUnitY LocalPositionX LocalPositionY LocalPositionZ SubroomReferenceText Requirements Notes LocationType EnableAnnotation SortOrder IsTodo IsVerified IsArchived Soul", "CreatedUtc UpdatedUtc ArchivedUtc RequirementsParseSucceeded ResolvedSubroomId"),
         ["Maps"] = new("", "Id MapWidth MapHeight PixelsPerUnit"),
         ["MapZones"] = new("", "Id MapId InGameId NativeMinX NativeMinY NativeMaxX NativeMaxY DisplayMinX DisplayMinY DisplayMaxX DisplayMaxY"),
         ["MapPieces"] = new("Id RoomReferenceText", "MapZoneId InGameId PieceName ResolvedRoomId NativeMinX NativeMinY NativeMaxX NativeMaxY DisplayMinX DisplayMinY DisplayMaxX DisplayMaxY IsDisplayed DisplayZ DisplayOutline"),
@@ -25,7 +25,7 @@ internal sealed partial class RecordHistoryStore
         ["RequirementCrests"] = new("Id Name Category OutputValue Aliases Notes SortOrder"),
         ["RequirementMethods"] = new("Id Name Category OutputValue Aliases Notes SortOrder"),
         ["RequirementCountables"] = new("Id Name Category OutputValue Aliases Notes SortOrder"),
-        ["RequirementSouls"] = new("Id Name Category OutputValue Aliases Notes SortOrder")
+        ["RequirementSouls"] = new("Id Name Category OutputValue Aliases Notes SortOrder IntendedDifficulty")
     };
 
     private sealed record Projection(LogicCacheSql.TableSchema Source, LogicCacheSql.TableSchema Retained, IReadOnlyList<int> SourceIndexes);

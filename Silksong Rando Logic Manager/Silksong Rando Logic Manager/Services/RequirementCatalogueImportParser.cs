@@ -1,8 +1,9 @@
 using System.Text.Json;
+using SilksongRandoLogicManager.Contracts;
 
 namespace Silksong_Rando_Logic_Manager.Services;
 
-/// <summary>Pure strict reader for the standalone requirement-catalogue V5 document.</summary>
+/// <summary>Pure strict reader for the standalone requirement-catalogue v6 document.</summary>
 public sealed class RequirementCatalogueImportParser
 {
     public const int MaximumImportBytes = 4 * 1024 * 1024;
@@ -16,20 +17,21 @@ public sealed class RequirementCatalogueImportParser
         {
             using var document = JsonDocument.Parse(jsonUtf8);
             var root = document.RootElement;
-            // Reject old snapshots before checking the new mandatory array so
-            // they receive export guidance rather than a missing-Methods error.
+            // Reject unsupported discriminators before inspecting the version's shape.
             if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("requirementCatalogueVersion", out var oldVersion) &&
-                oldVersion.ValueKind == JsonValueKind.Number && oldVersion.TryGetInt32(out var oldNumber) && oldNumber is 1 or 2 or 3 or 4)
-                throw Invalid($"Catalogue version {oldNumber} is no longer supported. Export a new version-5 catalogue from the updated application, including crests, methods, countables and souls.");
+                oldVersion.ValueKind == JsonValueKind.Number && oldVersion.TryGetInt32(out var oldNumber) &&
+                oldNumber != RequirementCatalogueExchangeDocument.Version)
+                throw Invalid($"Catalogue version {oldNumber} is not supported. Export a new version-6 catalogue from the updated application.");
             RequireObject(root, "$", ["requirementCatalogueVersion", "predicates", "crests", "methods", "items", "countables", "souls"]);
             var version = RequiredInt(root, "requirementCatalogueVersion", "$");
-            if (version != 5) throw Invalid("$.requirementCatalogueVersion must equal 5. Export a version-5 catalogue from the updated application.");
+            if (version != RequirementCatalogueExchangeDocument.Version)
+                throw Invalid("$.requirementCatalogueVersion must equal 6. Export a version-6 catalogue from the updated application.");
             var predicates = ParsePredicates(RequiredArray(root, "predicates", "$"));
             var crests = ParseItems(RequiredArray(root, "crests", "$"), "$.crests");
             var methods = ParseItems(RequiredArray(root, "methods", "$"), "$.methods");
             var items = ParseItems(RequiredArray(root, "items", "$"), "$.items");
             var countables = ParseItems(RequiredArray(root, "countables", "$"), "$.countables");
-            var souls = ParseItems(RequiredArray(root, "souls", "$"), "$.souls");
+            var souls = ParseSouls(RequiredArray(root, "souls", "$"));
             ValidateSnapshot(predicates, crests, methods, items, countables, souls);
             return RequirementCatalogueImportParseResult.Accepted(new(predicates, crests, methods, items, countables, souls));
         }
@@ -117,6 +119,27 @@ public sealed class RequirementCatalogueImportParser
                 throw Invalid("Catalogue aliases must use the canonical comma-and-space form.");
             }
         }
+    }
+
+    private static IReadOnlyList<RequirementCatalogueExchangeSoul> ParseSouls(JsonElement array)
+    {
+        var values = new List<RequirementCatalogueExchangeSoul>();
+        foreach (var value in array.EnumerateArray())
+        {
+            var path = $"$.souls[{values.Count}]";
+            RequireObject(value, path, ["id", "name", "category", "outputValue", "notes", "sortOrder", "aliases", "intendedDifficulty"]);
+            var difficulty = RequiredString(value, "intendedDifficulty", path) switch
+            {
+                "notAllowed" => SoulIntendedDifficulty.NotAllowed,
+                "optional" => SoulIntendedDifficulty.Optional,
+                "required" => SoulIntendedDifficulty.Required,
+                _ => throw Invalid($"{path}.intendedDifficulty must be notAllowed, optional, or required.")
+            };
+            values.Add(new(RequiredGuid(value, "id", path), RequiredString(value, "name", path), RequiredNullableString(value, "category", path),
+                RequiredString(value, "outputValue", path), RequiredString(value, "notes", path), RequiredInt(value, "sortOrder", path),
+                RequiredString(value, "aliases", path), difficulty));
+        }
+        return values;
     }
 
     private static void ValidateOrder(IEnumerable<int> values, string path)

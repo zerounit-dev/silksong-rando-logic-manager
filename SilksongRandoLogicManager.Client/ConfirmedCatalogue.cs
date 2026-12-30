@@ -159,15 +159,21 @@ public sealed partial class ConfirmedCatalogue(HttpClient http, MapDataOwner map
         if (value.Token.Kind != DateTimeKind.Utc || value.Token.Ticks == 0) throw new JsonException("Unusable vocabulary timestamp.");
         var kinds = new[] { value.Predicates, value.Crests, value.Methods, value.Items, value.Countables, value.Souls };
         var prepared = ImmutableArray.CreateBuilder<ImmutableArray<ConfirmedDefinition>>();
-        foreach (var kind in kinds)
+        foreach (var (kind, index) in kinds.Select((rows, i) => (rows, i)))
         {
             if (kind is null || kind.Any(x => x is null || x.Id == Guid.Empty || x.Name is null || x.Aliases is null || x.Output is null || x.Notes is null)
+                || kind.Any(x => !ValidIntendedDifficulty(x, (CatalogueDefinitionKind)index))
                 || kind.Select(x => x.Id).Distinct().Count() != kind.Count) throw new JsonException("Unusable vocabulary.");
             prepared.Add(kind.Select(x => new ConfirmedDefinition(x, RequirementCatalogueLanguage.ParseAliases(x.Aliases).ToImmutableArray())).ToImmutableArray());
         }
         if (value.Predicates.Any(x => x.InputSyntax is null)) throw new JsonException("Unusable predicate syntax.");
         return new(prepared.ToImmutable());
     }
+
+    private static bool ValidIntendedDifficulty(VocabularyDefinition value, CatalogueDefinitionKind kind) =>
+        kind == CatalogueDefinitionKind.Soul
+            ? value.IntendedDifficulty is { } setting && Enum.IsDefined(setting)
+            : value.IntendedDifficulty is null;
 
     private static ImageState ImageStateFor(ConfirmedRoomFacts room, bool? exists)
     {

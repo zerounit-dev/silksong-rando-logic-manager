@@ -76,7 +76,8 @@ public sealed partial class RoomWorkspace
                 enemies = sourceSection == RoomOrderSection.Enemies;
             next.Add(new RoomCheckRow(prior?.ClientId ?? value.Observation.EntityId, prior?.Initial ?? value.Values, enemies)
             { EntityId = value.Observation.EntityId, LastConfirmed = value.Observation, IsArchived = value.Observation.IsArchived,
-                Values = value.Values, Metadata = value.Metadata, EnableAnnotation = value.EnableAnnotation });
+                Values = value.Values, Metadata = value.Metadata, EnableAnnotation = value.EnableAnnotation, Soul = value.Soul,
+                SavedSoulWarning = CheckSoulText.WarnWhenUnset(value.Values.LocationType) && CheckSoulText.Normalize(value.Soul) is null });
         }
         // A missing/deleted receiver with retained pending or live work remains an
         // attention owner, not a new uncommitted tail or an implicit recreation.
@@ -122,7 +123,11 @@ public sealed partial class RoomWorkspace
                 case SaveRoomTransitionMetadata x when Find<RoomTransitionRow>(x.EntityId) is { } r:
                     r.Metadata = RoomEditingMerge.Metadata(x.Origin.Original, x.Submitted, r.Metadata, new(r.Metadata, RoomConflictChoice.KeepSubmitted)).Values; break;
                 case SaveRoomCheckMetadata x when Find<RoomCheckRow>(x.EntityId) is { } r:
-                    r.Metadata = RoomEditingMerge.Metadata(x.Origin.Original, x.Submitted, r.Metadata, new(r.Metadata, RoomConflictChoice.KeepSubmitted)).Values; break;
+                    var current = new RoomCheckMetadata(r.Metadata, r.Soul);
+                    var metadata = RoomEditingMerge.CheckMetadata(x.Origin.Original, x.Submitted, current, new(current, RoomConflictChoice.KeepSubmitted)).Values;
+                    r.Metadata = metadata.Coordinates;
+                    r.Soul = metadata.Soul;
+                    break;
                 case SaveRoomSubroomGeometry x when Find<RoomSubroomRow>(x.EntityId) is { } r:
                     var rectangle = RoomEditingMerge.Geometry(x.Origin.Original, x.Submitted, r.Geometry, new(r.Geometry, RoomConflictChoice.KeepSubmitted)).Values;
                     r.Geometry = r.Geometry with { X = rectangle.X, Y = rectangle.Y, Width = rectangle.Width, Height = rectangle.Height }; break;

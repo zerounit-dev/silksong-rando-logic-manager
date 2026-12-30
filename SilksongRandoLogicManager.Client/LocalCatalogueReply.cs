@@ -51,9 +51,10 @@ internal sealed record LocalCatalogueGroup(Guid Id, string FriendlyName, int Sor
     internal CatalogueGroup Freeze() => new(Id, FriendlyName, SortOrder, ZoneReferenceText, ResolvedMapZoneId, IsVirtual, UpdatedUtc);
 }
 internal readonly record struct LocalCatalogueDefinition(Guid Id, string Name, string? Category, int SortOrder, string Aliases,
-    string? InputSyntax, string Output, string Notes)
+    string? InputSyntax, string Output, string Notes, SoulIntendedDifficulty? IntendedDifficulty)
 {
-    internal VocabularyDefinition Freeze() => new(Id, Name, Category, SortOrder, Aliases, InputSyntax, Output, Notes);
+    internal VocabularyDefinition Freeze() => new(Id, Name, Category, SortOrder, Aliases, InputSyntax, Output, Notes)
+        { IntendedDifficulty = IntendedDifficulty };
 }
 
 // Fixed-layout presence and scalar conversion precede Observe. These semantic
