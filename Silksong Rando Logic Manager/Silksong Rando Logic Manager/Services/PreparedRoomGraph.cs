@@ -14,14 +14,21 @@ internal enum PreparedDependencyProblem { MissingOperand, InvalidScope, MissingR
 internal sealed record PreparedDependencyFailure(PreparedDependencyProblem Problem, string Operand, string Cause, Guid? RelatedRoom = null);
 internal sealed record PreparedUnreadableReason(string Cause, string? CheckOperand = null, Guid? RelatedRoom = null);
 internal sealed record PreparedExplanationSuffix(Range MaskSpan, Range DisplaySpan, string Reference);
-internal readonly record struct PreparedSoulUse(Guid SoulId, string Difficulty);
+internal readonly record struct PreparedPogoUse(Guid SoulId, string Difficulty)
+{
+    internal const string OutputKey = "technique:enemy-type-pogo";
+
+    internal static bool MatchesTemplate(string template) =>
+        string.Equals(template, OutputKey, StringComparison.Ordinal) ||
+        template.StartsWith(OutputKey + ":", StringComparison.Ordinal);
+}
 internal sealed class PreparedRuleEvidence
 {
     internal List<PreparedDependencyFailure> MissingChecks { get; } = [];
     internal List<PreparedUnreadableReason> UnreadableReasons { get; } = [];
     internal HashSet<string> ResolvedIds { get; } = new(StringComparer.Ordinal);
     internal List<PreparedExplanationSuffix> RecognizedExplanationSuffixes { get; } = [];
-    internal List<PreparedSoulUse> SoulUses { get; } = [];
+    internal List<PreparedPogoUse> PogoUses { get; } = [];
     internal string? UninspectedSyntax { get; set; }
 }
 internal sealed record PreparedGraphRule(string Room, string Kind, string Record, Guid RecordId, PreparedRuleEvidence Evidence, Guid RoomRecordId);
@@ -51,5 +58,6 @@ internal sealed class PreparedGraphEvidence
         new Dictionary<Guid, PreparedGraphRoomIdentity>();
     internal RoomGraphDocument? Document { get; set; }
     internal bool TranslationAvailable { get; set; }
+    internal bool HasPogoPredicate { get; set; }
 }
 internal sealed record PreparedRoomGraph(RoomGraphExportResult Export, PreparedGraphEvidence Evidence);

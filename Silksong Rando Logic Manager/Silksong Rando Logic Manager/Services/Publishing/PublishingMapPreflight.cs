@@ -67,7 +67,7 @@ internal sealed class PublishingMapPreflight(PreparedGraphEvidence evidence)
         new (PublishingDocuments.RuleViolation Violation, MapCheck Row)[]
         {
             (PublishingDocuments.RuleViolation.Combat, new("Rule violations", "Missing Combat Requirements", "A boss or gauntlet check doesn’t include Combat Requirements.")),
-            (PublishingDocuments.RuleViolation.SoulDifficulty, new("Rule violations", "Incorrect Soul Difficulty", "A Soul requirement specifies a difficulty that does not match the Soul’s catalogue setting.")),
+            (PublishingDocuments.RuleViolation.PogoDifficulty, new("Rule violations", "Incorrect Pogo Difficulty", "An Enemy Type Pogo requirement specifies a difficulty that does not match the Soul’s catalogue setting.")),
             (PublishingDocuments.RuleViolation.MissingSoul, new("Rule violations", "Missing Soul", "An Enemy, Spawner, or Miniboss check has no Soul set.")),
             (PublishingDocuments.RuleViolation.SoulNotInCatalogue, new("Rule violations", "Soul not in catalogue", "An Enemy, Spawner, or Miniboss check names a Soul that is not in the Souls catalogue.")),
             (PublishingDocuments.RuleViolation.SoulNameMismatch, new("Rule violations", "Soul name mismatch", "Friendly Name doesn’t include a name for the Soul set on the check.")),
@@ -76,6 +76,10 @@ internal sealed class PublishingMapPreflight(PreparedGraphEvidence evidence)
             (PublishingDocuments.RuleViolation.FishingGroupNameMismatch, new("Rule violations", "Reelbug Group name mismatch", "Friendly Name doesn’t include the name of the Reelbug Group set on the check."))
         }.Select(check =>
         {
+            if (check.Violation == PublishingDocuments.RuleViolation.PogoDifficulty && !evidence.HasPogoPredicate)
+                return check.Row with { Status = MapCheckStatus.Fail,
+                    NotRun = $"Pogo difficulty wasn’t checked because no predicate in the catalogue uses the `{PreparedPogoUse.OutputKey}` output key." };
+
             var findings = issues.Where(x => x.Violation == check.Violation).Select(x =>
                 Finding(evidence, RecordTitle(x.Kind, x.RecordId, x.RoomId), x.Reason, [x.RoomId])).ToArray();
             return check.Row with { Status = findings.Length == 0 ? MapCheckStatus.Pass : MapCheckStatus.Fail,

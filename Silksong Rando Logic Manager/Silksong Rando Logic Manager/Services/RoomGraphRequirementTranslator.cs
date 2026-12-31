@@ -274,9 +274,9 @@ internal static class RoomGraphRequirementTranslator
             }
             var operand = ParseExplanation(atom, atom is not InvalidAtom, grouped);
             // Only a uniquely bound application with a safe local endpoint
-            // supplies Soul evidence. A later rejected sibling cannot undo it.
+            // supplies Pogo evidence. A later rejected sibling cannot undo it.
             if (evidence is not null && boundAtom is not null && operand is not (null or InvalidAtom) && HasOperandEndpoint(grouped))
-                ObserveSoulUses(boundAtom, evidence.SoulUses);
+                ObservePogoUses(boundAtom, evidence.PogoUses);
             return operand;
         }
 
@@ -346,11 +346,11 @@ internal static class RoomGraphRequirementTranslator
             }
         }
 
-        private static void ObserveSoulUses(Node atom, List<PreparedSoulUse> uses)
+        private static void ObservePogoUses(Node atom, List<PreparedPogoUse> uses)
         {
             switch (atom)
             {
-                case AtomNode { Evidence: { } binding }:
+                case AtomNode { Evidence: { } binding } when PreparedPogoUse.MatchesTemplate(binding.Signature):
                     var difficulty = binding.Operands.FirstOrDefault(x => x.Role == "difficulty")?.Value;
                     if (difficulty is null) break; // Valid difficulty-free applications are exempt.
                     foreach (var operand in binding.Operands)
@@ -358,8 +358,8 @@ internal static class RoomGraphRequirementTranslator
                             uses.Add(new(id, difficulty));
                     break;
                 case OrNode alternative:
-                    ObserveSoulUses(alternative.Left, uses);
-                    ObserveSoulUses(alternative.Right, uses);
+                    ObservePogoUses(alternative.Left, uses);
+                    ObservePogoUses(alternative.Right, uses);
                     break;
             }
         }

@@ -63,6 +63,7 @@ public sealed class RoomGraphExportService(IDbContextFactory<LogicDbContext> con
         if (evidence is not null)
         {
             evidence.TranslationAvailable = context is not null;
+            evidence.HasPogoPredicate = catalogue?.Predicates.Any(p => PreparedPogoUse.MatchesTemplate(p.OutputSyntax)) == true;
             evidence.Explanations = explanationRows.Select(x =>
                 new PreparedGraphExplanation(x.Id, x.RoomId, x.Definition.Name, x.Definition.Reference)).ToArray();
             preparedExplanations = evidence.Explanations.ToLookup(x => (x.RoomRecordId, x.Reference));
@@ -85,7 +86,7 @@ public sealed class RoomGraphExportService(IDbContextFactory<LogicDbContext> con
                     foreach (var suffix in rule.RecognizedExplanationSuffixes)
                         evidence.UsedExplanationRecordIds.Add(preparedExplanations![(room.Row.Id, suffix.Reference)].Single().RecordId);
                 }
-                if (rule.MissingChecks.Count != 0 || rule.ResolvedIds.Count != 0 || rule.UnreadableReasons.Count != 0 || rule.SoulUses.Count != 0)
+                if (rule.MissingChecks.Count != 0 || rule.ResolvedIds.Count != 0 || rule.UnreadableReasons.Count != 0 || rule.PogoUses.Count != 0)
                     evidence.Rules.Add(new(room.Row.Name, kind, name, id, rule, room.Row.Id));
                 return result;
             }

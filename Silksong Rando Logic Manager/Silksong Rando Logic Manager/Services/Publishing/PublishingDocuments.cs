@@ -74,7 +74,7 @@ internal sealed class PublishingDocuments
     internal static string Title(Room r) => Regex.Replace(r.FriendlyName + (string.IsNullOrEmpty(r.InGameId) ? "" : $" ({r.InGameId})"), @"\s+", " ").Trim();
     internal enum RuleViolation
     {
-        Combat, SoulDifficulty, MissingSoul, SoulNotInCatalogue, SoulNameMismatch,
+        Combat, PogoDifficulty, MissingSoul, SoulNotInCatalogue, SoulNameMismatch,
         MissingFishingGroup, FishingGroupNotInCatalogue, FishingGroupNameMismatch
     }
     internal sealed record RuleIssue(RuleViolation Violation, Guid RoomId, string Kind, Guid RecordId, string Reason);
@@ -87,10 +87,10 @@ internal sealed class PublishingDocuments
                 if (!Regex.IsMatch(RuleText("location", check.Id, check.Requirements), @"(?<!\w)Combat\s+Requirements(?!\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
                     issues.Add(new(RuleViolation.Combat, room.Id, "location", check.Id, $"{check.FriendlyName} [{check.LocationType}] must include Combat Requirements."));
         }
-        foreach (var rule in graph.Rules.Where(x => x.Evidence.SoulUses.Count != 0))
+        foreach (var rule in graph.Rules.Where(x => x.Evidence.PogoUses.Count != 0))
         {
             var reported = new HashSet<Guid>();
-            foreach (var use in rule.Evidence.SoulUses)
+            foreach (var use in rule.Evidence.PogoUses)
             {
                 var soul = souls[use.SoulId]; // Identity was bound against this same frozen database.
                 var reason = soul.IntendedDifficulty switch
@@ -102,7 +102,7 @@ internal sealed class PublishingDocuments
                     _ => null
                 };
                 if (reason is not null && reported.Add(use.SoulId))
-                    issues.Add(new(RuleViolation.SoulDifficulty, rule.RoomRecordId, rule.Kind, rule.RecordId, reason));
+                    issues.Add(new(RuleViolation.PogoDifficulty, rule.RoomRecordId, rule.Kind, rule.RecordId, reason));
             }
         }
         var soulsByOutput = souls.Values.Where(entry => !string.IsNullOrWhiteSpace(entry.OutputValue))
