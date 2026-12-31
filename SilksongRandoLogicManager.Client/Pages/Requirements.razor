@@ -10,7 +10,7 @@
 
 @if (routeKind >= 0)
 {
-    <PageTitle>@(Kind is null ? "Requirements | Silksong Logic Manager" : $"{(routeKind == FishingGroupsTab ? "Reelbug groups" : Labels[routeKind])} | Requirements | Silksong Logic Manager")</PageTitle>
+    <PageTitle>@(Kind is null ? "Requirements | Silksong Logic Manager" : $"{Labels[routeKind]} | Requirements | Silksong Logic Manager")</PageTitle>
 }
 @if (routeKind < 0)
 {
@@ -51,7 +51,7 @@ else
         </div>
       <section id="rc-panel" role="tabpanel" aria-labelledby="rc-tab-@Kinds[active]">
         <div class="requirement-catalogue-toolbar">
-            <label>search <input aria-label="@(IsFishingGroups ? "search reelbug groups" : "Search current requirement catalogue")" value="@searches[active]" @oninput="SearchChanged" /></label>
+            <label>search <input aria-label="@(IsFishingGroups ? "Search reelbug groups" : "Search current requirement catalogue")" value="@searches[active]" @oninput="SearchChanged" /></label>
             @if (Filtered) { <span class="secondary">clear search to reorder</span> }
             <div class="requirement-catalogue-content-actions"><button type="button" class="requirement-catalogue-action" disabled="@AuthoringActionsBlocked" @onclick="(() => OpenEditorAsync(null))">@Icon(false, "fa-plus")add @Singular[active]</button></div>
         </div>
@@ -162,7 +162,7 @@ else
           </div>
             <div class="requirement-catalogue-modal-footer"><div class="requirement-catalogue-modal-alternatives"></div><div class="requirement-catalogue-modal-commit-group">
                 <button type="button" class="catalogue-modal-action catalogue-modal-cancel" @onclick="CloseModalAsync">Cancel</button>
-                <button type="button" class="catalogue-modal-action @(modal == "edit" ? "catalogue-modal-apply" : "catalogue-modal-destructive")" disabled="@(modal == "edit" && !DraftValid)" @onclick="SubmitAsync">@Icon(busy, "")@(modal == "edit" ? "Apply" : modal == "delete" ? "delete" : "Replace")</button>
+                <button type="button" class="catalogue-modal-action @(modal == "edit" ? "catalogue-modal-apply" : "catalogue-modal-destructive")" disabled="@(modal == "edit" && !DraftValid)" @onclick="SubmitAsync">@Icon(busy, "")@(modal == "edit" ? "Apply" : modal == "delete" ? "Delete" : "Replace")</button>
             </div></div>
         </fieldset>
     }

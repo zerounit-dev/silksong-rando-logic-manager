@@ -105,7 +105,8 @@ internal sealed class PublishingDocuments
                     issues.Add(new(RuleViolation.SoulDifficulty, rule.RoomRecordId, rule.Kind, rule.RecordId, reason));
             }
         }
-        var soulNamesByOutput = NamesByOutput(souls.Values.Select(x => (x.Name, (string?)x.OutputValue)));
+        var soulsByOutput = souls.Values.Where(entry => !string.IsNullOrWhiteSpace(entry.OutputValue))
+            .ToLookup(entry => entry.OutputValue.Trim(), StringComparer.OrdinalIgnoreCase);
         foreach (var room in Rooms)
         foreach (var check in ChecksByRoom[room.Id].Where(x =>
             x.LocationType is "enemy" or CheckLocationTypeCatalogue.Spawner or "miniboss"))
@@ -117,13 +118,15 @@ internal sealed class PublishingDocuments
                 continue;
             }
 
-            var names = soulNamesByOutput[soul.Trim()];
-            if (!names.Any())
+            var entries = soulsByOutput[soul.Trim()];
+            if (!entries.Any())
                 issues.Add(new(RuleViolation.SoulNotInCatalogue, room.Id, "location", check.Id,
                     $"The Soul ‘{soul}’ set for ‘{check.FriendlyName}’ doesn’t match an entry in the Souls catalogue. Check the spelling or add the missing catalogue entry."));
-            else if (!names.Any(name => ContainsCompleteName(check.FriendlyName, name)))
+            else if (!entries.Any(entry => ContainsCompleteName(check.FriendlyName, entry.Name) ||
+                RequirementCatalogueLanguage.ParseAliases(entry.Aliases).Any(alias => ContainsCompleteName(check.FriendlyName, alias))))
             {
-                var distinctNames = names.Order(StringComparer.OrdinalIgnoreCase).ThenBy(name => name, StringComparer.Ordinal)
+                var distinctNames = entries.Select(entry => entry.Name)
+                    .Order(StringComparer.OrdinalIgnoreCase).ThenBy(name => name, StringComparer.Ordinal)
                     .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                 var detail = distinctNames.Length == 1
                     ? $"Friendly Name doesn’t include the enemy name ‘{distinctNames[0]}’."

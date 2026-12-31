@@ -19,7 +19,7 @@ public partial class Requirements
     [Inject] public ClientRuntime Runtime { get; set; } = default!;
     private const int FishingGroupsTab = 6;
     private static readonly string[] Kinds = ["predicates", "crests", "methods", "items", "countables", "souls", "reelbug-groups"];
-    private static readonly string[] Labels = ["Predicates", "Crests", "Methods", "Items", "Countables", "Souls", "reelbug groups"];
+    private static readonly string[] Labels = ["Predicates", "Crests", "Methods", "Items", "Countables", "Souls", "Reelbug groups"];
     private static readonly string[] Singular = ["predicate", "crest", "method", "item", "countable", "soul", "reelbug group"];
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { RespectRequiredConstructorParameters = true };
     private readonly CancellationTokenSource lifetime = new();
@@ -67,7 +67,7 @@ public partial class Requirements
     private IEnumerable<string> Categories => lists![active].Select(x => x.Category).Where(x => !string.IsNullOrEmpty(x)).Select(x => x!).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
     private string DialogTitle => modal == "edit" ? IsFishingGroups ? Singular[active] : $"{Singular[active]} definition" :
         modal == "delete" ? IsFishingGroups ? $"delete {Singular[active]}?" : "delete definition?" : "replace catalogue?";
-    private string RowActionLabel(string verb, string name) => $"{(IsFishingGroups ? verb.ToLowerInvariant() : verb)} {name}";
+    private static string RowActionLabel(string verb, string name) => $"{verb} {name}";
     private ApplyRequirementPredicate PredicateDraft => new(draft!.Id, draft.Name, draft.Category, draft.Syntax, draft.Aliases, draft.Output, draft.Notes);
     private ApplyRequirementItem LiteralDraft => new(draft!.Id, draft.Name, draft.Category, draft.Aliases, draft.Output, draft.Notes);
     private IReadOnlyList<RequirementCatalogueValidationIssue> DraftIssues => draft is null ? [] :
